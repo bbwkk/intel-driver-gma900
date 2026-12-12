@@ -238,8 +238,6 @@ BUILD AND TEST OK
   реальную загрузку драйвера.
 - [docs/reference/NOTES.md](docs/reference/NOTES.md) — происхождение и sha256
   справочных выдержек из i915.
-- [wddm_intel_gma_900_acer_aspire_1640.md](wddm_intel_gma_900_acer_aspire_1640.md)
-  — исходное техническое задание.
 
 ## Ограничения
 
