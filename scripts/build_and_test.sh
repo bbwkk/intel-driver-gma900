@@ -236,6 +236,8 @@ mkdir -p "$DIST"
 cp "$BUILD/sys_x86/gma900.sys" "$DIST/gma900.sys"
 cp "$BUILD/sys_x64/gma900.sys" "$DIST/gma900-x64.sys"
 cp "$ROOT/inf/gma900.inf" "$DIST/gma900.inf"
+chmod 644 "$DIST/gma900.inf"
+chmod 755 "$DIST/gma900.sys" "$DIST/gma900-x64.sys"
 
 CERT="$ROOT/scripts/certs/gma900-test.pfx"
 if command -v osslsigncode >/dev/null 2>&1 && [ -f "$CERT" ]; then
@@ -292,6 +294,8 @@ Rollback
   pnputil -d oem<NN>.inf     (or Device Manager -> Roll Back Driver)
   bcdedit /set testsigning off
 EOF
+
+chmod 644 "$DIST/README-INSTALL.txt"
 
 cat >"$DIST/sha256sums.txt" <<EOF
 # sha256 of the package files
