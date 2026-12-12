@@ -1,26 +1,40 @@
 ; gma900.inf
 ; ---------------------------------------------------------------------------
-; WDDM 1.1 (Windows 7) display driver for the Intel GMA 900 (915GM / Alviso)
-; as found in the Acer Aspire 1640 (SUBSYS_008F1025, REV_03).
+; WDDM 1.1 (Windows 7) display driver for the Intel GMA 900 family
+; (Gen 3.0 "Alviso" display core, chipset names 915G / 915GV / 915GM /
+; 915GMS / 910GL / 910GML and the E7221 server chipset).
+;
+; Supported PCI device IDs, function 0 (see core/pci.h, which mirrors
+; INTEL_I915G_IDS / INTEL_I915GM_IDS in the Linux i915 driver):
+;   PCI\VEN_8086&DEV_2592   mobile 915GM / 915GMS / 910GML
+;   PCI\VEN_8086&DEV_2582   desktop 915G / 915GV / 910GL
+;   PCI\VEN_8086&DEV_258A   server E7221
+;
+; The package is deliberately vendor neutral: no OEM SUBSYS/REV specific
+; entries are required, because every GMA 900 device exposes the same display
+; register set.  OEM specific entries may be added locally if a machine needs
+; a quirk.
 ;
 ; Target: Windows 7 x86 (NTx86).  An NTamd64 section is provided so that the
-; same package can be built and validated for portability; the Pentium M of
-; the Acer 1640 cannot run an x64 kernel.
+; same package can be built and validated for portability; the reference test
+; machine (an Acer Aspire 1640, Pentium M) is 32-bit only.
 ;
 ; Contents of the driver package (see scripts/build_and_test.sh):
-;   gma900.sys    - kernel mode display miniport (WDDM 1.1)
-;   gma900.inf    - this file
-;   gma900.cat    - catalogue produced by the build/signing script
+;   gma900.sys      - kernel mode display miniport (WDDM 1.1)
+;   gma900.inf      - this file
+;   gma900.cat      - catalogue produced by the build/signing script
+;   gma900-diag.exe - user mode diagnostic tool
+;   install.bat, uninstall.bat, collect-logs.bat
 ;
 ; NOTE ABOUT PCI FUNCTION 1 (DEV_2792):
-; The 915GM exposes a second PCI function 00:02.1 (DEV_2792).  It is a legacy
-; XPDM artefact; under WDDM both the LVDS panel and the VGA output are driven
-; through function 0 (DEV_2592).  Binding a second function to the same .sys
-; would make two driver instances claim overlapping BAR2/GMADR apertures and
-; the device would sit in Device Manager with a resource conflict.  This INF
-; therefore deliberately does NOT list DEV_2792: no driver claims it, Windows
-; leaves it without a function driver, and it cannot interfere with the WDDM
-; instance.  If Windows ever reports it as an unknown device, hide it with
+; The mobile GMA 900 exposes a second PCI function 00:02.1 (DEV_2792).  It is
+; a legacy XPDM artefact; under WDDM both the LVDS panel and the VGA output are
+; driven through function 0 (DEV_2592).  Binding a second function to the same
+; .sys would make two driver instances claim overlapping BAR2/GMADR apertures
+; and the device would sit in Device Manager with a resource conflict.  This
+; INF therefore deliberately does NOT list DEV_2792: no driver claims it,
+; Windows leaves it without a function driver, and it cannot interfere with the
+; WDDM instance.  If Windows reports it as an unknown device, hide it with
 ; "Show hidden devices" rather than installing a second copy of this driver.
 ; ---------------------------------------------------------------------------
 
@@ -29,7 +43,7 @@ Signature   = "$Windows NT$"
 Class       = Display
 ClassGUID   = {4d36e968-e325-11ce-bfc1-08002be10318}
 Provider    = %ProviderString%
-DriverVer   = 12/12/2026,1.0.0.1
+DriverVer   = 12/12/2026,1.1.0.0
 CatalogFile = gma900.cat
 PnpLockdown = 1
 
@@ -46,19 +60,18 @@ gma900.sys = 1,,
 %Intel% = Intel, NTx86, NTamd64
 
 ; ---------------------------------------------------------------------------
-; Acer Aspire 1640 / 915GM, function 0 (the WDDM display controller)
+; GMA 900 family, function 0 (the WDDM display controller).
+; Generic IDs only: 2592 (mobile), 2582 (desktop), 258a (E7221).
 ; ---------------------------------------------------------------------------
 [Intel.NTx86]
-%GMA900.DeviceDesc%  = GMA900_Install, PCI\VEN_8086&DEV_2592&SUBSYS_008F1025&REV_03
-%GMA900.DeviceDesc%  = GMA900_Install, PCI\VEN_8086&DEV_2592&SUBSYS_008F1025
 %GMA900.DeviceDesc%  = GMA900_Install, PCI\VEN_8086&DEV_2592
 %GMA900.DeviceDesc%  = GMA900_Install, PCI\VEN_8086&DEV_2582
+%GMA900.DeviceDesc%  = GMA900_Install, PCI\VEN_8086&DEV_258A
 
 [Intel.NTamd64]
-%GMA900.DeviceDesc%  = GMA900_Install, PCI\VEN_8086&DEV_2592&SUBSYS_008F1025&REV_03
-%GMA900.DeviceDesc%  = GMA900_Install, PCI\VEN_8086&DEV_2592&SUBSYS_008F1025
 %GMA900.DeviceDesc%  = GMA900_Install, PCI\VEN_8086&DEV_2592
 %GMA900.DeviceDesc%  = GMA900_Install, PCI\VEN_8086&DEV_2582
+%GMA900.DeviceDesc%  = GMA900_Install, PCI\VEN_8086&DEV_258A
 
 ; ---------------------------------------------------------------------------
 ; Install section
@@ -90,4 +103,4 @@ ProviderString = "gma900 WDDM project"
 DiskName       = "Intel GMA 900 WDDM driver"
 Intel          = "Intel Corporation"
 ServiceName    = "Intel GMA 900 WDDM driver"
-GMA900.DeviceDesc = "Intel GMA 900 (915GM) WDDM 1.1 display adapter"
+GMA900.DeviceDesc = "Intel GMA 900 (915G/915GM/910GL/910GML/E7221) WDDM 1.1 display adapter"

@@ -44,12 +44,11 @@
 #define GMA900_PCI_BAR3_OFFSET 0x1Cu
 #define GMA900_PCI_BAR_COUNT 4u
 
-/* PCI IDs of the Acer Aspire 1640 (Intel 915GM, Alviso). */
-#define GMA900_PCI_VENDOR_INTEL 0x8086u
-#define GMA900_PCI_DEVICE_915GM_GME 0x2592u  /* graphics, function 0 */
-#define GMA900_PCI_DEVICE_915GM_SECONDARY 0x2792u /* function 1 */
-#define GMA900_PCI_SUBSYSTEM_ACER_1640 0x008F1025u
-#define GMA900_PCI_REVISION_ACER_1640 0x03u
+/*
+ * PCI identity (vendor/device IDs of the GMA 900 family, including the legacy
+ * function 1 that must not be bound) lives in core/pci.h - it is the single
+ * source of truth shared by the driver, the INF linter tests and the docs.
+ */
 
 /* ------------------------------------------------------------------ */
 /* Pipe timing registers                                              */

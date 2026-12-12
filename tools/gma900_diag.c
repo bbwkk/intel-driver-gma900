@@ -1,5 +1,5 @@
 /*
- * tools/gma900_diag.c - user mode diagnostic helper for the Acer Aspire 1640.
+ * tools/gma900_diag.c - user mode diagnostic helper for Intel GMA 900 machines.
  *
  * What this program can answer without a kernel driver:
  *   - which display adapters Windows sees (description, hardware IDs, status),

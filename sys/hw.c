@@ -17,6 +17,7 @@
 
 #include "../core/display.h"
 #include "../core/format.h"
+#include "../core/pci.h"
 #include "../core/regs.h"
 
 /* ------------------------------------------------------------------ */
@@ -161,13 +162,21 @@ static NTSTATUS gma900_hw_query_device_info(GMA900_DEVICE *device,
              (unsigned)deviceInfo->SubSystemId,
              (unsigned)deviceInfo->RevisionId);
 
-    if (deviceInfo->VendorId != GMA900_PCI_VENDOR_INTEL ||
-        deviceInfo->DeviceId != GMA900_PCI_DEVICE_915GM_GME) {
-        DbgPrint("gma900: ERROR: unexpected PCI ID (%04x:%04x), refusing to "
-                 "touch the hardware\n",
-                 (unsigned)deviceInfo->VendorId, (unsigned)deviceInfo->DeviceId);
+    if (!gma900_pci_is_supported(deviceInfo->VendorId,
+                                 deviceInfo->DeviceId)) {
+        DbgPrint("gma900: ERROR: unsupported PCI ID (%04x:%04x); this driver "
+                 "only handles the Intel GMA 900 family (2582/258a/2592)\n",
+                 (unsigned)deviceInfo->VendorId,
+                 (unsigned)deviceInfo->DeviceId);
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
+    if (gma900_pci_is_secondary_function(deviceInfo->DeviceId)) {
+        DbgPrint("gma900: ERROR: legacy function 1 (DEV_2792) must not be "
+                 "bound; see inf/gma900.inf\n");
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+    DbgPrint("gma900: chipset: %s\n",
+             gma900_pci_name(deviceInfo->DeviceId));
 
     *numberOfChildren = GMA900_CHILD_COUNT;
     return STATUS_SUCCESS;
