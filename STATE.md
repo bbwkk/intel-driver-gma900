@@ -109,7 +109,25 @@ ASan в этой песочнице падает на PIE-бинарниках (
   и `dxgkrnl.sys` (`DxgkInitialize`). Проверено `objdump -p`: имена импортов
   недекорированные, подсистема NT native.
 
-### 4.4 `inf/` и `scripts/`
+### 4.4 `tools/` и `.bat` для ноутбука
+
+* `tools/gma900_diag.c` → `gma900-diag.exe` (x86, консоль, SetupAPI +
+  cfgmgr32 + winreg): находит `PCI\VEN_8086&DEV_2592`, печатает описание,
+  HwID, привязанный драйвер и его версию, код проблемы устройства, наличие и
+  дату сборки `gma900.sys`, конфигурацию сервиса `gma900` и текущий режим
+  рабочего стола (ожидается 1280×800). MMIO из user mode недоступен —
+  регистровый снимок печатает сам драйвер через `DbgPrint`.
+* `scripts/windows/install.bat` — от администратора: `bcdedit /set testsigning on`,
+  установка сертификата (если рядом лежит `.crt`), `pnputil -i -a gma900.inf`,
+  список пакетов.
+* `scripts/windows/uninstall.bat` — удаляет пакет `oem*.inf`, содержащий
+  `gma900.sys`, и сервис `gma900`.
+* `scripts/windows/collect-logs.bat` — складывает в каталог с меткой времени:
+  `systeminfo`, `bcdedit`, события BugCheck (Event ID 1001), системные ошибки,
+  `pnputil -e`, `driverquery`, конфигурацию сервиса, вывод `gma900-diag.exe` и,
+  если рядом положить `dbgview.exe`, лог `DbgPrint` (30 с, kernel capture).
+
+### 4.5 `inf/` и `scripts/`
 
 * `inf/gma900.inf` — Win7 x86 (`NTx86`) + `NTamd64` для проверки
   портируемости, `Class=Display`, `CatalogFile=gma900.cat`,
@@ -170,6 +188,8 @@ $ ./scripts/build_and_test.sh
     build/sys_x86_gate/gma900.sys (импортирует dxgkrnl, не поставляется)
 ==> register map cross-check
     43 constants verified, 0 mismatch(es)
+==> user mode diagnostic tool (gma900-diag.exe)
+    build/tools/gma900-diag.exe (~294 КБ)
 ==> INF lint
 gma900.inf: OK (0 warning(s))
 ==> package dist/

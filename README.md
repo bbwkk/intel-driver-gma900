@@ -17,7 +17,8 @@ MinGW-w64. Техническое задание — `wddm_intel_gma_900_acer_as
 | `tests/` | Mock-симулятор 512 КиБ MMIO с журналом обращений, каркас тестов, фикстуры BIOS (1280×800 LVDS, 1024×768 VGA) | 134 проверки, ASan+UBSan — зелёные |
 | `sys/` | `DriverEntry`, `AddDevice/StartDevice/StopDevice/RemoveDevice/Unload`, маппинг BAR0/BAR2, диагностика через `DbgPrint`, VidPN-заглушки | кросс-компилируется под x86 и x64, **ABI WDDM не подтверждён** (см. ниже) |
 | `inf/` | `gma900.inf` + синтаксический линтер `inf/inf_lint.py` | линтер проходит |
-| `scripts/` | `build_and_test.sh` (тесты + кросс-сборка + INF + упаковка), `gen_cert.sh`, `sign.sh`, `bootstrap_toolchain.sh` | работает |
+| `scripts/` | `build_and_test.sh` (тесты + кросс-сборка + INF + упаковка), `gen_cert.sh`, `sign.sh`, `bootstrap_toolchain.sh`, `windows/*.bat` | работает |
+| `tools/` | `gma900_diag.c` → `gma900-diag.exe`: адаптеры, привязанный драйвер, режим, сервис | собирается, требует проверки на Windows |
 | `docs/reference/` | Выдержки из Linux i915 (регистры, i9xx-тактовые генераторы, GMBUS) | справочные материалы (GPL-2.0), в драйвер не линкуются |
 
 ## Быстрый старт
@@ -28,7 +29,8 @@ MinGW-w64. Техническое задание — `wddm_intel_gma_900_acer_as
 ```
 
 Результат: `dist/gma900.sys`, `dist/gma900.inf`, `dist/gma900.cat` (при подписи),
-`dist/README-INSTALL.txt`, архив `dist/gma900-wddm-<версия>.tar.gz`.
+`dist/gma900-diag.exe`, `dist/install.bat`, `dist/uninstall.bat`,
+`dist/collect-logs.bat`, `dist/README-INSTALL.txt`, архив `dist/gma900-wddm-<версия>.tar.gz`.
 
 ### Требования к окружению
 
@@ -62,10 +64,16 @@ MinGW-w64. Реконструкция структур WDDM 1.1 лежит в `s
 ## Установка на ноутбук (кратко)
 
 1. Скопировать содержимое `dist/` на Acer Aspire 1640.
-2. `bcdedit /set testsigning on`, для неподписанной сборки — загрузка с отключённой
-   проверкой подписи (F8).
-3. `pnputil -i -a gma900.inf`, перезагрузка, лог — через DbgView (Capture Kernel).
-4. Подробности и порядок отката — в `dist/README-INSTALL.txt`.
+2. ПКМ по `install.bat` → «Запуск от имени администратора»: включает `TESTSIGNING`,
+   доверяет тестовому сертификату (если он в комплекте) и выполняет
+   `pnputil -i -a gma900.inf`. Для неподписанной сборки дополнительно нужна
+   загрузка с отключённой проверкой подписи (F8).
+3. Перезагрузка, затем `gma900-diag.exe` — проверка адаптера, версии драйвера,
+   кода проблемы и текущего режима (должен быть 1280×800).
+4. `collect-logs.bat` собирает BugCheck-события (Event ID 1001), состояние
+   драйвера и, если положить рядом `dbgview.exe`, лог `DbgPrint` драйвера.
+5. Удаление — `uninstall.bat` (от администратора). Подробности — в
+   `dist/README-INSTALL.txt`.
 
 ## Структура репозитория
 
@@ -89,6 +97,8 @@ tests/                нативные тесты и Mock MMIO
 docs/                 WDDM_ABI.md, reference/ (выдержки из i915)
 logs/                 сюда пользователь кладёт логи BSOD/DbgView
 scripts/              сборка, подпись, сертификат, bootstrap тулчейна
+  windows/            install.bat, uninstall.bat, collect-logs.bat
+tools/                gma900_diag.c — диагностическая утилита для Windows
 ```
 
 ## Лицензии и происхождение данных

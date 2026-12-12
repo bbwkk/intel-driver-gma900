@@ -1,0 +1,293 @@
+/*
+ * tools/gma900_diag.c - user mode diagnostic helper for the Acer Aspire 1640.
+ *
+ * What this program can answer without a kernel driver:
+ *   - which display adapters Windows sees (description, hardware IDs, status),
+ *   - which driver package is bound to DEV_2592 and what its version is,
+ *   - whether gma900.sys is present in %SystemRoot%\System32\drivers and when
+ *     it was built,
+ *   - how the gma900 service is configured (start type, image path, group),
+ *   - the mode Windows currently has on screen (the one inherited from the
+ *     BIOS in Stage 1).
+ *
+ * What it cannot do: read the GPU registers.  MMIO is privileged; the register
+ * snapshot is printed by the driver itself through DbgPrint and captured with
+ * DbgView (see collect-logs.bat).  The program prints that hint explicitly.
+ *
+ * Build (part of scripts/build_and_test.sh):
+ *   i686-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 \
+ *       tools/gma900_diag.c -o dist/gma900-diag.exe \
+ *       -lsetupapi -lcfgmgr32 -ladvapi32 -luser32 -lgdi32
+ */
+#define WIN32_LEAN_AND_MEAN
+#define _WIN32_WINNT 0x0601
+
+#include <windows.h>
+#include <initguid.h> /* defines GUID_DEVCLASS_DISPLAY in this translation unit */
+#include <devguid.h>
+#include <setupapi.h>
+#include <cfgmgr32.h>
+#include <stdio.h>
+#include <string.h>
+
+#define GMA900_VENDOR_DEVICE L"PCI\\VEN_8086&DEV_2592"
+#define GMA900_SERVICE_NAME L"gma900"
+#define GMA900_SYS_NAME L"gma900.sys"
+
+static const char *problem_text(DWORD problem)
+{
+    switch (problem) {
+    case 0:
+        return "working properly";
+    case CM_PROB_DISABLED:
+        return "disabled";
+    case CM_PROB_FAILED_START:
+        return "failed to start (see the DbgPrint log)";
+    case CM_PROB_DRIVER_FAILED_LOAD:
+        return "driver failed to load (signature/test signing?)";
+    case CM_PROB_DRIVER_FAILED_PRIOR_UNLOAD:
+        return "previous driver instance is still unloading";
+    case CM_PROB_NEED_RESTART:
+        return "restart required";
+    case CM_PROB_NORMAL_CONFLICT:
+        return "resource conflict";
+    case CM_PROB_FAILED_INSTALL:
+        return "driver installation failed";
+    case CM_PROB_HARDWARE_DISABLED:
+        return "disabled by firmware/user";
+    default:
+        return "problem code reported by Windows";
+    }
+}
+
+static void print_wide(const char *label, const wchar_t *text)
+{
+    if (text == NULL || text[0] == L'\0') {
+        printf("  %-22s (none)\n", label);
+        return;
+    }
+    printf("  %-22s %ls\n", label, text);
+}
+
+static void print_reg_string(HKEY root, const wchar_t *path,
+                             const wchar_t *value, const char *label)
+{
+    wchar_t buffer[512];
+    DWORD size = sizeof(buffer);
+    DWORD type = 0;
+    LONG status = RegGetValueW(root, path, value, RRF_RT_REG_SZ, &type, buffer,
+                               &size);
+
+    if (status != ERROR_SUCCESS) {
+        printf("  %-22s (missing)\n", label);
+        return;
+    }
+    buffer[(sizeof(buffer) / sizeof(buffer[0])) - 1] = L'\0';
+    print_wide(label, buffer);
+}
+
+static void print_reg_dword(HKEY root, const wchar_t *path,
+                            const wchar_t *value, const char *label)
+{
+    DWORD data = 0;
+    DWORD size = sizeof(data);
+    DWORD type = 0;
+    LONG status = RegGetValueW(root, path, value, RRF_RT_REG_DWORD, &type, &data,
+                               &size);
+
+    if (status != ERROR_SUCCESS) {
+        printf("  %-22s (missing)\n", label);
+        return;
+    }
+    printf("  %-22s %lu\n", label, (unsigned long)data);
+}
+
+static void dump_driver_file(void)
+{
+    wchar_t path[MAX_PATH];
+    WIN32_FILE_ATTRIBUTE_DATA attributes;
+    DWORD system_root = GetWindowsDirectoryW(path, MAX_PATH);
+
+    if (system_root == 0 || system_root >= MAX_PATH - 32) {
+        printf("  %-22s (cannot resolve %%SystemRoot%%)\n", "driver file");
+        return;
+    }
+    wcscat(path, L"\\System32\\drivers\\" GMA900_SYS_NAME);
+
+    if (!GetFileAttributesExW(path, GetFileExInfoStandard, &attributes)) {
+        printf("  %-22s NOT INSTALLED (%ls)\n", "driver file", path);
+        return;
+    }
+    {
+        ULONGLONG size = ((ULONGLONG)attributes.nFileSizeHigh << 32) |
+                         attributes.nFileSizeLow;
+        FILETIME local_time;
+        SYSTEMTIME system_time;
+
+        FileTimeToLocalFileTime(&attributes.ftLastWriteTime, &local_time);
+        FileTimeToSystemTime(&local_time, &system_time);
+        printf("  %-22s %ls\n", "driver file", path);
+        printf("  %-22s %llu bytes, built %04u-%02u-%02u %02u:%02u\n", "  ",
+               (unsigned long long)size, (unsigned)system_time.wYear,
+               (unsigned)system_time.wMonth, (unsigned)system_time.wDay,
+               (unsigned)system_time.wHour, (unsigned)system_time.wMinute);
+    }
+}
+
+static void dump_service(void)
+{
+    const wchar_t *path = L"SYSTEM\\CurrentControlSet\\Services\\" GMA900_SERVICE_NAME;
+
+    printf("\n[service " "gma900" "]\n");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Start", "Start (3 = demand)");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Type", "Type (1 = kernel)");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"ErrorControl", "ErrorControl");
+    print_reg_string(HKEY_LOCAL_MACHINE, path, L"ImagePath", "ImagePath");
+    print_reg_string(HKEY_LOCAL_MACHINE, path, L"Group", "Group");
+    print_reg_string(HKEY_LOCAL_MACHINE, path, L"DisplayName", "DisplayName");
+}
+
+static void dump_display_class(DEVINST devinst, HDEVINFO devices,
+                               SP_DEVINFO_DATA *info)
+{
+    wchar_t buffer[1024];
+    DWORD size = 0;
+    DWORD type = 0;
+
+    (void)devinst;
+
+    if (SetupDiGetDeviceRegistryPropertyW(devices, info, SPDRP_DEVICEDESC, &type,
+                                          (PBYTE)buffer, sizeof(buffer),
+                                          &size)) {
+        print_wide("description", buffer);
+    }
+    if (SetupDiGetDeviceRegistryPropertyW(devices, info, SPDRP_MFG, &type,
+                                          (PBYTE)buffer, sizeof(buffer),
+                                          &size)) {
+        print_wide("manufacturer", buffer);
+    }
+    if (SetupDiGetDeviceRegistryPropertyW(devices, info, SPDRP_DRIVER, &type,
+                                          (PBYTE)buffer, sizeof(buffer),
+                                          &size)) {
+        wchar_t class_path[1024];
+        print_wide("driver key", buffer);
+        swprintf(class_path, sizeof(class_path) / sizeof(wchar_t),
+                 L"SYSTEM\\CurrentControlSet\\Control\\Class\\"
+                 L"{4d36e968-e325-11ce-bfc1-08002be10318}\\%ls",
+                 buffer);
+        print_reg_string(HKEY_LOCAL_MACHINE, class_path, L"DriverDesc",
+                         "DriverDesc");
+        print_reg_string(HKEY_LOCAL_MACHINE, class_path, L"ProviderName",
+                         "ProviderName");
+        print_reg_string(HKEY_LOCAL_MACHINE, class_path, L"DriverVersion",
+                         "DriverVersion");
+        print_reg_string(HKEY_LOCAL_MACHINE, class_path, L"InfPath", "InfPath");
+    }
+}
+
+static void dump_mode(void)
+{
+    DEVMODEW mode;
+    HDC dc;
+
+    ZeroMemory(&mode, sizeof(mode));
+    mode.dmSize = sizeof(mode);
+
+    printf("\n[display mode]\n");
+    if (!EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &mode)) {
+        printf("  %-22s (no current desktop mode)\n", "current");
+        dc = GetDC(NULL);
+        if (dc != NULL) {
+            printf("  %-22s %d x %d, %d bpp (GetDeviceCaps)\n", "metrics",
+                   GetDeviceCaps(dc, HORZRES), GetDeviceCaps(dc, VERTRES),
+                   GetDeviceCaps(dc, BITSPIXEL));
+            ReleaseDC(NULL, dc);
+        }
+        return;
+    }
+    printf("  %-22s %lu x %lu, %lu Hz, %lu bpp\n", "current",
+           (unsigned long)mode.dmPelsWidth, (unsigned long)mode.dmPelsHeight,
+           (unsigned long)mode.dmDisplayFrequency,
+           (unsigned long)mode.dmBitsPerPel);
+    if (mode.dmPelsWidth == 1280 && mode.dmPelsHeight == 800) {
+        printf("  %-22s native 1280x800 panel mode\n", "note");
+    }
+    printf("  %-22s register/MMIO snapshot comes from the driver's DbgPrint\n",
+           "note");
+}
+
+int main(void)
+{
+    HDEVINFO devices;
+    SP_DEVINFO_DATA info;
+    DWORD index;
+    OSVERSIONINFOEXW version;
+    int found = 0;
+
+    ZeroMemory(&version, sizeof(version));
+    version.dwOSVersionInfoSize = sizeof(version);
+    printf("gma900 diagnostic tool\n");
+    printf("======================\n");
+    if (GetVersionExW((OSVERSIONINFOW *)&version)) {
+        printf("Windows %lu.%lu build %lu, %s\n",
+               (unsigned long)version.dwMajorVersion,
+               (unsigned long)version.dwMinorVersion,
+               (unsigned long)version.dwBuildNumber,
+               version.wProductType == VER_NT_WORKSTATION ? "workstation"
+                                                          : "server");
+    }
+    printf("architecture: %s\n", sizeof(void *) == 8 ? "x64" : "x86");
+
+    devices = SetupDiGetClassDevsW(&GUID_DEVCLASS_DISPLAY, NULL, NULL,
+                                   DIGCF_PRESENT);
+    if (devices == INVALID_HANDLE_VALUE) {
+        printf("error: SetupDiGetClassDevs failed %lu\n",
+               (unsigned long)GetLastError());
+        return 1;
+    }
+
+    info.cbSize = sizeof(info);
+    for (index = 0; SetupDiEnumDeviceInfo(devices, index, &info); index++) {
+        wchar_t instance_id[512];
+        DWORD problem = 0;
+        DWORD status = 0;
+
+        if (!SetupDiGetDeviceInstanceIdW(devices, &info, instance_id,
+                                         sizeof(instance_id) /
+                                             sizeof(instance_id[0]),
+                                         NULL)) {
+            continue;
+        }
+        if (wcsstr(instance_id, GMA900_VENDOR_DEVICE) == NULL) {
+            continue;
+        }
+        found = 1;
+        printf("\n[device] %ls\n", instance_id);
+        dump_display_class(info.DevInst, devices, &info);
+        if (CM_Get_DevNode_Status(&status, &problem, info.DevInst, 0) ==
+            CR_SUCCESS) {
+            printf("  %-22s %lu (%s)\n", "problem code",
+                   (unsigned long)problem, problem_text(problem));
+        }
+    }
+    SetupDiDestroyDeviceInfoList(devices);
+
+    if (!found) {
+        printf("\nNo PCI\\VEN_8086&DEV_2592 display device is present.\n");
+        printf("Wrong machine, or the device is hidden/disabled.\n");
+    }
+
+    dump_driver_file();
+    dump_service();
+    dump_mode();
+
+    printf("\n----------------------------------------------\n");
+    printf("Reminders:\n");
+    printf("  * an unsigned/test build is refused unless TESTSIGNING is on\n");
+    printf("    (bcdedit) and the certificate is trusted;\n");
+    printf("  * Stage 1 ships with the WDDM ABI safety gate ON, so the\n");
+    printf("    driver intentionally fails DriverEntry in this build;\n");
+    printf("  * DbgPrint output: DebugView with Capture Kernel, or\n");
+    printf("    collect-logs.bat which stores it next to the machine info.\n");
+    return found ? 0 : 2;
+}
