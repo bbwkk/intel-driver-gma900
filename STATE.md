@@ -1,0 +1,231 @@
+# STATE.md — статус проекта и передача работы следующему агенту
+
+> Обновлено: 2026-12-12 (сессия 1). Читать вместе с ТЗ
+> `wddm_intel_gma_900_acer_aspire_1640.md` (единый источник истины).
+
+## 1. Одной строкой
+
+Этап 1 реализован: тестируемый `core/`, Mock-MMIO, минимальный WDDM-каркас
+(кросс-компиляция x86/x64), INF с линтером, единый скрипт сборки и пакет `dist/`.
+Единственное, что осталось непроверенным — **ABI WDDM** (нет WDK в Linux) и,
+разумеется, поведение на реальном ноутбуке. Из-за непроверенного ABI в драйвер
+встроен «предохранитель»: по умолчанию он не вызывает `DxgkInitialize`.
+
+## 2. Чек-лист Этапа 1 (Definition of Done)
+
+| Критерий из ТЗ | Статус | Комментарий |
+| --- | --- | --- |
+| `./scripts/build_and_test.sh` → exit 0 | ✅ | прогон ниже |
+| Юнит-тесты под ASan/UBSan — 100 % pass | ✅ | 134 проверки, 0 падений |
+| `gma900.sys` x86 и x64 без предупреждений | ✅ | `-Wall -Wextra -Werror`, PE native subsystem |
+| INF: секции, имя `.sys`, `DEV_2592`, `DEV_2792` | ✅ | `inf/inf_lint.py --strict` — 0 ошибок |
+| Пакет для переноса в `dist/` | ✅ | `.sys`, `.inf`, `README-INSTALL.txt`, `sha256sums.txt`, `.tar.gz` |
+| Установка на Acer 1640 без BSOD, логи BAR0/BAR2 | ⏳ | требует железа; см. §7 и `docs/WDDM_ABI.md` |
+| `DEV_2792` не конфликтует | ✅ (по построению) | см. §5.4 |
+
+## 3. Окружение, в котором это собиралось
+
+Песочница: Debian 12 (bookworm) x86_64, пользователь **без root**, компиляторов в
+образе не было. Тулчейн поднят локально, без установки в систему:
+
+* `.toolchain/sysroot` — распакованные deb-пакеты (gcc-12 12.2.0, binutils 2.40,
+  libc6-dev, libasan8, libubsan1, gcc-mingw-w64 12-win32 для i686 и x86_64,
+  mingw-w64 10.0.0 dev);
+* `.toolchain/bin/{gcc,i686-w64-mingw32-gcc,x86_64-w64-mingw32-gcc,dlltool32,dlltool64}`
+  — обёртки с `--sysroot` и `LD_LIBRARY_PATH`;
+* `scripts/bootstrap_toolchain.sh` воспроизводит это с нуля (Debian-only,
+  без root, тянет `Packages.xz` с deb.debian.org).
+
+Версии (см. `build/env_report.txt` после сборки):
+
+```
+native : gcc-12 (Debian 12.2.0-14+deb12u1) 12.2.0
+x86    : i686-w64-mingw32-gcc-12-win32 (GCC) 12-win32
+x64    : x86_64-w64-mingw32-gcc-12-win32 (GCC) 12-win32
+python : 3.11.2
+osslsigncode : отсутствует  → подпись не выполнялась (dist/UNSIGNED.txt)
+openssl      : есть         → scripts/gen_cert.sh работает
+```
+
+**Важно:** `.toolchain/` ≈ 1 ГБ и в git не попадает (`.gitignore`). На машине с
+обычным Ubuntu достаточно `apt-get install build-essential gcc-mingw-w64-*`;
+`.toolchain` тогда не нужен.
+
+ASan в этой песочнице падает на PIE-бинарниках (`DEADLYSIGNAL` из-за высокого
+`mmap_rnd_bits`), поэтому тесты собираются с `-no-pie`. Это уже зашито в
+`scripts/build_and_test.sh`; на обычной Ubuntu флаг безвреден.
+
+## 4. Что именно сделано
+
+### 4.1 `core/` — платформонезависимая логика
+
+* `core/hal.h` — `read32/write32/delay_us/log`, `gma900_update_bits()`,
+  `gma900_logf()`; ни одного обращения к ОС.
+* `core/regs.h` — карта регистров i915GM **по источникам** (не «на память»):
+  `HTOTAL..VSYNC`, `PIPESRC`, `PIPECONF`, `PIPESTAT`, `DSPA/DSPB`, `DPLL_A/B`,
+  `FP0/FP1`, `LVDS`, `ADPA`, `PP_*`, `PFIT`, `VGACNTRL`, `GMBUS0..5`, GPIO.
+  У каждого блока в комментарии указан соответствующий `#define` из
+  `i915_reg.h` (v6.1) и смысл полей.
+* `core/bar.h/.c` — декодирование BAR (I/O, mem32/64, prefetch) и проверка
+  раскладки 915GM: BAR0 = 512 КиБ MMIO, BAR1 = 8 байт I/O, BAR2 = 256 МиБ
+  GMADR (допускается урезание BIOS до ≥ 64 МиБ с предупреждением),
+  BAR3 = 512 КиБ GTT, плюс проверки выравнивания, пересечений окон и
+  «окно выше 4 ГиБ на 32-битной ОС».
+* `core/display.h/.c` — снимок состояния, оставленного BIOS: тайминги,
+  `PIPESRC`, плоскость, DPLL/FP (сырые значения), LVDS/ADPA, статус питания
+  панели; определение активного пайпа и унаследованного режима.
+  Формулы извлечения полей — ровно как в `intel_get_transcoder_timings()`
+  и `intel_get_pipe_src_size()` (выдержки в `docs/reference/`).
+* `core/format.c` — минимальный `snprintf` (`%s %c %d %u %x %X %p`, ширина,
+  zero-pad): в ядре нет libc, а диагностику печатать надо; заодно покрыт тестами.
+
+### 4.2 `tests/` — нативные тесты
+
+* `tests/mock_mmio.c` — 512 КиБ регистрового файла, журнал обращений на 2048
+  записей, счётчики невыровненных/внедиапазонных доступов, накопление задержек,
+  ловушка лога, фикстуры BIOS: 1280×800 LVDS на pipe A и 1024×768 VGA на pipe B.
+* `tests/framework.c` — свой каркас (регистрация кейсов через
+  `__attribute__((constructor))`, `CHECK`, `CHECK_EQ_U32`).
+* 9 кейсов форматтера, 9 MMIO, 13 BAR, 8 дисплея → **134 проверки, 0 падений**.
+
+### 4.3 `sys/` — ядерный драйвер
+
+* `driver.c` — `DriverEntry` (таблица WDDM 1.1, `Version = 0x2005`),
+  `AddDevice` (контекст из `NonPagedPoolNx`), `StartDevice` (валидация,
+  маппинг, диагностика, отчёт «1 source / 2 children»), `StopDevice`,
+  `RemoveDevice`, `Unload`.
+* `hw.c` — `TranslatedResourcesList` → `gma900_bar_layout` (порядок BAR,
+  затем проверка `core/bar`), `MmMapIoSpace(BAR0, MmNonCached)`,
+  `MmMapIoSpace(BAR2, MmWriteCombined)`, HAL поверх `READ_REGISTER_ULONG`/
+  `WRITE_REGISTER_ULONG`/`KeStallExecutionProcessor`.
+* `vidpn.c` — `QueryChildRelations` (LVDS uid 0 + VGA uid 1),
+  `QueryChildStatus` (HPD по LVDS/ADPA), `QueryDeviceDescriptor`
+  (`STATUS_GRAPHICS_CHILD_DESCRIPTOR_NOT_SUPPORTED` — EDID будет в Stage 2),
+  `EnumVidPnCofuncModality`/`CommitVidPn` — ничего не меняют (режим BIOS).
+* `support.c` — `memset/memcpy/memmove` для `-nostdlib` сборки.
+* `imports/*.def` — импорт-библиотеки `ntoskrnl.exe` (`DbgPrint`,
+  `ExAllocatePoolWithTag`, `ExFreePoolWithTag`, `MmMapIoSpace`,
+  `MmUnmapIoSpace`, `KeStallExecutionProcessor`, `READ/WRITE_REGISTER_ULONG`)
+  и `dxgkrnl.sys` (`DxgkInitialize`). Проверено `objdump -p`: имена импортов
+  недекорированные, подсистема NT native.
+
+### 4.4 `inf/` и `scripts/`
+
+* `inf/gma900.inf` — Win7 x86 (`NTx86`) + `NTamd64` для проверки
+  портируемости, `Class=Display`, `CatalogFile=gma900.cat`,
+  `DriverVer=12/12/2026,1.0.0.1`, сервис `gma900` (`StartType=3`,
+  `LoadOrderGroup=Video`).
+* `inf/inf_lint.py` — проверки структуры INF, ClassGUID, HwID
+  (`DEV_2592&SUBSYS_008F1025&REV_03` и общий `DEV_2592`), запрета привязки
+  `DEV_2792`, корректности сервиса/`CopyFiles`, определённости строковых
+  токенов. Есть режим `--strict`.
+* `scripts/build_and_test.sh` — тесты → кросс-сборка x86/x64 → сборка
+  варианта с включённым ABI-предохранителем (проверка, что путь с
+  `DxgkInitialize` линкуется) → INF-lint → `dist/` → архив.
+* `scripts/gen_cert.sh`, `scripts/sign.sh` — самоподписанный сертификат и
+  подпись через `osslsigncode` (когда он установлен).
+
+## 5. Ключевые решения (и почему)
+
+1. **Адреса регистров только из первоисточника.** Все offset'ы взяты из
+   `i915_reg.h` v6.1 (байтовые смещения), а не из памяти/подсказок. Выдержки
+   лежат в `docs/reference/`, там же sha256 исходников.
+2. **`sys/wddm_compat.h` + предохранитель по ABI.** WDK-заголовков в Linux нет;
+   MinGW-w64 DDK (ReactOS, public domain) даёт `ntddk.h/wdm.h`, но не WDDM.
+   Реконструкция WDDM 1.1 помечена как ABI-unverified, а `DriverEntry` по
+   умолчанию **не вызывает** `DxgkInitialize`. Цена: `dist/gma900.sys` в
+   текущем виде не захватывает дисплей (это осознанно — BSOD исключён).
+   Включение: `-DGMA900_USE_WDK=1 -DGMA900_WDDM_ABI_CONFIRMED=1` после
+   чек-листа `docs/WDDM_ABI.md`.
+3. **Свой `snprintf`.** Иначе пришлось бы тащить libc в `-nostdlib` драйвер.
+4. **`DEV_2792` (function 1) намеренно не привязан.** Под WDDM оба выхода
+   (LVDS и VGA) идут через function 0; вторая привязка к тому же `.sys`
+   означала бы два экземпляра драйвера над одними BAR2/GMADR и конфликт
+   ресурсов. Это зафиксировано комментарием в INF и проверяется линтером.
+5. **`-no-pie` для тестов** — обход особенности ASan в этой песочнице
+   (`vm.mmap_rnd_bits`), на обычных системах безвредно.
+6. **`core/bar.c` без 64-битного деления** (`base % size` → маска, размеры BAR
+   всегда степени двойки), чтобы не тянуть `__umoddi3` из libgcc в
+   freestanding-драйвер.
+
+## 6. Последний прогон сборки
+
+```
+$ ./scripts/build_and_test.sh
+==> toolchain
+    native : gcc-12 (Debian 12.2.0-14+deb12u1) 12.2.0
+    x86    : i686-w64-mingw32-gcc-12-win32 (GCC) 12-win32
+    x64    : x86_64-w64-mingw32-gcc-12-win32 (GCC) 12-win32
+==> unit tests (ASan + UBSan)
+    134 assertions, 0 failures
+==> cross compile kernel driver (x86, Win7)
+    build/sys_x86/gma900.sys (~24.9 КБ)
+==> cross compile kernel driver (x64, portability check)
+    build/sys_x64/gma900.sys (~23.7 КБ)
+==> cross compile ABI-confirmed variant (x86, compile/link check only)
+    build/sys_x86_gate/gma900.sys (импортирует dxgkrnl, не поставляется)
+==> INF lint
+gma900.inf: OK (0 warning(s))
+==> package dist/
+    archive: dist/gma900-wddm-1.0.0.1.tar.gz
+BUILD AND TEST OK
+```
+
+Полные логи: `build/unit_tests.log`, `build/env_report.txt`,
+`build/steps.log`.
+
+## 7. Ограничения и риски (честно)
+
+1. **ABI WDDM не сверен с WDK** — главный риск. Пока предохранитель включён,
+   аппаратно проверить нечего. Порядок снятия — `docs/WDDM_ABI.md`.
+2. **Зарегистрирован неполный набор DDI.** Для реальной работы WDDM 1.1 нужны
+   как минимум `CreateDevice/CreateAllocation/DestroyAllocation/Present/Render/
+   BuildPagingBuffer/SetPowerState` и т.д. (Stage 2–3). Сейчас в таблице только
+   жизненный цикл + VidPN-заглушки.
+3. **Нет проверки на железе и в Windows.** Ни `.sys`, ни INF не устанавливались
+   на реальную систему. Логические ошибки в `MmMapIoSpace`/ресурсах возможны.
+4. **EDID не читается** (GMBUS — Stage 2), поэтому `QueryDeviceDescriptor`
+   возвращает «нет дескриптора», а VidPN не сообщает список режимов.
+5. **GMADR маппится целиком (256 МиБ)** — на Win7 x86 это заметный кусок
+   адресного пространства ядра; в Stage 3 стоит маппить только окно
+   фреймбуфера.
+6. **`MmWriteCombined` для GMADR** — осознанный выбор для будущих блитов;
+   если начнутся артефакты, проверить кэш-политику.
+7. **INF не подписан** (`osslsigncode` в песочнице нет). `dist/UNSIGNED.txt`
+   фиксирует это; сертификат генерируется `scripts/gen_cert.sh`.
+
+## 8. Следующий шаг (Этап 2)
+
+Порядок, в котором логично продолжать (всё, кроме интеграции с WDDM, можно
+делать и проверять в Linux):
+
+1. `core/gmbus.c` — state machine GMBUS по `docs/reference/intel_gmbus_state_machine.c`
+   (GMBUS0..5, GPIO, таймауты), плюс `tests/test_gmbus.c` на MockHal с
+   эмуляцией «слейва» (ACK/NAK, буфер 128 байт).
+2. `core/edid.c` — парсер базового блока 128 байт: preferred timing (DTD),
+   Established Timings, диапазон частот; тесты на реальных дампах 1280×800 и
+   1024×768 (дампы положить в `tests/data/`).
+3. `core/dpll.c` — `i9xx_calc_dpll_params` (N/M1/M2/P1/P2, refclk 96 МГц,
+   ограничения VCO) + декодер `DPLL_A/FP0`; табличные тесты на 640×480,
+   800×600, 1024×768, 1280×800 с допуском ≤0,5 % и проверкой битов.
+4. `core/modeset.c` — последовательность Plane off → Pipe off → DPLL →
+   ожидание стабилизации → тайминги → Pipe/Plane on → LVDS/ADPA; тест на
+   строгий порядок записей в журнале Mock MMIO.
+5. Только после этого — `sys/vidpn.c`: `EnumVidPnCofuncModality` с реальным
+   перечислением режимов, `CommitVidPn` с вызовом `core/modeset.c`,
+   `SetPowerState` (Stage 3).
+
+Перед началом: перечитать §3 ТЗ (изоляция логики, HAL, источник истины по
+регистрам) и прогнать `./scripts/build_and_test.sh`, чтобы убедиться, что
+исходное состояние зелёное.
+
+## 9. Протокол для следующего агента
+
+1. Прочитать `STATE.md` (этот файл) и `git log -n 5`.
+2. Прогнать `./scripts/build_and_test.sh` — должно быть `BUILD AND TEST OK`.
+3. Работать маленькими шагами: код → тест → сборка → обновление `STATE.md` →
+   осмысленный `git commit`.
+4. Новые регистры/формулы — только с указанием источника (`i915_reg.h`,
+   `intel_display.c` и т.п.), выдержки складывать в `docs/reference/`.
+5. Логи с ноутбука — в `logs/`; сначала регрессионный тест, потом фикс.
+6. Не коммитить `.toolchain/`, `build/`, `dist/` и ключи из `scripts/certs/`.
