@@ -3,6 +3,7 @@
  *
  * SOURCE   : drivers/gpu/drm/i915/display/intel_gmbus.c
  * UPSTREAM : Linux v6.1 (git tag v6.1)
+ * LICENCE  : MIT - see LICENSE-i915-MIT.txt in this directory
  * SHA256   : e9f703b1d11c50f73602256e09c89b5b29410d5a68782de7aef000789e0ddeb7
  * LINES    : 42-952 of the upstream file (per-block line ranges below)
  *

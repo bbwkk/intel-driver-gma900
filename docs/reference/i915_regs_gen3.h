@@ -4,6 +4,7 @@
  * SOURCE   : drivers/gpu/drm/i915/i915_reg.h (all blocks except GMBUS/GPIO)
  *            drivers/gpu/drm/i915/display/intel_gmbus_regs.h (GMBUS/GPIO)
  * UPSTREAM : Linux v6.1 (git tag v6.1)
+ * LICENCE  : MIT - see LICENSE-i915-MIT.txt in this directory
  * SHA256   : i915_reg.h            b77b0ba11364ed08355201c27e7a424803d56cb7d1dcf3ef8b710125b7dd4b15
  *            intel_gmbus_regs.h   ce5f6978df207e8322d0527a4604fef8426f7686d7265018368b19aa0d6823ba
  *
