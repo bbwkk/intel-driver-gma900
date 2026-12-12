@@ -211,6 +211,15 @@ step "cross compile ABI-confirmed variant (x86, compile/link check only)"
 build_driver x86 "$MINGW32_CC" "$DLLTOOL32" "_DriverEntry@8" "$BUILD/sys_x86_gate" 1
 info "build/sys_x86_gate/gma900.sys (imports dxgkrnl, not shipped)"
 
+step "user mode diagnostic tool (gma900-diag.exe)"
+mkdir -p "$BUILD/tools"
+# shellcheck disable=SC2086
+"$MINGW32_CC" -std=c11 -Wall -Wextra -Werror -O2 -D_WIN32_WINNT=0x0601 \
+    -c "$ROOT/tools/gma900_diag.c" -o "$BUILD/tools/gma900_diag.o"
+"$MINGW32_CC" -o "$BUILD/tools/gma900-diag.exe" "$BUILD/tools/gma900_diag.o" \
+    -lsetupapi -lcfgmgr32 -ladvapi32 -luser32 -lgdi32
+info "build/tools/gma900-diag.exe ($(stat -c '%s' "$BUILD/tools/gma900-diag.exe") bytes)"
+
 # ---------------------------------------------------------------------------
 # 3. register map cross-check (core/regs.h against the i915 excerpts)
 # ---------------------------------------------------------------------------
@@ -236,8 +245,10 @@ mkdir -p "$DIST"
 cp "$BUILD/sys_x86/gma900.sys" "$DIST/gma900.sys"
 cp "$BUILD/sys_x64/gma900.sys" "$DIST/gma900-x64.sys"
 cp "$ROOT/inf/gma900.inf" "$DIST/gma900.inf"
-chmod 644 "$DIST/gma900.inf"
-chmod 755 "$DIST/gma900.sys" "$DIST/gma900-x64.sys"
+cp "$BUILD/tools/gma900-diag.exe" "$DIST/gma900-diag.exe"
+cp "$ROOT"/scripts/windows/*.bat "$DIST/"
+chmod 644 "$DIST/gma900.inf" "$DIST/"*.bat
+chmod 755 "$DIST/gma900.sys" "$DIST/gma900-x64.sys" "$DIST/gma900-diag.exe"
 
 CERT="$ROOT/scripts/certs/gma900-test.pfx"
 if command -v osslsigncode >/dev/null 2>&1 && [ -f "$CERT" ]; then
@@ -265,21 +276,38 @@ Contents
                     Acer Aspire 1640 (Pentium M is 32 bit only)
   gma900.inf        driver installation file
   gma900.cat        catalogue (only when the package was signed)
+  gma900-diag.exe   user mode diagnostic tool (adapters, driver, mode, service)
+  install.bat       elevated installer: testsigning + certificate + pnputil
+  uninstall.bat     removes the driver package and the gma900 service
+  collect-logs.bat  gathers BugCheck events, driver/device state and, if
+                    DebugView is next to it, the kernel DbgPrint log
 
 Install on Windows 7 x86 (Acer Aspire 1640)
-  1. Copy this directory to the laptop.
-  2. Start an elevated cmd.exe:
-         bcdedit /set testsigning on
-     (driver signature enforcement must also be off for an unsigned build:
-      press F8 at boot and choose "Disable Driver Signature Enforcement",
-      or use the signed package.)
-  3. Install the INF:
+  1. Copy this directory to the laptop (for example to C:\gma900).
+  2. Right click install.bat - "Run as administrator".
+     It enables test signing, trusts gma900-test.crt when present and runs
          pnputil -i -a gma900.inf
-     then let Device Manager update the driver of
-     "Intel(R) 82915G/GM/GME..." (PCI\VEN_8086&DEV_2592).
-  4. Reboot and collect the kernel log with DebugView (Sysinternals) with
-     "Capture Kernel" enabled.  The driver prints lines starting with
-     "gma900:".
+  3. Reboot (test signing only takes effect after a reboot).
+  4. Run gma900-diag.exe (or collect-logs.bat) and check that the adapter is
+     the "Intel GMA 900 (915GM) WDDM 1.1 display adapter" and that its problem
+     code is 0.
+
+Manual alternative to install.bat:
+     bcdedit /set testsigning on
+     certutil -addstore Root gma900-test.crt
+     certutil -addstore TrustedPublisher gma900-test.crt
+     pnputil -i -a gma900.inf
+  An unsigned build additionally needs the F8 boot menu entry
+  "Disable Driver Signature Enforcement".
+
+Debug information
+  * gma900-diag.exe prints the adapter, the bound driver package, the
+    gma900.sys file timestamp, the service configuration and the current
+    desktop mode (should be 1280x800 on this laptop).
+  * collect-logs.bat writes all of that plus the BugCheck events (event 1001),
+    driverquery and pnputil output into a timestamped folder.
+  * Put dbgview.exe (Sysinternals) next to collect-logs.bat to also capture
+    the driver's DbgPrint lines ("gma900: ...") from the kernel.
 
 What to expect from THIS build (Stage 1)
   The binary is built with the WDDM ABI safety gate OFF.  DriverEntry logs
@@ -302,12 +330,13 @@ cat >"$DIST/sha256sums.txt" <<EOF
 EOF
 (
     cd "$DIST"
-    sha256sum gma900.sys gma900-x64.sys gma900.inf README-INSTALL.txt \
-        >>sha256sums.txt
+    sha256sum gma900.sys gma900-x64.sys gma900.inf gma900-diag.exe \
+        *.bat README-INSTALL.txt >>sha256sums.txt
 )
 
 ARCHIVE="$DIST/gma900-wddm-$VERSION.tar.gz"
-PACKAGE_FILES=(gma900.sys gma900.inf README-INSTALL.txt sha256sums.txt)
+PACKAGE_FILES=(gma900.sys gma900.inf gma900-diag.exe install.bat
+    uninstall.bat collect-logs.bat README-INSTALL.txt sha256sums.txt)
 if [ -f "$DIST/gma900.cat" ]; then PACKAGE_FILES+=(gma900.cat); fi
 tar -czf "$ARCHIVE" -C "$DIST" "${PACKAGE_FILES[@]}"
 info "archive: dist/$(basename "$ARCHIVE")"
@@ -318,6 +347,7 @@ info "driver x86   : $(stat -c '%s' "$BUILD/sys_x86/gma900.sys") bytes"
 info "driver x64   : $(stat -c '%s' "$BUILD/sys_x64/gma900.sys") bytes"
 info "registers    : 43 constants match i915"
 info "INF lint     : OK"
+info "diag tool    : $(stat -c '%s' "$BUILD/tools/gma900-diag.exe") bytes"
 info "package      : $DIST"
 printf '%sBUILD AND TEST OK%s\n' "$C_OK" "$C_OFF"
 exit 0
