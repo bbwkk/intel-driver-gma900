@@ -1,0 +1,13 @@
+; Import library for x86 Windows 7 kernel exports used by gma900.sys.
+; Names carry the stdcall decoration; dlltool -k strips it from the PE import
+; name so that the binary refers to the undecorated export in ntoskrnl.exe.
+LIBRARY ntoskrnl.exe
+EXPORTS
+DbgPrint
+ExAllocatePoolWithTag@12
+ExFreePoolWithTag@8
+MmMapIoSpace@16
+MmUnmapIoSpace@8
+KeStallExecutionProcessor@4
+READ_REGISTER_ULONG@4
+WRITE_REGISTER_ULONG@8

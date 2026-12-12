@@ -1,0 +1,89 @@
+/*
+ * sys/driver.h - shared declarations of the GMA 900 WDDM driver.
+ */
+#ifndef GMA900_SYS_DRIVER_H
+#define GMA900_SYS_DRIVER_H
+
+#include <ntddk.h>
+
+#include "../core/bar.h"
+#include "../core/display.h"
+#include "../core/hal.h"
+#include "wddm_compat.h"
+
+/*
+ * GMA900_WDDM_ABI_CONFIRMED
+ * -------------------------
+ * 0 (default): the WDDM structures come from sys/wddm_compat.h, whose ABI is
+ *              unverified.  The driver compiles, links and can be inspected,
+ *              but DriverEntry refuses to call DxgkInitialize(), so no
+ *              unverified function pointer can ever be invoked by dxgkrnl.
+ *              This is the "cannot BSOD" mode required for the first hardware
+ *              experiments.
+ * 1: build against real WDK headers (-DGMA900_USE_WDK=1 with the WDK include
+ *    path) and enable start-up.  Only use this after walking through
+ *    docs/WDDM_ABI.md.
+ */
+#ifndef GMA900_WDDM_ABI_CONFIRMED
+#define GMA900_WDDM_ABI_CONFIRMED 0
+#endif
+
+/* Pool tag: 'G009' (multi-character constants are implementation defined,
+ * a plain numeric tag keeps the kernel's pool tracking readable). */
+#define GMA900_POOL_TAG 0x39303047u
+
+/* Children reported through DxgkDdiQueryChildRelations. */
+#define GMA900_CHILD_LVDS 0u
+#define GMA900_CHILD_VGA 1u
+#define GMA900_CHILD_COUNT 2u
+
+typedef struct _GMA900_DEVICE {
+    PDEVICE_OBJECT PhysicalDeviceObject;
+    HANDLE DxgkDeviceHandle;
+    const DXGKRNL_INTERFACE *Interface;
+
+    /* Mapped windows (BAR0 / BAR2), see core/bar.h for the layout rules. */
+    PVOID MmioBase;
+    ULONG MmioSize;
+    PVOID GmadrBase;
+    ULONG GmadrSize;
+
+    gma900_hal hal;
+    gma900_bar_layout bars;
+    gma900_display_state display;
+
+    BOOLEAN HardwareStarted;
+} GMA900_DEVICE;
+
+/* sys/hw.c: validate resources, map BAR0/BAR2, snapshot the display state. */
+NTSTATUS gma900_hw_start(GMA900_DEVICE *device);
+VOID gma900_hw_stop(GMA900_DEVICE *device);
+
+/* sys/vidpn.c: Stage 1 VidPN pass-through of the inherited BIOS mode. */
+NTSTATUS NTAPI DxgkDdiQueryChildRelations(PVOID hAdapter,
+                                          DXGK_CHILD_DESCRIPTOR *pChildRelations,
+                                          ULONG ChildRelationsSize);
+NTSTATUS NTAPI DxgkDdiQueryChildStatus(PVOID hAdapter,
+                                       DXGK_CHILD_STATUS *pChildStatus,
+                                       BOOLEAN *pChildStatusChanged);
+NTSTATUS NTAPI DxgkDdiQueryDeviceDescriptor(
+    PVOID hAdapter, ULONG ChildUid,
+    D3DKMDT_MONITOR_DESCRIPTOR *pMonitorDescriptorInfo);
+NTSTATUS NTAPI DxgkDdiEnumVidPnCofuncModality(
+    PVOID hAdapter, HANDLE hVidPn, ULONG EnumPivotType, const VOID *pEnumPivot,
+    VOID *pConstrainedModalityTypes);
+NTSTATUS NTAPI DxgkDdiCommitVidPn(PVOID hAdapter, HANDLE hVidPn,
+                                  const VOID *pVidPn);
+
+/* sys/driver.c: device callbacks. */
+NTSTATUS NTAPI DxgkDdiAddDevice(PDEVICE_OBJECT pPhysicalDeviceObject,
+                                PVOID *ppDeviceContext);
+NTSTATUS NTAPI DxgkDdiStartDevice(PVOID hAdapter, DXGK_START_INFO *pDxgkStartInfo,
+                                  DXGKRNL_INTERFACE *pDxgkInterface,
+                                  PULONG pNumberOfVideoPresentSources,
+                                  PULONG pNumberOfChildren);
+NTSTATUS NTAPI DxgkDdiStopDevice(PVOID hAdapter);
+NTSTATUS NTAPI DxgkDdiRemoveDevice(PVOID pDeviceContext);
+VOID NTAPI DxgkDdiUnload(VOID);
+
+#endif /* GMA900_SYS_DRIVER_H */
