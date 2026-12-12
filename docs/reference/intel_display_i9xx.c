@@ -3,6 +3,7 @@
  *
  * SOURCE   : drivers/gpu/drm/i915/display/intel_display.c
  * UPSTREAM : Linux v6.1 (git tag v6.1)
+ * LICENCE  : MIT - see LICENSE-i915-MIT.txt in this directory
  * SHA256   : 9a7325b537eeb16b67d1ee80e30cfe94660fc5c6431eccd01838d3831e1a5411
  * LINES    : 2928-4490 of the upstream file (per-function line ranges below)
  *

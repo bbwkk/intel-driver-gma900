@@ -1,0 +1,53 @@
+Third-party notices for the reference excerpts in this directory
+================================================================
+
+The files `i915_regs_gen3.h`, `intel_display_i9xx.c` and
+`intel_gmbus_state_machine.c` contain verbatim excerpts from the Linux i915
+driver (upstream tag v6.1).  Those upstream files are distributed under the
+MIT licence; the copyright notices and the licence text are reproduced below.
+
+These excerpts are reference material only.  They are not compiled, not
+linked and not shipped as part of the driver; `core/regs.h` holds the facts
+that the driver actually uses.
+
+Upstream file: drivers/gpu/drm/i915/i915_reg.h
+------------------------------------------------
+Copyright 2003 Tungsten Graphics, Inc., Cedar Park, Texas.
+All Rights Reserved.
+
+Upstream file: drivers/gpu/drm/i915/display/intel_gmbus.c
+---------------------------------------------------------
+Copyright (c) 2006 Dave Airlie <airlied@linux.ie>
+Copyright © 2006-2008,2010 Intel Corporation
+  Jesse Barnes <jesse.barnes@intel.com>
+
+Upstream file: drivers/gpu/drm/i915/display/intel_display.c
+------------------------------------------------------------
+Copyright © 2006-2007 Intel Corporation
+
+Upstream files: drivers/gpu/drm/i915/i915_reg_defs.h,
+                drivers/gpu/drm/i915/display/intel_gmbus_regs.h
+---------------------------------------------------------------
+SPDX-License-Identifier: MIT (no separate copyright notice in the file).
+
+MIT licence text
+----------------
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice (including the next
+paragraph) shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS AND/OR ITS SUPPLIERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

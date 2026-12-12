@@ -12,10 +12,10 @@ are **not** a driver dependency, are not built, and are not linked.
 
 All files were downloaded from the mainline Linux kernel tree at tag **v6.1**
 (repository `torvalds/linux`, tag `v6.1`). The SHA-256 values below are of the
-files exactly as downloaded into `/tmp/ref/`; the excerpts were generated from
-those bytes.
+files exactly as downloaded into a temporary working directory; the excerpts
+were generated from those bytes.
 
-| Vendored file (in `/tmp/ref/`) | Upstream path | Version | SHA-256 |
+| Source file (local copy) | Upstream path | Version | SHA-256 |
 |---|---|---|---|
 | `i915_reg.h` | `drivers/gpu/drm/i915/i915_reg.h` | v6.1 | `b77b0ba11364ed08355201c27e7a424803d56cb7d1dcf3ef8b710125b7dd4b15` |
 | `i915_reg_defs.h` | `drivers/gpu/drm/i915/i915_reg_defs.h` | v6.1 | `d31d6165d8f5fffcc1fe4385957dafe667b3b347b8d26bf2b97d2edfc7e743b6` |
