@@ -21,3 +21,7 @@ scripts/certs/*.pem
 build/steps.log
 build/unit_tests.log
 build/env_report.txt
+
+# Python bytecode
+__pycache__/
+*.pyc
