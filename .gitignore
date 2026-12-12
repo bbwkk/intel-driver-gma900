@@ -1,0 +1,23 @@
+# Build artifacts
+build/
+dist/
+
+# Local toolchain bootstrap (see STATE.md): never committed
+.toolchain/
+
+# Editor / OS noise
+*.o
+*.d
+*.swp
+.DS_Store
+
+# Test signing material (see scripts/certs/README.md)
+scripts/certs/*.key
+scripts/certs/*.pfx
+scripts/certs/*.crt
+scripts/certs/*.pem
+
+# Build/test logs
+build/steps.log
+build/unit_tests.log
+build/env_report.txt
