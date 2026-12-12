@@ -115,6 +115,10 @@ ASan в этой песочнице падает на PIE-бинарниках (
   портируемости, `Class=Display`, `CatalogFile=gma900.cat`,
   `DriverVer=12/12/2026,1.0.0.1`, сервис `gma900` (`StartType=3`,
   `LoadOrderGroup=Video`).
+* `docs/reference/verify_regs.py` — машинная сверка `core/regs.h` с выдержками
+  из `i915_reg.h`: 43 константы (адреса и битовые поля), 0 расхождений.
+  Запускается в общем контуре сборки, чтобы опечатка в адресе регистра не
+  проходила незамеченной.
 * `inf/inf_lint.py` — проверки структуры INF, ClassGUID, HwID
   (`DEV_2592&SUBSYS_008F1025&REV_03` и общий `DEV_2592`), запрета привязки
   `DEV_2792`, корректности сервиса/`CopyFiles`, определённости строковых
@@ -164,6 +168,8 @@ $ ./scripts/build_and_test.sh
     build/sys_x64/gma900.sys (~23.7 КБ)
 ==> cross compile ABI-confirmed variant (x86, compile/link check only)
     build/sys_x86_gate/gma900.sys (импортирует dxgkrnl, не поставляется)
+==> register map cross-check
+    43 constants verified, 0 mismatch(es)
 ==> INF lint
 gma900.inf: OK (0 warning(s))
 ==> package dist/
