@@ -1,0 +1,312 @@
+#!/usr/bin/env bash
+# ---------------------------------------------------------------------------
+# scripts/build_and_test.sh - the mandatory verification loop of this project.
+#
+#   1. build the platform independent core + the mock MMIO unit tests with
+#      AddressSanitizer/UBSan and run them (must be 100 % green),
+#   2. cross compile the WDDM kernel driver for Windows 7 x86 and for x64 with
+#      -Wall -Wextra -Werror,
+#   3. verify the ABI-gated variant (GMA900_WDDM_ABI_CONFIRMED=1) also builds,
+#   4. lint inf/gma900.inf,
+#   5. assemble the driver package for the Acer Aspire 1640 in dist/.
+#
+# Environment:
+#   CC / CROSS_CC_X86 / CROSS_CC_X64   override the compilers
+#   SKIP_TESTS=1                       skip step 1 (not for commit!)
+#   NO_STRICT_INF=1                    downgrade INF linter warnings
+#
+# The script is deliberately bash only (no PowerShell/msbuild) and works on a
+# plain Ubuntu/Debian x86_64 box.  When the host lacks a cross compiler the
+# project-local toolchain in .toolchain/bin (see scripts/bootstrap_toolchain.sh)
+# is used instead.
+# ---------------------------------------------------------------------------
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BUILD="${BUILD_DIR:-$ROOT/build}"
+DIST="$ROOT/dist"
+TOOLCHAIN="$ROOT/.toolchain"
+VERSION="1.0.0.1"
+
+STEP_LOG="$BUILD/steps.log"
+
+if [ -t 1 ]; then
+    C_INFO=$'\033[1;34m'; C_OK=$'\033[1;32m'; C_ERR=$'\033[1;31m'; C_OFF=$'\033[0m'
+else
+    C_INFO=''; C_OK=''; C_ERR=''; C_OFF=''
+fi
+
+step() {
+    printf '%s==> %s%s\n' "$C_INFO" "$*" "$C_OFF"
+    printf '%s\n' "$*" >>"$STEP_LOG"
+}
+info() { printf '    %s\n' "$*"; }
+die()  { printf '%sERROR: %s%s\n' "$C_ERR" "$*" "$C_OFF" >&2; exit 1; }
+
+mkdir -p "$BUILD"
+: >"$STEP_LOG"
+
+# ---------------------------------------------------------------------------
+# Toolchain discovery
+# ---------------------------------------------------------------------------
+NATIVE_CC=""
+MINGW32_CC=""
+MINGW64_CC=""
+DLLTOOL32=""
+DLLTOOL64=""
+OBJDUMP32=""
+
+pick() { # pick <env override> <name...>
+    local override="$1"; shift
+    if [ -n "$override" ]; then printf '%s' "$override"; return 0; fi
+    local candidate
+    for candidate in "$@"; do
+        if command -v "$candidate" >/dev/null 2>&1; then printf '%s' "$candidate"; return 0; fi
+    done
+    return 1
+}
+
+NATIVE_CC="$(pick "${CC:-}" gcc cc clang || true)"
+if [ -z "$NATIVE_CC" ] && [ -x "$TOOLCHAIN/bin/gcc" ]; then
+    NATIVE_CC="$TOOLCHAIN/bin/gcc"
+fi
+MINGW32_CC="$(pick "${CROSS_CC_X86:-}" i686-w64-mingw32-gcc i686-w64-mingw32-gcc-12 || true)"
+if [ -z "$MINGW32_CC" ] && [ -x "$TOOLCHAIN/bin/i686-w64-mingw32-gcc" ]; then
+    MINGW32_CC="$TOOLCHAIN/bin/i686-w64-mingw32-gcc"
+fi
+MINGW64_CC="$(pick "${CROSS_CC_X64:-}" x86_64-w64-mingw32-gcc x86_64-w64-mingw32-gcc-12 || true)"
+if [ -z "$MINGW64_CC" ] && [ -x "$TOOLCHAIN/bin/x86_64-w64-mingw32-gcc" ]; then
+    MINGW64_CC="$TOOLCHAIN/bin/x86_64-w64-mingw32-gcc"
+fi
+DLLTOOL32="$(pick "" i686-w64-mingw32-dlltool || true)"
+DLLTOOL64="$(pick "" x86_64-w64-mingw32-dlltool || true)"
+
+if [ -z "$NATIVE_CC" ]; then
+    die "no native C compiler found (install gcc, or run scripts/bootstrap_toolchain.sh)"
+fi
+if [ -z "$MINGW32_CC" ] || [ -z "$MINGW64_CC" ]; then
+    die "no MinGW-w64 cross compiler found (install gcc-mingw-w64, or run scripts/bootstrap_toolchain.sh)"
+fi
+if [ -z "$DLLTOOL32" ] && [ -x "$TOOLCHAIN/bin/dlltool32" ]; then DLLTOOL32="$TOOLCHAIN/bin/dlltool32"; fi
+if [ -z "$DLLTOOL64" ] && [ -x "$TOOLCHAIN/bin/dlltool64" ]; then DLLTOOL64="$TOOLCHAIN/bin/dlltool64"; fi
+[ -n "$DLLTOOL32" ] || die "i686-w64-mingw32-dlltool not found"
+[ -n "$DLLTOOL64" ] || die "x86_64-w64-mingw32-dlltool not found"
+
+if [ -n "${MINGW32_INCLUDE_DDK:-}" ]; then
+    DDK_INCLUDE="$MINGW32_INCLUDE_DDK"
+elif [ -d "$TOOLCHAIN/sysroot/usr/share/mingw-w64/include/ddk" ]; then
+    DDK_INCLUDE="$TOOLCHAIN/sysroot/usr/share/mingw-w64/include/ddk"
+else
+    DDK_INCLUDE="$(i686-w64-mingw32-gcc -print-sysroot 2>/dev/null || true)"
+    DDK_INCLUDE="${DDK_INCLUDE%/}/usr/share/mingw-w64/include/ddk"
+fi
+[ -d "$DDK_INCLUDE" ] || die "MinGW DDK headers not found (looked in $DDK_INCLUDE)"
+
+# Sanitizer runtime lookup: only needed when the project-local toolchain is used.
+RUNNER=()
+if [ -d "$TOOLCHAIN/sysroot/usr/lib/x86_64-linux-gnu" ]; then
+    SAN_RUNTIME="$TOOLCHAIN/sysroot/usr/lib/x86_64-linux-gnu:$TOOLCHAIN/sysroot/lib/x86_64-linux-gnu"
+else
+    SAN_RUNTIME=""
+fi
+
+step "toolchain"
+info "native : $("$NATIVE_CC" --version | head -n 1)"
+info "x86    : $("$MINGW32_CC" --version | head -n 1)"
+info "x64    : $("$MINGW64_CC" --version | head -n 1)"
+info "ddk    : $DDK_INCLUDE"
+info "python : $(python3 --version 2>&1)"
+{
+    echo "build date      : $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "native compiler : $("$NATIVE_CC" --version | head -n 1)"
+    echo "x86 compiler    : $("$MINGW32_CC" --version | head -n 1)"
+    echo "x64 compiler    : $("$MINGW64_CC" --version | head -n 1)"
+    echo "ddk headers     : $DDK_INCLUDE"
+    echo "uname           : $(uname -a)"
+} >"$BUILD/env_report.txt"
+
+CFLAGS_NATIVE_BASE="-std=c11 -Wall -Wextra -Werror -O1 -g -fno-omit-frame-pointer"
+CFLAGS_NATIVE_SAN="-fsanitize=address,undefined -no-pie"
+CFLAGS_CORE="-std=c11 -Wall -Wextra -Werror -O2"
+CFLAGS_KERNEL="-std=c11 -Wall -Wextra -Werror -O2 -fno-builtin -D_WIN32_WINNT=0x0601"
+
+# ---------------------------------------------------------------------------
+# 1. native unit tests
+# ---------------------------------------------------------------------------
+if [ "${SKIP_TESTS:-0}" != "1" ]; then
+    step "unit tests (ASan + UBSan)"
+    TEST_BIN="$BUILD/unit_tests"
+    # shellcheck disable=SC2086
+    "$NATIVE_CC" $CFLAGS_NATIVE_BASE $CFLAGS_NATIVE_SAN \
+        -I"$ROOT/core" -I"$ROOT/tests" \
+        "$ROOT"/core/*.c "$ROOT"/tests/*.c \
+        -o "$TEST_BIN"
+
+    TEST_LOG="$BUILD/unit_tests.log"
+    if [ -n "$SAN_RUNTIME" ]; then
+        LD_LIBRARY_PATH="$SAN_RUNTIME${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+            "$TEST_BIN" >"$TEST_LOG" 2>&1 || {
+                tail -n 40 "$TEST_LOG" >&2
+                die "unit tests failed (full log: $TEST_LOG)"
+            }
+    else
+        "$TEST_BIN" >"$TEST_LOG" 2>&1 || {
+            tail -n 40 "$TEST_LOG" >&2
+            die "unit tests failed (full log: $TEST_LOG)"
+        }
+    fi
+    grep -q "RESULT: PASS" "$TEST_LOG" || die "unit tests did not report PASS"
+    info "$(grep -E '^[0-9]+ assertions' "$TEST_LOG" | tail -n 1)"
+else
+    step "unit tests skipped (SKIP_TESTS=1)"
+fi
+
+# ---------------------------------------------------------------------------
+# 2. cross compile the kernel driver
+# ---------------------------------------------------------------------------
+build_driver() { # build_driver <arch> <cc> <dlltool> <entry> <outdir> <gate>
+    local arch="$1" cc="$2" dlltool="$3" entry="$4" outdir="$5" gate="$6"
+    local objdir="$BUILD/obj_$arch"
+    local implibdir="$BUILD/imports_$arch"
+    local defsuffix=""
+
+    [ "$arch" = "x86" ] || defsuffix="64"
+
+    rm -rf "$objdir" "$implibdir"
+    mkdir -p "$objdir" "$implibdir" "$outdir"
+
+    "$dlltool" -k -d "$ROOT/sys/imports/ntoskrnl$defsuffix.def" \
+        -l "$implibdir/libntoskrnl.a"
+    "$dlltool" -k -d "$ROOT/sys/imports/dxgkrnl$defsuffix.def" \
+        -l "$implibdir/libdxgkrnl.a"
+
+    local src
+    for src in "$ROOT"/sys/*.c; do
+        # shellcheck disable=SC2086
+        "$cc" $CFLAGS_KERNEL -DGMA900_WDDM_ABI_CONFIRMED="$gate" \
+            -I"$ROOT/sys" -I"$ROOT/core" -I"$DDK_INCLUDE" \
+            -c "$src" -o "$objdir/$(basename "${src%.c}").o"
+    done
+    for src in "$ROOT"/core/*.c; do
+        # shellcheck disable=SC2086
+        "$cc" $CFLAGS_CORE -I"$ROOT/core" -c "$src" \
+            -o "$objdir/core_$(basename "${src%.c}").o"
+    done
+
+    "$cc" -shared -nostdlib -Wl,--subsystem,native \
+        -Wl,--entry,"$entry" -Wl,--disable-stdcall-fixup \
+        -o "$outdir/gma900.sys" "$objdir"/*.o \
+        -L"$implibdir" -lntoskrnl -ldxgkrnl
+}
+
+step "cross compile kernel driver (x86, Win7)"
+build_driver x86 "$MINGW32_CC" "$DLLTOOL32" "_DriverEntry@8" "$BUILD/sys_x86" 0
+info "build/sys_x86/gma900.sys ($(stat -c '%s' "$BUILD/sys_x86/gma900.sys") bytes)"
+
+step "cross compile kernel driver (x64, portability check)"
+build_driver x64 "$MINGW64_CC" "$DLLTOOL64" "DriverEntry" "$BUILD/sys_x64" 0
+info "build/sys_x64/gma900.sys ($(stat -c '%s' "$BUILD/sys_x64/gma900.sys") bytes)"
+
+step "cross compile ABI-confirmed variant (x86, compile/link check only)"
+build_driver x86 "$MINGW32_CC" "$DLLTOOL32" "_DriverEntry@8" "$BUILD/sys_x86_gate" 1
+info "build/sys_x86_gate/gma900.sys (imports dxgkrnl, not shipped)"
+
+# ---------------------------------------------------------------------------
+# 3. INF lint
+# ---------------------------------------------------------------------------
+step "INF lint"
+LINT_ARGS=(inf/gma900.inf)
+if [ "${NO_STRICT_INF:-0}" != "1" ]; then LINT_ARGS+=(--strict); fi
+if ! python3 "$ROOT/inf/inf_lint.py" "${LINT_ARGS[@]}"; then
+    die "INF lint failed"
+fi
+
+# ---------------------------------------------------------------------------
+# 4. package dist/
+# ---------------------------------------------------------------------------
+step "package dist/"
+rm -rf "$DIST"
+mkdir -p "$DIST"
+cp "$BUILD/sys_x86/gma900.sys" "$DIST/gma900.sys"
+cp "$BUILD/sys_x64/gma900.sys" "$DIST/gma900-x64.sys"
+cp "$ROOT/inf/gma900.inf" "$DIST/gma900.inf"
+
+CERT="$ROOT/scripts/certs/gma900-test.pfx"
+if command -v osslsigncode >/dev/null 2>&1 && [ -f "$CERT" ]; then
+    step "sign gma900.sys (test certificate)"
+    bash "$ROOT/scripts/sign.sh" "$DIST/gma900.sys"
+else
+    info "osslsigncode or scripts/certs/gma900-test.pfx missing - shipping"
+    info "the driver UNSIGNED (see dist/README-INSTALL.txt)."
+    {
+        echo "UNSIGNED BUILD"
+        echo "osslsigncode: $(command -v osslsigncode || echo 'not installed')"
+        echo "certificate : $CERT"
+        echo "Sign on Windows with the WDK, or install osslsigncode and run"
+        echo "  scripts/gen_cert.sh && ./scripts/build_and_test.sh"
+    } >"$DIST/UNSIGNED.txt"
+fi
+
+cat >"$DIST/README-INSTALL.txt" <<EOF
+gma900 WDDM 1.1 driver package, version $VERSION
+Built $(date -u +%Y-%m-%dT%H:%M:%SZ) on $(uname -s)/$(uname -m)
+
+Contents
+  gma900.sys        WDDM 1.1 kernel miniport for Windows 7 x86 (target)
+  gma900-x64.sys    x64 build, portability check only - do NOT install on the
+                    Acer Aspire 1640 (Pentium M is 32 bit only)
+  gma900.inf        driver installation file
+  gma900.cat        catalogue (only when the package was signed)
+
+Install on Windows 7 x86 (Acer Aspire 1640)
+  1. Copy this directory to the laptop.
+  2. Start an elevated cmd.exe:
+         bcdedit /set testsigning on
+     (driver signature enforcement must also be off for an unsigned build:
+      press F8 at boot and choose "Disable Driver Signature Enforcement",
+      or use the signed package.)
+  3. Install the INF:
+         pnputil -i -a gma900.inf
+     then let Device Manager update the driver of
+     "Intel(R) 82915G/GM/GME..." (PCI\VEN_8086&DEV_2592).
+  4. Reboot and collect the kernel log with DebugView (Sysinternals) with
+     "Capture Kernel" enabled.  The driver prints lines starting with
+     "gma900:".
+
+What to expect from THIS build (Stage 1)
+  The binary is built with the WDDM ABI safety gate OFF.  DriverEntry logs
+      gma900: WDDM ABI not confirmed at build time - refusing DxgkInitialize.
+  and returns STATUS_NOT_IMPLEMENTED, so the driver will NOT take over the
+  display and cannot blue-screen the machine.  This is intentional: the WDDM
+  DDI structures could not be validated against the WDK in the Linux build
+  environment.  See docs/WDDM_ABI.md and STATE.md for the verification
+  checklist, then rebuild with GMA900_WDDM_ABI_CONFIRMED=1 against WDK headers.
+
+Rollback
+  pnputil -d oem<NN>.inf     (or Device Manager -> Roll Back Driver)
+  bcdedit /set testsigning off
+EOF
+
+cat >"$DIST/sha256sums.txt" <<EOF
+# sha256 of the package files
+EOF
+(
+    cd "$DIST"
+    sha256sum gma900.sys gma900-x64.sys gma900.inf README-INSTALL.txt \
+        >>sha256sums.txt
+)
+
+ARCHIVE="$DIST/gma900-wddm-$VERSION.tar.gz"
+PACKAGE_FILES=(gma900.sys gma900.inf README-INSTALL.txt sha256sums.txt)
+if [ -f "$DIST/gma900.cat" ]; then PACKAGE_FILES+=(gma900.cat); fi
+tar -czf "$ARCHIVE" -C "$DIST" "${PACKAGE_FILES[@]}"
+info "archive: dist/$(basename "$ARCHIVE")"
+
+step "summary"
+info "unit tests   : $([ "${SKIP_TESTS:-0}" = "1" ] && echo skipped || echo PASS)"
+info "driver x86   : $(stat -c '%s' "$BUILD/sys_x86/gma900.sys") bytes"
+info "driver x64   : $(stat -c '%s' "$BUILD/sys_x64/gma900.sys") bytes"
+info "INF lint     : OK"
+info "package      : $DIST"
+printf '%sBUILD AND TEST OK%s\n' "$C_OK" "$C_OFF"
+exit 0
