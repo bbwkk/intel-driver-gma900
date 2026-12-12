@@ -1,138 +1,253 @@
-# gma900 — WDDM-драйвер для Intel GMA 900
+<div align="center">
+  <img src="docs/assets/logo.svg" width="96" height="96" alt="Intel GMA 900">
+  <h1>gma900</h1>
+  <p><em>WDDM 1.1 display driver for Intel GMA 900 · Windows 7 x86</em></p>
 
-Проект WDDM 1.1-драйвера для встроенной графики **Intel GMA 900** (Gen 3.0,
-кодовое имя Alviso) под **Windows 7 x86**.
+  [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
+  [![Platform](https://img.shields.io/badge/platform-Windows%207%20x86-0078d4?style=flat-square)](#поддерживаемое-железо)
+  [![WDDM](https://img.shields.io/badge/WDDM-1.1-2b6cb0?style=flat-square)](#почему-wddm-11-а-не-kmdod)
+  [![Stage](https://img.shields.io/badge/stage-1%20of%203-718096?style=flat-square)](#статус)
 
-Поддерживается всё семейство GMA 900, а не конкретная машина:
+  [Возможности](#возможности) · [Сборка](#быстрый-старт) · [Установка](#установка-на-целевую-машину) · [Диагностика](#диагностика) · [Архитектура](#архитектура) · [Документация](#документация)
+</div>
 
-| PCI ID (function 0) | Чипсеты |
-| --- | --- |
-| `PCI\VEN_8086&DEV_2592` | mobile 915GM / 915GMS / 910GML |
-| `PCI\VEN_8086&DEV_2582` | desktop 915G / 915GV / 910GL |
-| `PCI\VEN_8086&DEV_258A` | server E7221 |
+Драйвер дисплея для встроенной графики **Intel GMA 900** (Gen 3.0 «Alviso»,
+ядра 915G / 915GM / 910GL / 910GML и серверного E7221) под Windows 7 x86.
+Разрабатывается в Linux: платформонезависимая логика и юнит-тесты собираются
+нативно с ASan/UBSan, ядерный драйвер кросс-компилируется MinGW-w64.
 
-Список ID взят из `INTEL_I915G_IDS` / `INTEL_I915GM_IDS` ядра Linux и хранится в
-[core/pci.h](core/pci.h) — оттуда же его читает линтер INF, чтобы `.inf` не
-разъезжался с кодом. `DEV_2792` (вторая функция mobile-чипов, наследие XPDM)
-намеренно не привязывается: под WDDM оба выхода идут через function 0.
+> Проект не привязан к конкретной машине: поддерживается всё семейство GMA 900,
+> а ноутбук Acer Aspire 1640 используется только как эталонная машина для
+> проверки на реальном железе.
 
-Эталонная машина для проверки на железе — ноутбук Acer Aspire 1640
-(915GM, `SUBSYS_008F1025&REV_03`, 1280×800 LVDS); драйвер от неё не зависит.
+> [!IMPORTANT]
+> Это **Stage 1**: драйвер собирается, устанавливается и проходит все проверки,
+> но намеренно **не захватывает дисплей**. Структуры WDDM 1.1 в
+> `sys/wddm_compat.h` не сверены с WDK, поэтому `DriverEntry` не вызывает
+> `DxgkInitialize` и возвращает ошибку — такой `.sys` не может уронить систему.
+> Порядок снятия «предохранителя» описан в [docs/WDDM_ABI.md](docs/WDDM_ABI.md).
 
-Разработка ведётся в Linux (Ubuntu/Debian x86_64): платформонезависимая логика и
-юнит-тесты собираются нативно с ASan/UBSan, ядерный драйвер кросс-компилируется
-MinGW-w64. Техническое задание — `wddm_intel_gma_900_acer_aspire_1640.md`, текущий
-статус и передача работы — [STATE.md](STATE.md).
+## Поддерживаемое железо
 
-## Что уже есть
-
-| Слой | Содержимое | Состояние |
+| PCI ID (function 0) | Чипсеты | Заметки |
 | --- | --- | --- |
-| `core/` | HAL, карта регистров i915GM, валидация PCI BAR, снимок состояния дисплея BIOS, компактный `snprintf` | готово для Stage 1, покрыто тестами |
-| `tests/` | Mock-симулятор 512 КиБ MMIO с журналом обращений, каркас тестов, фикстуры BIOS (1280×800 LVDS, 1024×768 VGA) | 152 проверки, ASan+UBSan — зелёные |
-| `sys/` | `DriverEntry`, `AddDevice/StartDevice/StopDevice/RemoveDevice/Unload`, маппинг BAR0/BAR2, диагностика через `DbgPrint`, VidPN-заглушки | кросс-компилируется под x86 и x64, **ABI WDDM не подтверждён** (см. ниже) |
-| `inf/` | `gma900.inf` (общие ID семейства) + линтер `inf/inf_lint.py` | линтер проходит |
-| `scripts/` | `build_and_test.sh` (тесты + кросс-сборка + INF + упаковка), `gen_cert.sh`, `sign.sh`, `bootstrap_toolchain.sh`, `windows/*.bat` | работает |
-| `tools/` | `gma900_diag.c` → `gma900-diag.exe`: адаптеры, привязанный драйвер, режим, сервис | собирается, требует проверки на Windows |
-| `docs/reference/` | Выдержки из Linux i915 (регистры, i9xx-тактовые генераторы, GMBUS) | справочные материалы (MIT, см. NOTES), в драйвер не линкуются |
+| `PCI\VEN_8086&DEV_2592` | mobile 915GM / 915GMS / 910GML | LVDS + VGA, вторая функция `DEV_2792` не привязывается |
+| `PCI\VEN_8086&DEV_2582` | desktop 915G / 915GV / 910GL | выходы VGA / DVI через SDVO |
+| `PCI\VEN_8086&DEV_258A` | server E7221 | тот же дисплейный блок |
+
+Список device ID взят из `INTEL_I915G_IDS` / `INTEL_I915GM_IDS` ядра Linux и
+хранится в [core/pci.h](core/pci.h). Оттуда же его читает линтер INF, поэтому
+`.inf` и код не могут разъехаться.
+
+## Возможности
+
+- **Один драйвер на всё семейство GMA 900** — общий ID-лист, никаких
+  `SUBSYS`-специфичных записей в INF.
+- **Изолированная логика** — работа с регистрами, валидация BAR и разбор
+  состояния дисплея живут в `core/` (чистый C11, без ОС), ядро только
+  транслирует MMIO через `core/hal.h`.
+- **Тестируемость без железа** — 512 КиБ Mock-MMIO с журналом обращений,
+  фикстуры BIOS 1280×800 LVDS и 1024×768 VGA, 152 проверки под ASan/UBSan.
+- **Проверка адресов регистров** — 43 константы `core/regs.h` машинно
+  сверяются с выдержками из `i915_reg.h` при каждой сборке.
+- **Безопасная валидация ресурсов** — BAR0 = 512 КиБ MMIO, BAR1 = 8 байт I/O,
+  BAR2 = 256 МиБ GMADR, BAR3 = 512 КиБ GTT; проверяются типы, размеры,
+  выравнивание, пересечения и «окно выше 4 ГиБ на 32-битной ОС».
+- **Диагностика на целевой машине** — `gma900-diag.exe` и `.bat`-скрипты для
+  установки, удаления и сбора логов (включая BugCheck и `DbgPrint`).
+- **INF-линтер** — проверяет структуру пакета, ClassGUID, HwID, сервис и
+  запрет привязки legacy-функции `DEV_2792`.
+
+## Статус
+
+| Этап | Содержание | Состояние |
+| --- | --- | --- |
+| 1 | Каркас проекта, Mock-тесты, минимальный WDDM-драйвер, INF, упаковка | Готов (проверка на железе — за пользователем) |
+| 2 | GMBUS/EDID, DPLL, нативный modesetting, VidPN | Не начат |
+| 3 | S3/S4, аппаратный курсор, оптимизация вывода | Не начат |
+
+Подробный чек-лист, принятые решения и следующий шаг — в [STATE.md](STATE.md).
 
 ## Быстрый старт
 
-```sh
-./scripts/bootstrap_toolchain.sh   # только если в системе нет gcc и MinGW-w64
-./scripts/build_and_test.sh        # обязательный контур проверки, exit code 0
-```
-
-Результат: `dist/gma900.sys`, `dist/gma900.inf`, `dist/gma900.cat` (при подписи),
-`dist/gma900-diag.exe`, `dist/install.bat`, `dist/uninstall.bat`,
-`dist/collect-logs.bat`, `dist/README-INSTALL.txt`, архив `dist/gma900-wddm-<версия>.tar.gz`.
-
-### Требования к окружению
-
-* Linux x86_64, `bash`, `python3`, `make` не требуется;
-* для нативных тестов: `gcc` или `clang` с поддержкой ASan/UBSan;
-* для драйвера: `i686-w64-mingw32-gcc`, `x86_64-w64-mingw32-gcc`,
-  `*-w64-mingw32-dlltool` и заголовки DDK (`/usr/share/mingw-w64/include/ddk`);
-* опционально: `osslsigncode` (подпись), `openssl` (сертификат).
-
-В Debian/Ubuntu:
+Нужны Linux x86_64, `bash`, `python3`, компилятор с ASan/UBSan и MinGW-w64:
 
 ```sh
+# Debian / Ubuntu
 sudo apt-get install build-essential gcc-mingw-w64-i686 gcc-mingw-w64-x86-64 \
                      osslsigncode python3
+
+# если компиляторов нет и нет root (например, в песочнице CI)
+./scripts/bootstrap_toolchain.sh
+
+# обязательный контур проверки
+./scripts/build_and_test.sh
 ```
 
-## Важно: «предохранитель» WDDM ABI
+Скрипт собирает тесты, кросс-компилирует драйвер под x86 и x64, проверяет
+ABI-вариант на линковку, сверяет регистры, линтит INF и упаковывает `dist/`:
 
-Заголовок `d3dkmddi.h` — часть WDK, он не распространяется с проектом и отсутствует в
-MinGW-w64. Реконструкция структур WDDM 1.1 лежит в `sys/wddm_compat.h`; её корректность
-**не подтверждена** сверкой с WDK. Ошибка в раскладке означала бы BSOD, поэтому по
-умолчанию:
+```text
+dist/
+├── gma900.sys              WDDM 1.1 miniport, Windows 7 x86
+├── gma900.inf              установка
+├── gma900-diag.exe         диагностика на целевой машине
+├── install.bat             установка (от администратора)
+├── uninstall.bat           удаление
+├── collect-logs.bat        сбор логов и BugCheck
+├── gma900-wddm-1.1.0.0.tar.gz
+└── README-INSTALL.txt
+```
 
-* `gma900.sys` собирается и линкуется, но `DriverEntry` **не вызывает** `DxgkInitialize`,
-  печатает в `DbgPrint` причину и возвращает `STATUS_NOT_IMPLEMENTED`;
-* драйвер физически не может уронить систему;
-* чтобы включить реальную загрузку, нужно собрать вариант с
-  `-DGMA900_USE_WDK=1 -DGMA900_WDDM_ABI_CONFIRMED=1` после прохождения чек-листа
-  [docs/WDDM_ABI.md](docs/WDDM_ABI.md).
+### Контур проверки
 
-## Установка на ноутбук (кратко)
+| Шаг | Что проверяется |
+| --- | --- |
+| Юнит-тесты | `core/` + Mock-MMIO под ASan/UBSan, 152 проверки |
+| Кросс-сборка x86 | драйвер, PE native subsystem, `-Wall -Wextra -Werror` |
+| Кросс-сборка x64 | портируемость типов, `uintptr_t`/`SIZE_T` |
+| ABI-вариант | сборка с `GMA900_WDDM_ABI_CONFIRMED=1` линкуется с `dxgkrnl` |
+| Регистры | 43 константы `core/regs.h` против `docs/reference/i915_regs_gen3.h` |
+| INF | `inf/inf_lint.py --strict` |
+| Упаковка | `dist/` + `sha256sums.txt` + архив |
+
+## Установка на целевую машину
 
 1. Скопировать содержимое `dist/` на машину с GMA 900 (эталон — Acer Aspire 1640).
-2. ПКМ по `install.bat` → «Запуск от имени администратора»: включает `TESTSIGNING`,
-   доверяет тестовому сертификату (если он в комплекте) и выполняет
-   `pnputil -i -a gma900.inf`. Для неподписанной сборки дополнительно нужна
-   загрузка с отключённой проверкой подписи (F8).
-3. Перезагрузка, затем `gma900-diag.exe` — проверка адаптера, версии драйвера,
-   кода проблемы и текущего режима (должен быть 1280×800).
-4. `collect-logs.bat` собирает BugCheck-события (Event ID 1001), состояние
-   драйвера и, если положить рядом `dbgview.exe`, лог `DbgPrint` драйвера.
-5. Удаление — `uninstall.bat` (от администратора). Подробности — в
-   `dist/README-INSTALL.txt`.
+2. ПКМ по `install.bat` → **«Запуск от имени администратора»**: включает
+   `TESTSIGNING`, доверяет тестовому сертификату (если он в комплекте) и
+   выполняет `pnputil -i -a gma900.inf`.
+3. Перезагрузить машину и запустить `gma900-diag.exe`.
+
+Вручную то же самое:
+
+```cmd
+bcdedit /set testsigning on
+certutil -addstore Root gma900-test.crt
+certutil -addstore TrustedPublisher gma900-test.crt
+pnputil -i -a gma900.inf
+```
+
+> [!WARNING]
+> Сборка из репозитория подписана только тестовым сертификатом (или не подписана
+> вовсе, см. `dist/UNSIGNED.txt`). Для неподписанного варианта дополнительно
+> нужен пункт F8 «Disable Driver Signature Enforcement».
+
+Удаление — `uninstall.bat` (от администратора): удаляет пакет `oem*.inf`,
+содержащий `gma900.sys`, и сервис `gma900`. Откат также описан в
+`dist/README-INSTALL.txt`.
+
+## Диагностика
+
+- `gma900-diag.exe` — адаптер и HwID, привязанный драйвер и его версия, код
+  проблемы устройства, наличие и время сборки `gma900.sys`, конфигурация
+  сервиса, текущий режим (должен быть 1280×800 на эталонной машине).
+- `collect-logs.bat` — складывает в папку с меткой времени `systeminfo`,
+  `bcdedit`, события BugCheck (Event ID 1001), `pnputil`, `driverquery`,
+  конфигурацию сервиса и вывод diag-утилиты. Если положить рядом `dbgview.exe`
+  (Sysinternals), снимает и лог `DbgPrint` драйвера (строки `gma900: ...`).
+- Готовые логи складываются в [logs/](logs/README.txt) — по ним сначала
+  пишется регрессионный тест, потом исправление.
+
+> [!NOTE]
+> Регистры GPU из user mode недоступны: MMIO привилегирован. Поэтому
+> регистровый снимок печатает сам драйвер через `DbgPrint`, а `gma900-diag.exe`
+> показывает состояние установки и текущий режим экрана.
+
+## Архитектура
+
+```text
+                    ┌──────────────────────────────┐
+   Windows 7        │  sys/  (WDDM 1.1 miniport)   │
+   dxgkrnl ───────► │  driver.c · hw.c · vidpn.c   │
+                    │         │  gma900_hal        │
+                    └─────────┼────────────────────┘
+                              │ MMIO / delay / log
+                    ┌─────────▼────────────────────┐
+                    │  core/  (C11, без ОС)        │
+                    │  regs · bar · display · pci  │
+                    └─────────▲────────────────────┘
+                              │ тот же HAL
+                    ┌─────────┴────────────────────┐
+                    │  tests/  Mock-MMIO 512 КиБ   │
+                    │  журнал, фикстуры, ASan      │
+                    └──────────────────────────────┘
+```
+
+- **HAL** — единственная точка доступа к железу: `read32`/`write32`/`delay_us`/
+  `log`. В ядре это `READ_REGISTER_ULONG` / `WRITE_REGISTER_ULONG` /
+  `KeStallExecutionProcessor`, в тестах — программный симулятор.
+- **Регистры** — байтовые смещения строго из `i915_reg.h`; у каждого блока в
+  комментарии указан исходный `#define`. Никаких «примерно таких» адресов.
+- **BAR** — раскладка `BAR0/BAR1/BAR2/BAR3` проверяется до первого обращения к
+  железу; при несоответствии драйвер отказывается стартовать, а не гадает.
+- **VidPN (Stage 1)** — режим BIOS передаётся как есть: драйвер только читает
+  состояние и сообщает два выхода (LVDS и VGA), ничего не перепрограммируя.
+
+### Почему WDDM 1.1, а не KMDOD
+
+KMDOD (`DxgkInitializeDisplayOnlyDriver`) появился только в Windows 8 и на
+Windows 7 не загрузится. Для Win7 нужен интерфейс WDDM 1.0/1.1
+(`DXGKDDI_INTERFACE_VERSION_WIN7`, `0x2005`), что и реализовано.
 
 ## Структура репозитория
 
 ```text
-core/                 платформонезависимая логика (C11, без ОС)
-  hal.h               интерфейс MMIO/задержек/лога
-  regs.h              карта регистров i915GM (Gen 3) с указанием источника
-  bar.h/.c            разбор и валидация PCI BAR0/BAR1/BAR2/BAR3
-  display.h/.c        снимок состояния дисплея, оставленного BIOS
-  format.h/.c         компактный snprintf для ядра и тестов
-  hal.c               update_bits + логирование
-sys/                  ядерный драйвер Windows (MinGW-w64)
-  driver.c            DriverEntry и жизненный цикл устройства
-  hw.c                ресурсы -> BAR, маппинг, HAL поверх READ_REGISTER_ULONG
-  vidpn.c             VidPN-заглушки Stage 1
-  support.c           memset/memcpy/memmove для -nostdlib сборки
-  wddm_compat.h       реконструкция WDDM 1.1 (ABI не подтверждён)
-  imports/*.def       def-файлы для import-библиотек ntoskrnl/dxgkrnl
-inf/                  INF + линтер
-tests/                нативные тесты и Mock MMIO
-docs/                 WDDM_ABI.md, reference/ (выдержки из i915)
-logs/                 сюда пользователь кладёт логи BSOD/DbgView
-scripts/              сборка, подпись, сертификат, bootstrap тулчейна
-  windows/            install.bat, uninstall.bat, collect-logs.bat
-tools/                gma900_diag.c — диагностическая утилита для Windows
+core/                платформонезависимая логика (C11, без ОС)
+  hal.h              интерфейс MMIO / задержек / лога
+  regs.h             карта регистров i915GM (Gen 3) с источниками
+  pci.h/.c           ID семейства GMA 900
+  bar.h/.c           разбор и валидация PCI BAR
+  display.h/.c       снимок состояния дисплея, оставленного BIOS
+  format.h/.c        компактный snprintf для ядра и тестов
+sys/                 ядерный драйвер Windows (MinGW-w64)
+  driver.c           DriverEntry и жизненный цикл устройства
+  hw.c               ресурсы → BAR, маппинг, HAL поверх портов ввода-вывода
+  vidpn.c            VidPN-заглушки Stage 1
+  wddm_compat.h      реконструкция WDDM 1.1 (ABI не подтверждён)
+  support.c          memset/memcpy/memmove для -nostdlib сборки
+  imports/*.def      import-библиотеки ntoskrnl/dxgkrnl
+inf/                 INF + линтер
+tests/               нативные тесты и Mock-MMIO
+tools/               gma900_diag.c — диагностика для Windows
+docs/                WDDM_ABI.md, reference/ (выдержки из i915)
+logs/                сюда пользователь кладёт логи BSOD/DbgView
+scripts/             сборка, подпись, сертификат, bootstrap тулчейна, windows/*.bat
 ```
 
-## Лицензия и происхождение данных
+## Тесты
 
-Проект распространяется по лицензии **MIT** — текст в [LICENSE](LICENSE).
+```text
+$ ./scripts/build_and_test.sh
+==> unit tests (ASan + UBSan)
+    152 assertions, 0 failures
+==> cross compile kernel driver (x86, Win7)
+==> cross compile kernel driver (x64, portability check)
+==> cross compile ABI-confirmed variant (x86, compile/link check only)
+==> register map cross-check
+    43 constants verified, 0 mismatch(es), 0 skipped
+==> INF lint
+gma900.inf: OK (0 warning(s))
+BUILD AND TEST OK
+```
 
-* `core/`, `sys/`, `tests/`, `scripts/`, `tools/`, `inf/` — оригинальный код, без
-  сторонних зависимостей.
-* `docs/reference/` содержит фрагменты исходников ядра Linux v6.1
-  (`drivers/gpu/drm/i915`) исключительно как справочный материал для сверки
-  адресов регистров и формул. Эти файлы имеют собственные MIT-заголовки
-  (подробности и sha256 — в [docs/reference/NOTES.md](docs/reference/NOTES.md)),
-  в драйвер не компилируются и не линкуются.
-* Заголовки DDK, используемые при кросс-компиляции, берутся из MinGW-w64
-  (ReactOS DDK, public domain).
+## Документация
 
-## Полезные ссылки
+- [STATE.md](STATE.md) — статус, принятые решения, ограничения, следующий шаг.
+- [docs/WDDM_ABI.md](docs/WDDM_ABI.md) — что сверить с WDK, прежде чем включать
+  реальную загрузку драйвера.
+- [docs/reference/NOTES.md](docs/reference/NOTES.md) — происхождение и sha256
+  справочных выдержек из i915.
+- [wddm_intel_gma_900_acer_aspire_1640.md](wddm_intel_gma_900_acer_aspire_1640.md)
+  — исходное техническое задание.
 
-* ТЗ: `wddm_intel_gma_900_acer_aspire_1640.md`
-* Статус и следующий шаг: [STATE.md](STATE.md)
-* Чек-лист ABI: [docs/WDDM_ABI.md](docs/WDDM_ABI.md)
-* Справочные материалы: [docs/reference/NOTES.md](docs/reference/NOTES.md)
+## Ограничения
+
+- WDDM ABI не сверен с WDK — драйвер по умолчанию не загружается (см. выше).
+- Зарегистрирован неполный набор DDI: нет `CreateDevice`, `Present`, `Render`,
+  `BuildPagingBuffer`, `SetPowerState` — это Stage 2–3.
+- EDID не читается (GMBUS — Stage 2), VidPN не перечисляет режимы.
+- На реальном Windows драйвер ещё не устанавливался; проверка на железе —
+  следующий шаг.
+
+Проект распространяется по лицензии MIT — текст в [LICENSE](LICENSE).
