@@ -1,0 +1,108 @@
+# gma900 — WDDM-драйвер для Intel GMA 900 (Acer Aspire 1640)
+
+Проект разработки WDDM 1.1-драйвера для встроенной графики Intel GMA 900
+(чипсет 915GM / Alviso, Gen 3.0) ноутбука **Acer Aspire 1640**
+(`PCI\VEN_8086&DEV_2592&SUBSYS_008F1025&REV_03`) под **Windows 7 x86**.
+
+Разработка ведётся в Linux (Ubuntu/Debian x86_64): платформонезависимая логика и
+юнит-тесты собираются нативно с ASan/UBSan, ядерный драйвер кросс-компилируется
+MinGW-w64. Техническое задание — `wddm_intel_gma_900_acer_aspire_1640.md`, текущий
+статус и передача работы — [STATE.md](STATE.md).
+
+## Что уже есть
+
+| Слой | Содержимое | Состояние |
+| --- | --- | --- |
+| `core/` | HAL, карта регистров i915GM, валидация PCI BAR, снимок состояния дисплея BIOS, компактный `snprintf` | готово для Stage 1, покрыто тестами |
+| `tests/` | Mock-симулятор 512 КиБ MMIO с журналом обращений, каркас тестов, фикстуры BIOS (1280×800 LVDS, 1024×768 VGA) | 134 проверки, ASan+UBSan — зелёные |
+| `sys/` | `DriverEntry`, `AddDevice/StartDevice/StopDevice/RemoveDevice/Unload`, маппинг BAR0/BAR2, диагностика через `DbgPrint`, VidPN-заглушки | кросс-компилируется под x86 и x64, **ABI WDDM не подтверждён** (см. ниже) |
+| `inf/` | `gma900.inf` + синтаксический линтер `inf/inf_lint.py` | линтер проходит |
+| `scripts/` | `build_and_test.sh` (тесты + кросс-сборка + INF + упаковка), `gen_cert.sh`, `sign.sh`, `bootstrap_toolchain.sh` | работает |
+| `docs/reference/` | Выдержки из Linux i915 (регистры, i9xx-тактовые генераторы, GMBUS) | справочные материалы (GPL-2.0), в драйвер не линкуются |
+
+## Быстрый старт
+
+```sh
+./scripts/bootstrap_toolchain.sh   # только если в системе нет gcc и MinGW-w64
+./scripts/build_and_test.sh        # обязательный контур проверки, exit code 0
+```
+
+Результат: `dist/gma900.sys`, `dist/gma900.inf`, `dist/gma900.cat` (при подписи),
+`dist/README-INSTALL.txt`, архив `dist/gma900-wddm-<версия>.tar.gz`.
+
+### Требования к окружению
+
+* Linux x86_64, `bash`, `python3`, `make` не требуется;
+* для нативных тестов: `gcc` или `clang` с поддержкой ASan/UBSan;
+* для драйвера: `i686-w64-mingw32-gcc`, `x86_64-w64-mingw32-gcc`,
+  `*-w64-mingw32-dlltool` и заголовки DDK (`/usr/share/mingw-w64/include/ddk`);
+* опционально: `osslsigncode` (подпись), `openssl` (сертификат).
+
+В Debian/Ubuntu:
+
+```sh
+sudo apt-get install build-essential gcc-mingw-w64-i686 gcc-mingw-w64-x86-64 \
+                     osslsigncode python3
+```
+
+## Важно: «предохранитель» WDDM ABI
+
+Заголовок `d3dkmddi.h` — часть WDK, он не распространяется с проектом и отсутствует в
+MinGW-w64. Реконструкция структур WDDM 1.1 лежит в `sys/wddm_compat.h`; её корректность
+**не подтверждена** сверкой с WDK. Ошибка в раскладке означала бы BSOD, поэтому по
+умолчанию:
+
+* `gma900.sys` собирается и линкуется, но `DriverEntry` **не вызывает** `DxgkInitialize`,
+  печатает в `DbgPrint` причину и возвращает `STATUS_NOT_IMPLEMENTED`;
+* драйвер физически не может уронить систему;
+* чтобы включить реальную загрузку, нужно собрать вариант с
+  `-DGMA900_USE_WDK=1 -DGMA900_WDDM_ABI_CONFIRMED=1` после прохождения чек-листа
+  [docs/WDDM_ABI.md](docs/WDDM_ABI.md).
+
+## Установка на ноутбук (кратко)
+
+1. Скопировать содержимое `dist/` на Acer Aspire 1640.
+2. `bcdedit /set testsigning on`, для неподписанной сборки — загрузка с отключённой
+   проверкой подписи (F8).
+3. `pnputil -i -a gma900.inf`, перезагрузка, лог — через DbgView (Capture Kernel).
+4. Подробности и порядок отката — в `dist/README-INSTALL.txt`.
+
+## Структура репозитория
+
+```text
+core/                 платформонезависимая логика (C11, без ОС)
+  hal.h               интерфейс MMIO/задержек/лога
+  regs.h              карта регистров i915GM (Gen 3) с указанием источника
+  bar.h/.c            разбор и валидация PCI BAR0/BAR1/BAR2/BAR3
+  display.h/.c        снимок состояния дисплея, оставленного BIOS
+  format.h/.c         компактный snprintf для ядра и тестов
+  hal.c               update_bits + логирование
+sys/                  ядерный драйвер Windows (MinGW-w64)
+  driver.c            DriverEntry и жизненный цикл устройства
+  hw.c                ресурсы -> BAR, маппинг, HAL поверх READ_REGISTER_ULONG
+  vidpn.c             VidPN-заглушки Stage 1
+  support.c           memset/memcpy/memmove для -nostdlib сборки
+  wddm_compat.h       реконструкция WDDM 1.1 (ABI не подтверждён)
+  imports/*.def       def-файлы для import-библиотек ntoskrnl/dxgkrnl
+inf/                  INF + линтер
+tests/                нативные тесты и Mock MMIO
+docs/                 WDDM_ABI.md, reference/ (выдержки из i915)
+logs/                 сюда пользователь кладёт логи BSOD/DbgView
+scripts/              сборка, подпись, сертификат, bootstrap тулчейна
+```
+
+## Лицензии и происхождение данных
+
+* Код проекта — оригинальный, без сторонних зависимостей.
+* `docs/reference/` содержит фрагменты исходников ядра Linux (`drivers/gpu/drm/i915`,
+  GPL-2.0) исключительно как справочный материал для сверки адресов регистров и формул.
+  Эти файлы не компилируются и не линкуются в драйвер.
+* Заголовки DDK, используемые при кросс-компиляции, берутся из MinGW-w64
+  (ReactOS DDK, public domain).
+
+## Полезные ссылки
+
+* ТЗ: `wddm_intel_gma_900_acer_aspire_1640.md`
+* Статус и следующий шаг: [STATE.md](STATE.md)
+* Чек-лист ABI: [docs/WDDM_ABI.md](docs/WDDM_ABI.md)
+* Справочные материалы: [docs/reference/NOTES.md](docs/reference/NOTES.md)
