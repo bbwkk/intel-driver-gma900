@@ -25,8 +25,9 @@
 #include <windows.h>
 #include <initguid.h> /* defines GUID_DEVCLASS_DISPLAY in this translation unit */
 #include <devguid.h>
+#include <devpkey.h>
 #include <setupapi.h>
-#include <cfgmgr32.h>
+#include <cfgmgr32.h> /* CM_PROB_* constants only; no cfgmgr32 import is used */
 #include <stdio.h>
 #include <string.h>
 
@@ -58,6 +59,26 @@ static const char *problem_text(DWORD problem)
     default:
         return "problem code reported by Windows";
     }
+}
+
+/* Problem code through SetupAPI (Vista+), which avoids importing cfgmgr32. */
+static DWORD device_problem_code(HDEVINFO devices, SP_DEVINFO_DATA *info,
+                                 int *known)
+{
+    DEVPROPTYPE type = 0;
+    DWORD value = 0;
+    DWORD size = 0;
+
+    *known = 0;
+    if (SetupDiGetDevicePropertyW(devices, info, &DEVPKEY_Device_ProblemCode,
+                                  &type, (PBYTE)&value, sizeof(value), &size,
+                                  0)) {
+        if (type == DEVPROP_TYPE_UINT32) {
+            *known = 1;
+            return value;
+        }
+    }
+    return 0;
 }
 
 static void print_wide(const char *label, const wchar_t *text)
@@ -250,7 +271,7 @@ int main(void)
     for (index = 0; SetupDiEnumDeviceInfo(devices, index, &info); index++) {
         wchar_t instance_id[512];
         DWORD problem = 0;
-        DWORD status = 0;
+        int known = 0;
 
         if (!SetupDiGetDeviceInstanceIdW(devices, &info, instance_id,
                                          sizeof(instance_id) /
@@ -264,10 +285,12 @@ int main(void)
         found = 1;
         printf("\n[device] %ls\n", instance_id);
         dump_display_class(info.DevInst, devices, &info);
-        if (CM_Get_DevNode_Status(&status, &problem, info.DevInst, 0) ==
-            CR_SUCCESS) {
+        problem = device_problem_code(devices, &info, &known);
+        if (known) {
             printf("  %-22s %lu (%s)\n", "problem code",
                    (unsigned long)problem, problem_text(problem));
+        } else {
+            printf("  %-22s (not reported by SetupAPI)\n", "problem code");
         }
     }
     SetupDiDestroyDeviceInfoList(devices);

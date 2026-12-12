@@ -217,7 +217,7 @@ mkdir -p "$BUILD/tools"
 "$MINGW32_CC" -std=c11 -Wall -Wextra -Werror -O2 -D_WIN32_WINNT=0x0601 \
     -c "$ROOT/tools/gma900_diag.c" -o "$BUILD/tools/gma900_diag.o"
 "$MINGW32_CC" -o "$BUILD/tools/gma900-diag.exe" "$BUILD/tools/gma900_diag.o" \
-    -lsetupapi -lcfgmgr32 -ladvapi32 -luser32 -lgdi32
+    -lsetupapi -ladvapi32 -luser32 -lgdi32
 info "build/tools/gma900-diag.exe ($(stat -c '%s' "$BUILD/tools/gma900-diag.exe") bytes)"
 
 # ---------------------------------------------------------------------------
