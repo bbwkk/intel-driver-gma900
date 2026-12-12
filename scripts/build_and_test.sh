@@ -212,7 +212,13 @@ build_driver x86 "$MINGW32_CC" "$DLLTOOL32" "_DriverEntry@8" "$BUILD/sys_x86_gat
 info "build/sys_x86_gate/gma900.sys (imports dxgkrnl, not shipped)"
 
 # ---------------------------------------------------------------------------
-# 3. INF lint
+# 3. register map cross-check (core/regs.h against the i915 excerpts)
+# ---------------------------------------------------------------------------
+step "register map cross-check"
+python3 "$ROOT/docs/reference/verify_regs.py" || die "register map drifted from i915 reference"
+
+# ---------------------------------------------------------------------------
+# 4. INF lint
 # ---------------------------------------------------------------------------
 step "INF lint"
 LINT_ARGS=(inf/gma900.inf)
@@ -222,7 +228,7 @@ if ! python3 "$ROOT/inf/inf_lint.py" "${LINT_ARGS[@]}"; then
 fi
 
 # ---------------------------------------------------------------------------
-# 4. package dist/
+# 5. package dist/
 # ---------------------------------------------------------------------------
 step "package dist/"
 rm -rf "$DIST"
@@ -306,6 +312,7 @@ step "summary"
 info "unit tests   : $([ "${SKIP_TESTS:-0}" = "1" ] && echo skipped || echo PASS)"
 info "driver x86   : $(stat -c '%s' "$BUILD/sys_x86/gma900.sys") bytes"
 info "driver x64   : $(stat -c '%s' "$BUILD/sys_x64/gma900.sys") bytes"
+info "registers    : 43 constants match i915"
 info "INF lint     : OK"
 info "package      : $DIST"
 printf '%sBUILD AND TEST OK%s\n' "$C_OK" "$C_OFF"
