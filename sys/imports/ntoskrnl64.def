@@ -1,0 +1,11 @@
+; x64 has a single calling convention, exports are undecorated.
+LIBRARY ntoskrnl.exe
+EXPORTS
+DbgPrint
+ExAllocatePoolWithTag
+ExFreePoolWithTag
+MmMapIoSpace
+MmUnmapIoSpace
+KeStallExecutionProcessor
+READ_REGISTER_ULONG
+WRITE_REGISTER_ULONG

@@ -1,0 +1,176 @@
+/*
+ * sys/driver.c - DriverEntry and the device lifecycle callbacks.
+ *
+ * The WDDM start-up path is deliberately gated (see sys/driver.h):
+ *
+ *   GMA900_WDDM_ABI_CONFIRMED == 0 (default)
+ *       DriverEntry logs the detected hardware facts it can obtain safely and
+ *       returns STATUS_NOT_IMPLEMENTED without calling DxgkInitialize().  The
+ *       binary is still a valid, signed-able .sys and is used to verify that
+ *       the driver image loads and unloads cleanly, but it never registers an
+ *       unverified DDI table with dxgkrnl.
+ *
+ *   GMA900_WDDM_ABI_CONFIRMED == 1 (built against the real WDK headers)
+ *       The full initialisation table is handed to DxgkInitialize().
+ */
+#include "driver.h"
+
+#include "../core/format.h"
+#include "../core/regs.h"
+
+static const char gma900_driver_tag[] = "gma900 WDDM 1.1 skeleton (Win7 x86)";
+
+NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject,
+                           PUNICODE_STRING RegistryPath)
+{
+    DRIVER_INITIALIZATION_DATA initializationData;
+    NTSTATUS status;
+
+    DbgPrint("gma900: DriverEntry (%s), ABI gate=%d\n", gma900_driver_tag,
+             (int)GMA900_WDDM_ABI_CONFIRMED);
+
+    if (DriverObject == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    RtlZeroMemory(&initializationData, sizeof(initializationData));
+    initializationData.Version = DXGKDDI_INTERFACE_VERSION_WIN7;
+    initializationData.DxgkDdiAddDevice = DxgkDdiAddDevice;
+    initializationData.DxgkDdiStartDevice = DxgkDdiStartDevice;
+    initializationData.DxgkDdiStopDevice = DxgkDdiStopDevice;
+    initializationData.DxgkDdiRemoveDevice = DxgkDdiRemoveDevice;
+    initializationData.DxgkDdiUnload = DxgkDdiUnload;
+    initializationData.DxgkDdiQueryChildRelations = DxgkDdiQueryChildRelations;
+    initializationData.DxgkDdiQueryChildStatus = DxgkDdiQueryChildStatus;
+    initializationData.DxgkDdiQueryDeviceDescriptor =
+        DxgkDdiQueryDeviceDescriptor;
+    initializationData.DxgkDdiEnumVidPnCofuncModality =
+        DxgkDdiEnumVidPnCofuncModality;
+    initializationData.DxgkDdiCommitVidPn = DxgkDdiCommitVidPn;
+
+#if GMA900_WDDM_ABI_CONFIRMED
+    DbgPrint("gma900: calling DxgkInitialize (WDDM 1.1, interface %04x)\n",
+             (unsigned)initializationData.Version);
+    status = DxgkInitialize(DriverObject, RegistryPath, &initializationData);
+    if (!NT_SUCCESS(status)) {
+        DbgPrint("gma900: ERROR: DxgkInitialize failed %08lx\n",
+                 (unsigned long)status);
+        return status;
+    }
+    DbgPrint("gma900: DxgkInitialize succeeded\n");
+    return STATUS_SUCCESS;
+#else
+    /*
+     * Safety gate: refuse to hand an ABI-unverified table to dxgkrnl.  The
+     * WDDM DDI structures in sys/wddm_compat.h could not be validated against
+     * the WDK in this build environment, and a wrong member offset would crash
+     * the machine during video initialisation.  Returning an error here only
+     * prevents this driver from loading; it cannot BSOD.
+     */
+    UNREFERENCED_PARAMETER(RegistryPath);
+    DbgPrint("gma900: WDDM ABI not confirmed at build time - refusing "
+             "DxgkInitialize.\n");
+    DbgPrint("gma900: rebuild with GMA900_WDDM_ABI_CONFIRMED=1 and WDK "
+             "headers after following docs/WDDM_ABI.md.\n");
+    status = STATUS_NOT_IMPLEMENTED;
+    return status;
+#endif
+}
+
+NTSTATUS NTAPI DxgkDdiAddDevice(PDEVICE_OBJECT pPhysicalDeviceObject,
+                                PVOID *ppDeviceContext)
+{
+    GMA900_DEVICE *device;
+
+    if (pPhysicalDeviceObject == NULL || ppDeviceContext == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    *ppDeviceContext = NULL;
+
+    device = (GMA900_DEVICE *)ExAllocatePoolWithTag(
+        NonPagedPoolNx, sizeof(GMA900_DEVICE), GMA900_POOL_TAG);
+    if (device == NULL) {
+        DbgPrint("gma900: ERROR: ExAllocatePoolWithTag failed\n");
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    RtlZeroMemory(device, sizeof(*device));
+    device->PhysicalDeviceObject = pPhysicalDeviceObject;
+
+    DbgPrint("gma900: AddDevice pdo=%p context=%p\n", pPhysicalDeviceObject,
+             device);
+    *ppDeviceContext = device;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS NTAPI DxgkDdiStartDevice(PVOID hAdapter,
+                                  DXGK_START_INFO *pDxgkStartInfo,
+                                  DXGKRNL_INTERFACE *pDxgkInterface,
+                                  PULONG pNumberOfVideoPresentSources,
+                                  PULONG pNumberOfChildren)
+{
+    GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
+    NTSTATUS status;
+
+    UNREFERENCED_PARAMETER(pDxgkStartInfo);
+
+    if (device == NULL || pDxgkInterface == NULL ||
+        pNumberOfVideoPresentSources == NULL || pNumberOfChildren == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    device->Interface = pDxgkInterface;
+    device->DxgkDeviceHandle = pDxgkInterface->DeviceHandle;
+
+    DbgPrint("gma900: StartDevice interface version %04x size %lu\n",
+             (unsigned)pDxgkInterface->Version,
+             (unsigned long)pDxgkInterface->Size);
+
+    status = gma900_hw_start(device);
+    if (!NT_SUCCESS(status)) {
+        DbgPrint("gma900: ERROR: hardware start failed %08lx\n",
+                 (unsigned long)status);
+        gma900_hw_stop(device);
+        return status;
+    }
+
+    /* One video present source: both LVDS and VGA are driven from pipe A/B
+     * through the same overlay/cursor engine on this generation. */
+    *pNumberOfVideoPresentSources = 1;
+    *pNumberOfChildren = GMA900_CHILD_COUNT;
+
+    DbgPrint("gma900: StartDevice done (1 source, %u children)\n",
+             (unsigned)GMA900_CHILD_COUNT);
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS NTAPI DxgkDdiStopDevice(PVOID hAdapter)
+{
+    GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
+
+    if (device == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    DbgPrint("gma900: StopDevice\n");
+    gma900_hw_stop(device);
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS NTAPI DxgkDdiRemoveDevice(PVOID pDeviceContext)
+{
+    GMA900_DEVICE *device = (GMA900_DEVICE *)pDeviceContext;
+
+    if (device == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    DbgPrint("gma900: RemoveDevice pdo=%p\n", device->PhysicalDeviceObject);
+    gma900_hw_stop(device);
+    ExFreePoolWithTag(device, GMA900_POOL_TAG);
+    return STATUS_SUCCESS;
+}
+
+VOID NTAPI DxgkDdiUnload(VOID)
+{
+    DbgPrint("gma900: Unload\n");
+}
