@@ -8,7 +8,7 @@
 #      -Wall -Wextra -Werror,
 #   3. verify the ABI-gated variant (GMA900_WDDM_ABI_CONFIRMED=1) also builds,
 #   4. lint inf/gma900.inf,
-#   5. assemble the driver package for the Acer Aspire 1640 in dist/.
+#   5. assemble the driver package for the GMA 900 family in dist/.
 #
 # Environment:
 #   CC / CROSS_CC_X86 / CROSS_CC_X64   override the compilers
@@ -26,7 +26,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD="${BUILD_DIR:-$ROOT/build}"
 DIST="$ROOT/dist"
 TOOLCHAIN="$ROOT/.toolchain"
-VERSION="1.0.0.1"
+VERSION="1.1.0.0"
 
 STEP_LOG="$BUILD/steps.log"
 
@@ -272,8 +272,8 @@ Built $(date -u +%Y-%m-%dT%H:%M:%SZ) on $(uname -s)/$(uname -m)
 
 Contents
   gma900.sys        WDDM 1.1 kernel miniport for Windows 7 x86 (target)
-  gma900-x64.sys    x64 build, portability check only - do NOT install on the
-                    Acer Aspire 1640 (Pentium M is 32 bit only)
+  gma900-x64.sys    x64 build, portability check only - do NOT install on a
+                    32-bit-only machine (e.g. the reference Acer 1640)
   gma900.inf        driver installation file
   gma900.cat        catalogue (only when the package was signed)
   gma900-diag.exe   user mode diagnostic tool (adapters, driver, mode, service)
@@ -282,14 +282,14 @@ Contents
   collect-logs.bat  gathers BugCheck events, driver/device state and, if
                     DebugView is next to it, the kernel DbgPrint log
 
-Install on Windows 7 x86 (Acer Aspire 1640)
+Install on Windows 7 x86 (any Intel GMA 900 machine)
   1. Copy this directory to the laptop (for example to C:\gma900).
   2. Right click install.bat - "Run as administrator".
      It enables test signing, trusts gma900-test.crt when present and runs
          pnputil -i -a gma900.inf
   3. Reboot (test signing only takes effect after a reboot).
   4. Run gma900-diag.exe (or collect-logs.bat) and check that the adapter is
-     the "Intel GMA 900 (915GM) WDDM 1.1 display adapter" and that its problem
+     the "Intel GMA 900 ... WDDM 1.1 display adapter" and that its problem
      code is 0.
 
 Manual alternative to install.bat:

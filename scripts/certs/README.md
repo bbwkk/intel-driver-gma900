@@ -1,7 +1,7 @@
 # Test signing certificate
 
 `scripts/gen_cert.sh` creates a **self-signed** code signing certificate for
-"TESTSIGNING ON" experiments on the Acer Aspire 1640:
+"TESTSIGNING ON" experiments on the target GMA 900 machine:
 
 | file | purpose |
 | --- | --- |

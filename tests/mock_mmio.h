@@ -68,9 +68,9 @@ unsigned mock_mmio_access_count(const gma900_mock_mmio *mock, uint32_t reg);
 unsigned mock_mmio_write_count(const gma900_mock_mmio *mock, uint32_t reg);
 
 /*
- * Program the mock with the state that the Acer Aspire 1640 BIOS leaves
- * behind: LVDS panel 1280x800 on pipe A, plane enabled, panel powered.
- * This fixture mirrors a real `intel_reg_dump` of that machine.
+ * Program the mock with the state that a GMA 900 laptop BIOS leaves behind:
+ * LVDS panel 1280x800 on pipe A, plane enabled, panel powered.  Taken from a
+ * register dump of the reference machine (Acer Aspire 1640, 915GM).
  */
 void mock_mmio_load_bios_lvds_1280x800(gma900_mock_mmio *mock);
 

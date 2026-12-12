@@ -9,8 +9,9 @@ Linux inside the mandatory build loop:
     key = value syntax, balanced quotes, CRLF/LF normalisation, ASCII only;
   * package identity: Class/ClassGUID of a display adapter, CatalogFile
     matches the .sys name, DriverVer is a valid date/version pair;
-  * hardware IDs: DEV_2592 present with the Acer SUBSYS_008F1025 and REV_03,
-    the generic DEV_2592 fallback present, options for 915G (DEV_2582);
+  * hardware IDs: every device ID declared in core/pci.h must be listed
+    (DEV_2592 mobile, DEV_2582 desktop, DEV_258A E7221) and the package must
+    stay vendor neutral (no SUBSYS specific entry unless documented);
   * DEV_2792 (function 1) must NOT be bound, and the explicit-ignore comment
     block that documents this decision must exist;
   * service section: gma900 service, ServiceBinary %12%\\gma900.sys,
@@ -90,6 +91,24 @@ def entries(sections: dict[str, list[str]], name: str) -> list[str]:
 def split_kv(line: str) -> tuple[str, str]:
     key, _, value = line.partition("=")
     return key.strip(), value.strip()
+
+
+def supported_device_ids() -> list[int]:
+    """GMA 900 device IDs from core/pci.h, so the INF cannot drift from code."""
+    header = Path(__file__).resolve().parent.parent / "core" / "pci.h"
+    identifiers: list[int] = []
+    if not header.is_file():
+        error(f"core/pci.h not found at {header}")
+        return identifiers
+    for line in header.read_text().splitlines():
+        match = re.match(
+            r"^#define\s+GMA900_PCI_DEVICE_(?!915GM_FUNCTION1)\w+\s+"
+            r"(0x[0-9A-Fa-f]+)u?\b", line)
+        if match:
+            identifiers.append(int(match.group(1), 16))
+    if not identifiers:
+        error("no GMA900_PCI_DEVICE_* IDs found in core/pci.h")
+    return identifiers
 
 
 def find_model_lines(sections: dict[str, list[str]]) -> list[tuple[str, str, str]]:
@@ -177,15 +196,17 @@ def main() -> int:
     if not models:
         error("no hardware models found (expected PCI\\VEN_8086&DEV_2592 entries)")
 
-    hwids = [hwid.upper() for _, hwid, _ in models]
-    acer = "PCI\\VEN_8086&DEV_2592&SUBSYS_008F1025&REV_03"
-    generic = "PCI\\VEN_8086&DEV_2592"
-    if acer not in hwids:
-        error(f"missing exact Acer hardware ID {acer}")
-    if generic not in hwids:
-        error(f"missing generic hardware ID {generic}")
-    if "PCI\\VEN_8086&DEV_2582" not in hwids:
-        warning("915G desktop ID PCI\\VEN_8086&DEV_2582 is not listed")
+    hwids = {hwid.upper() for _, hwid, _ in models}
+    device_ids = supported_device_ids()
+    for device in device_ids:
+        needle = f"PCI\\VEN_8086&DEV_{device:04X}"
+        if needle not in hwids:
+            error(f"missing hardware ID {needle} "
+                  f"(declared in core/pci.h)")
+    for section, hwid, _ in models:
+        if "SUBSYS_" in hwid.upper():
+            warning(f"device specific hardware ID in [{section}]: {hwid}; "
+                    f"keep the package generic and document any OEM quirk")
 
     # DEV_2792 must never be bound to this driver.
     for section, hwid, _ in models:
