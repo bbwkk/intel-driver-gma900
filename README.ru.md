@@ -98,9 +98,15 @@ dist/
 ├── install.bat             установка (от администратора)
 ├── uninstall.bat           удаление
 ├── collect-logs.bat        сбор логов и BugCheck
-├── gma900-wddm-1.1.0.0.tar.gz
+├── gma900-wddm-1.1.0.tar.gz
 └── README-INSTALL.txt
 ```
+
+> [!NOTE]
+> Версии — по [SemVer](https://semver.org/), `MAJOR.MINOR.PATCH` (файл
+> `VERSION`). Windows требует четырёхкомпонентную версию драйвера, поэтому в
+> INF записывается та же версия с завершающим `.0` (`1.1.0` → `1.1.0.0`);
+> линтер INF проверяет совпадение.
 
 ### Контур проверки
 

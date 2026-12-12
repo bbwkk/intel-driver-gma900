@@ -8,7 +8,8 @@ Linux inside the mandatory build loop:
   * file structure: [Version] first, every referenced section exists,
     key = value syntax, balanced quotes, CRLF/LF normalisation, ASCII only;
   * package identity: Class/ClassGUID of a display adapter, CatalogFile
-    matches the .sys name, DriverVer is a valid date/version pair;
+    matches the .sys name, DriverVer is a valid date/version pair and its
+    four-part version is the SemVer VERSION file plus a trailing .0;
   * hardware IDs: every device ID declared in core/pci.h must be listed
     (DEV_2592 mobile, DEV_2582 desktop, DEV_258A E7221) and the package must
     stay vendor neutral (no SUBSYS specific entry unless documented);
@@ -91,6 +92,19 @@ def entries(sections: dict[str, list[str]], name: str) -> list[str]:
 def split_kv(line: str) -> tuple[str, str]:
     key, _, value = line.partition("=")
     return key.strip(), value.strip()
+
+
+def project_version() -> str | None:
+    """SemVer version from the VERSION file (single source of truth)."""
+    path = Path(__file__).resolve().parent.parent / "VERSION"
+    if not path.is_file():
+        error("VERSION file is missing (it holds MAJOR.MINOR.PATCH)")
+        return None
+    value = path.read_text().strip()
+    if not re.fullmatch(r"\d+\.\d+\.\d+", value):
+        error(f"VERSION must be MAJOR.MINOR.PATCH, got {value!r}")
+        return None
+    return value
 
 
 def supported_device_ids() -> list[int]:
@@ -184,6 +198,10 @@ def main() -> int:
         month, day = int(match.group(1)), int(match.group(2))
         if not (1 <= month <= 12 and 1 <= day <= 31):
             error(f"DriverVer has an impossible date: {driver_ver!r}")
+        semver = project_version()
+        if semver is not None and match.group(4) != semver + ".0":
+            error(f"DriverVer version {match.group(4)} must be {semver}.0 "
+                  f"(VERSION is {semver}; Windows needs four parts)")
 
     if find_section(sections, "Manufacturer") is None:
         error("missing [Manufacturer] section")
