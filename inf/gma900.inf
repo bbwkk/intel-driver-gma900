@@ -65,20 +65,15 @@ gma900.sys = 1,,
 ; ---------------------------------------------------------------------------
 [GMA900_Install]
 CopyFiles = Gma900.CopyFiles
-AddReg    = Gma900.AddReg
 
 [GMA900_Install.Services]
 AddService = gma900, 0x00000002, Gma900.Service
 
 [Gma900.CopyFiles]
-gma900.sys,,,0x00000020
-
-[Gma900.AddReg]
-; Disable the Microsoft Basic Display driver fallback and make sure the
-; WDDM driver is preferred over a vendor XPDM driver for the same ID.
-HKR,, InstalledDisplayDrivers, %REG_MULTI_SZ%, gma900
-HKR,, DisableWriteCombining,  %REG_DWORD%, 0
-HKR,, OpenGLDriverName,       %REG_SZ%, gma900
+; The only binary in the package.  There is no user-mode display driver in
+; Stage 1, therefore no AddReg of InstalledDisplayDrivers/OpenGLDriverName:
+; inventing those values would only confuse the display stack.
+gma900.sys,,,0
 
 [Gma900.Service]
 DisplayName    = %ServiceName%
@@ -96,6 +91,3 @@ DiskName       = "Intel GMA 900 WDDM driver"
 Intel          = "Intel Corporation"
 ServiceName    = "Intel GMA 900 WDDM driver"
 GMA900.DeviceDesc = "Intel GMA 900 (915GM) WDDM 1.1 display adapter"
-REG_SZ         = 0x00000000
-REG_MULTI_SZ   = 0x00010000
-REG_DWORD      = 0x00010001
