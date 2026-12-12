@@ -140,7 +140,7 @@ ASan в этой песочнице падает на PIE-бинарниках (
 
 * `inf/gma900.inf` — Win7 x86 (`NTx86`) + `NTamd64` для проверки
   портируемости, `Class=Display`, `CatalogFile=gma900.cat`,
-  `DriverVer=12/12/2026,1.0.0.1`, сервис `gma900` (`StartType=3`,
+  `DriverVer=12/12/2026,1.1.0.0`, сервис `gma900` (`StartType=3`,
   `LoadOrderGroup=Video`).
 * `docs/reference/verify_regs.py` — машинная сверка `core/regs.h` с выдержками
   из `i915_reg.h`: 43 константы (адреса и битовые поля), 0 расхождений.
@@ -179,7 +179,10 @@ ASan в этой песочнице падает на PIE-бинарниках (
    PCI ID семейства (без `SUBSYS`/`REV`), проверка в `DxgkDdiStartDevice` идёт
    через `gma900_pci_is_supported()`; эталонная машина (Acer 1640) упоминается
    только как тестовая.
-7. **`core/bar.c` без 64-битного деления** (`base % size` → маска, размеры BAR
+7. **Версии — SemVer.** Единственный источник истины — файл `VERSION`
+   (`MAJOR.MINOR.PATCH`). Windows требует четыре компонента в `DriverVer`,
+   поэтому INF пишет `1.1.0.0`, а линтер INF падает при расхождении.
+8. **`core/bar.c` без 64-битного деления** (`base % size` → маска, размеры BAR
    всегда степени двойки), чтобы не тянуть `__umoddi3` из libgcc в
    freestanding-драйвер.
 
@@ -206,7 +209,7 @@ $ ./scripts/build_and_test.sh
 ==> INF lint
 gma900.inf: OK (0 warning(s))
 ==> package dist/
-    archive: dist/gma900-wddm-1.0.0.1.tar.gz
+    archive: dist/gma900-wddm-1.1.0.tar.gz
 BUILD AND TEST OK
 ```
 

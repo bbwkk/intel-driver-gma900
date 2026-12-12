@@ -26,7 +26,16 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD="${BUILD_DIR:-$ROOT/build}"
 DIST="$ROOT/dist"
 TOOLCHAIN="$ROOT/.toolchain"
-VERSION="1.1.0.0"
+
+# Single source of truth for the project version (SemVer: MAJOR.MINOR.PATCH).
+# Windows requires a four-part driver version in the INF; inf_lint.py checks
+# that the INF's four-part value is exactly this version plus a trailing .0.
+[ -f "$ROOT/VERSION" ] || { echo "ERROR: VERSION file is missing" >&2; exit 1; }
+VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
+if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+    echo "ERROR: VERSION must be MAJOR.MINOR.PATCH, got '$VERSION'" >&2
+    exit 1
+fi
 
 STEP_LOG="$BUILD/steps.log"
 

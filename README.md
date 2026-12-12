@@ -104,9 +104,15 @@ dist/
 ├── install.bat             install (as Administrator)
 ├── uninstall.bat           removal
 ├── collect-logs.bat        logs and BugCheck collection
-├── gma900-wddm-1.1.0.0.tar.gz
+├── gma900-wddm-1.1.0.tar.gz
 └── README-INSTALL.txt
 ```
+
+> [!NOTE]
+> Versions follow [SemVer](https://semver.org/) `MAJOR.MINOR.PATCH` (file
+> `VERSION`). Windows requires a four-part driver version, so the INF carries
+> the same version with a trailing `.0` (`1.1.0` → `1.1.0.0`); the INF linter
+> enforces that match.
 
 ### Verification loop
 
