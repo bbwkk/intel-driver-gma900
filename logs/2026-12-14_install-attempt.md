@@ -182,6 +182,28 @@ driver file  C:\Windows\System32\drivers\gma900.sys  26856 bytes
 `bcdedit /set testsigning off` и перезагрузку (на x86 подпись ядра не
 требуется, а режим TESTSIGNING как раз включает проверку).
 
+## Шестая попытка (09:38, пакет 1.1.6) — причина кода 39 найдена
+
+```
+> sc start gma900
+[SC] StartService: ошибка: 127: Не найдена указанная процедура.
+WIN32_EXIT_CODE : 127 (0x7f)
+```
+
+127 = `ERROR_PROC_NOT_FOUND`: ядро не нашло один из импортов `ntoskrnl.exe`.
+Виноваты `READ_REGISTER_ULONG`/`WRITE_REGISTER_ULONG`: в WDK на x86 это
+**макросы** (обычное volatile-обращение), а не экспортируемые функции, поэтому
+в Windows 7 их в ntoskrnl нет. Именно поэтому образ не загружался (код 39).
+
+Исправлено в 1.1.7: MMIO идёт через `volatile uint32_t *`, оба имени убраны из
+`sys/imports/*.def`; в таблице импортов остались только
+`DbgPrint`, `ExAllocatePoolWithTag`, `ExFreePoolWithTag`,
+`KeStallExecutionProcessor`, `MmMapIoSpace`, `MmUnmapIoSpace`.
+
+Ожидаемый результат после переустановки: драйвер загружается, `DriverEntry`
+возвращает `STATUS_NOT_IMPLEMENTED` → устройство с **кодом 10** и строка в
+`DbgPrint` про ABI-предохранитель.
+
 ## Регрессионные последствия
 
 * `collect-logs.bat`: тест — запуск с read-only носителя (Ventoy/CD) и с

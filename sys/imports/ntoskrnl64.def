@@ -7,5 +7,3 @@ ExFreePoolWithTag
 MmMapIoSpace
 MmUnmapIoSpace
 KeStallExecutionProcessor
-READ_REGISTER_ULONG
-WRITE_REGISTER_ULONG

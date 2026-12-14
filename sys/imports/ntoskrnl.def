@@ -9,5 +9,3 @@ ExFreePoolWithTag@8
 MmMapIoSpace@16
 MmUnmapIoSpace@8
 KeStallExecutionProcessor@4
-READ_REGISTER_ULONG@4
-WRITE_REGISTER_ULONG@8

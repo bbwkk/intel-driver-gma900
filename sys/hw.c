@@ -5,7 +5,7 @@
  *   1. turn DXGK_DEVICE_INFO.TranslatedResourcesList into a validated
  *      gma900_bar_layout (BAR0/BAR1/BAR2/BAR3),
  *   2. map BAR0 (MMIO, non-cached) and BAR2 (GMADR, write-combined),
- *   3. bind the gma900_hal to READ_REGISTER_ULONG/WRITE_REGISTER_ULONG so the
+ *   3. bind the gma900_hal to volatile MMIO accesses so the
  *      exact same core/ code that the Linux unit tests exercise runs here,
  *   4. snapshot the BIOS display state and print it through DbgPrint.
  *
@@ -23,19 +23,30 @@
 /* ------------------------------------------------------------------ */
 /* HAL implementation over real MMIO                                  */
 /* ------------------------------------------------------------------ */
+/*
+ * MMIO access is a plain volatile load/store.  The WDK defines
+ * READ_REGISTER_ULONG/WRITE_REGISTER_ULONG as exactly this on x86 (they are
+ * macros, not exports), and Windows 7's ntoskrnl.exe does not export those
+ * names at all: importing them made the loader fail with error 127
+ * (ERROR_PROC_NOT_FOUND) and Device Manager report code 39.  A volatile
+ * access has the same semantics and cannot break on load.
+ */
 static uint32_t gma900_kmd_read32(void *ctx, uint32_t reg)
 {
     GMA900_DEVICE *device = (GMA900_DEVICE *)ctx;
+    volatile uint32_t *address =
+        (volatile uint32_t *)((uint8_t *)device->MmioBase + reg);
 
-    return (uint32_t)READ_REGISTER_ULONG(
-        (PULONG)((PUCHAR)device->MmioBase + reg));
+    return *address;
 }
 
 static void gma900_kmd_write32(void *ctx, uint32_t reg, uint32_t value)
 {
     GMA900_DEVICE *device = (GMA900_DEVICE *)ctx;
+    volatile uint32_t *address =
+        (volatile uint32_t *)((uint8_t *)device->MmioBase + reg);
 
-    WRITE_REGISTER_ULONG((PULONG)((PUCHAR)device->MmioBase + reg), (ULONG)value);
+    *address = value;
 }
 
 static void gma900_kmd_delay_us(void *ctx, uint32_t microseconds)
