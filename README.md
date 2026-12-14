@@ -24,13 +24,14 @@ cross-compiled with MinGW-w64.
 > family. The Acer Aspire 1640 laptop is only the reference machine used for
 > testing on real hardware.
 
-> [!IMPORTANT]
-> This is **Stage 1**: the driver builds, installs and passes every check, but
-> it deliberately **does not take over the display**. The WDDM 1.1 structures
-> in `sys/wddm_compat.h` have not been verified against the WDK, so
-> `DriverEntry` does not call `DxgkInitialize` and returns an error — such a
-> `.sys` cannot blue-screen the system. See [docs/WDDM_ABI.md](docs/WDDM_ABI.md)
-> for the procedure to lift that guard.
+> [!WARNING]
+> **1.3.0-preview** opens the ABI gate: `DriverEntry` calls `DxgkInitialize()`
+> and hands dxgkrnl the full DDI table. The WDDM 1.1 structures are verified
+> against the official WDK 10.0.26100 headers, but the DDIs themselves are
+> Stage 1 stubs — the first start can hang or blue-screen the machine. Safe
+> Mode + "Last Known Good Configuration" must be available before installing.
+> The stable 1.2.x package keeps the gate closed and cannot blue-screen.
+> See [docs/WDDM_ABI.md](docs/WDDM_ABI.md).
 
 ## Supported hardware
 
@@ -68,7 +69,7 @@ from there, so `.inf` and code cannot drift apart.
 
 | Stage | Scope | State |
 | --- | --- | --- |
-| 1 | Project skeleton, mock tests, minimal WDDM driver, INF, packaging | Done (hardware validation pending) |
+| 1 | Project skeleton, mock tests, minimal WDDM driver, INF, packaging | Done; ABI verified against WDK 10.0.26100; 1.3.0-preview opens the gate |
 | 2 | GMBUS/EDID, DPLL, native modesetting, VidPN | Not started |
 | 3 | S3/S4, hardware cursor, output optimisation | Not started |
 

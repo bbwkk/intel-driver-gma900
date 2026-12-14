@@ -40,7 +40,7 @@ static void gma900_record_entry_marker(PUNICODE_STRING registry_path)
     /* REG_SZ data must be UTF-16; storing an ANSI literal produced the
      * "???????e" value that gma900-diag.exe showed on the reference laptop. */
     static const WCHAR stage_gate[] = L"stage1-abi-gate";
-    static const WCHAR stage_wdk[] = L"wdk-confirmed";
+    static const WCHAR stage_wdk[] = L"abi-gate-open";
 
     if (registry_path == NULL || registry_path->Buffer == NULL) {
         return;

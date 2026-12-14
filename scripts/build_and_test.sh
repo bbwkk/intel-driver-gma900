@@ -32,8 +32,8 @@ TOOLCHAIN="$ROOT/.toolchain"
 # that the INF's four-part value is exactly this version plus a trailing .0.
 [ -f "$ROOT/VERSION" ] || { echo "ERROR: VERSION file is missing" >&2; exit 1; }
 VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
-if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-    echo "ERROR: VERSION must be MAJOR.MINOR.PATCH, got '$VERSION'" >&2
+if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+    echo "ERROR: VERSION must be MAJOR.MINOR.PATCH[-prerelease], got '$VERSION'" >&2
     exit 1
 fi
 
@@ -210,17 +210,17 @@ build_driver() { # build_driver <arch> <cc> <dlltool> <entry> <outdir> <gate>
         -L"$implibdir" -lntoskrnl -ldxgkrnl -lhal
 }
 
-step "cross compile kernel driver (x86, Win7)"
-build_driver x86 "$MINGW32_CC" "$DLLTOOL32" "_DriverEntry@8" "$BUILD/sys_x86" 0
+step "cross compile kernel driver (x86, Win7, ABI gate OPEN - preview)"
+build_driver x86 "$MINGW32_CC" "$DLLTOOL32" "_DriverEntry@8" "$BUILD/sys_x86" 1
 info "build/sys_x86/gma900.sys ($(stat -c '%s' "$BUILD/sys_x86/gma900.sys") bytes)"
 
 step "cross compile kernel driver (x64, portability check)"
 build_driver x64 "$MINGW64_CC" "$DLLTOOL64" "DriverEntry" "$BUILD/sys_x64" 0
 info "build/sys_x64/gma900.sys ($(stat -c '%s' "$BUILD/sys_x64/gma900.sys") bytes)"
 
-step "cross compile ABI-confirmed variant (x86, compile/link check only)"
-build_driver x86 "$MINGW32_CC" "$DLLTOOL32" "_DriverEntry@8" "$BUILD/sys_x86_gate" 1
-info "build/sys_x86_gate/gma900.sys (imports dxgkrnl, not shipped)"
+step "cross compile safe reference build (x86, gate closed, not shipped)"
+build_driver x86 "$MINGW32_CC" "$DLLTOOL32" "_DriverEntry@8" "$BUILD/sys_x86_safe" 0
+info "build/sys_x86_safe/gma900.sys (gate closed, kept as rollback reference)"
 
 step "user mode tools (gma900-diag.exe, gma900-bind.exe)"
 mkdir -p "$BUILD/tools"
@@ -273,6 +273,23 @@ cp "$ROOT"/scripts/windows/*.bat "$DIST/"
 chmod 644 "$DIST/gma900.inf" "$DIST/"*.bat
 chmod 755 "$DIST/gma900.sys" "$DIST/gma900-x64.sys" "$DIST/gma900-diag.exe" \
     "$DIST/gma900-bind.exe"
+
+cat >"$DIST/PREVIEW.txt" <<EOF
+PREVIEW BUILD - WDDM ABI GATE OPEN
+==================================
+Version $VERSION.
+
+Unlike the 1.2.x packages, this gma900.sys actually calls DxgkInitialize()
+and hands dxgkrnl the full DDI table.  The structures were verified against
+the official WDK 10.0.26100 headers, but the DDIs themselves are still Stage 1
+stubs, so the first run can hang or blue-screen the machine.
+
+Read dist/README-INSTALL.txt ("PREVIEW BUILD") for the rollback procedure
+before installing, and keep a way to boot into Safe Mode.
+
+To go back to the safe build, install the 1.2.0 release or run uninstall.bat
+from Safe Mode.
+EOF
 
 CERT="$ROOT/scripts/certs/gma900-test.pfx"
 if command -v osslsigncode >/dev/null 2>&1 && [ -f "$CERT" ]; then
@@ -351,15 +368,31 @@ Debug information
     driver's DbgPrint lines too - note that the current DebugView release
     needs Windows 8+ API sets and does not start on Windows 7.
 
-What to expect from THIS build (Stage 1)
-  The binary is built with the WDDM ABI safety gate ON.  DriverEntry logs
-      gma900: WDDM ABI not confirmed at build time - refusing DxgkInitialize.
-  and returns STATUS_NOT_IMPLEMENTED, so the driver will NOT take over the
-  display and cannot blue-screen the machine.  Device Manager will report
-  "This device cannot start (code 10)" - that is the gate working as intended,
-  not an installation failure.  See docs/WDDM_ABI.md and STATE.md for the
-  verification checklist, then rebuild with GMA900_WDDM_ABI_CONFIRMED=1
-  against WDK headers.
+PREVIEW BUILD - THE ABI GATE IS OPEN
+  This gma900.sys calls DxgkInitialize() and hands dxgkrnl the full DDI table.
+  The WDDM 1.1 structures were verified against the official WDK 10.0.26100
+  headers, but the DDIs are still Stage 1 stubs, so the first start can hang
+  or blue-screen the machine.  Treat this package as experimental.
+
+  Expected happy path:
+    * Device Manager shows the Intel GMA 900 adapter with no error (or code 10
+      if dxgkrnl rejects the VidPN stubs);
+    * gma900-diag.exe shows [driver entry marker] build stage "abi-gate-open";
+    * DbgPrint (kernel debugger only) contains "gma900: calling DxgkInitialize"
+      and then either "DxgkInitialize succeeded" or an error code.
+
+  Rollback BEFORE installing:
+    * make sure you can start in Safe Mode (F8 at boot);
+    * System Restore point is created automatically by the driver store when
+      the package is staged - its name mentions "gma900 WDDM project".
+
+  If the machine blue-screens or the screen stays black:
+    1. Hold the power button, boot with F8, choose "Safe Mode".
+    2. In Safe Mode: Device Manager - Display adapters - Intel GMA 900 -
+       Roll Back Driver (or Uninstall), then reboot;
+       alternatively run uninstall.bat from this folder.
+    3. Last Known Good Configuration (F8) also works if the driver was just
+       installed.
 
 Rollback
   pnputil -d oem<NN>.inf     (or Device Manager -> Roll Back Driver)
@@ -374,20 +407,20 @@ EOF
 (
     cd "$DIST"
     sha256sum gma900.sys gma900-x64.sys gma900.inf gma900-diag.exe \
-        gma900-bind.exe *.bat README-INSTALL.txt >>sha256sums.txt
+        gma900-bind.exe *.bat README-INSTALL.txt PREVIEW.txt >>sha256sums.txt
 )
 
 ARCHIVE="$DIST/gma900-wddm-$VERSION.tar.gz"
 PACKAGE_FILES=(gma900.sys gma900.inf gma900-diag.exe gma900-bind.exe
     install.bat uninstall.bat collect-logs.bat README-INSTALL.txt
-    sha256sums.txt)
+    PREVIEW.txt sha256sums.txt)
 if [ -f "$DIST/gma900.cat" ]; then PACKAGE_FILES+=(gma900.cat); fi
 tar -czf "$ARCHIVE" -C "$DIST" "${PACKAGE_FILES[@]}"
 info "archive: dist/$(basename "$ARCHIVE")"
 
 step "summary"
 info "unit tests   : $([ "${SKIP_TESTS:-0}" = "1" ] && echo skipped || echo PASS)"
-info "driver x86   : $(stat -c '%s' "$BUILD/sys_x86/gma900.sys") bytes"
+info "driver x86   : $(stat -c '%s' "$BUILD/sys_x86/gma900.sys") bytes (gate OPEN, preview)"
 info "driver x64   : $(stat -c '%s' "$BUILD/sys_x64/gma900.sys") bytes"
 info "registers    : 43 constants match i915"
 info "INF lint     : OK"
