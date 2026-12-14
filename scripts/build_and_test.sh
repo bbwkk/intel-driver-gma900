@@ -186,8 +186,6 @@ build_driver() { # build_driver <arch> <cc> <dlltool> <entry> <outdir> <gate>
 
     "$dlltool" -k -d "$ROOT/sys/imports/ntoskrnl$defsuffix.def" \
         -l "$implibdir/libntoskrnl.a"
-    "$dlltool" -k -d "$ROOT/sys/imports/dxgkrnl$defsuffix.def" \
-        -l "$implibdir/libdxgkrnl.a"
     "$dlltool" -k -d "$ROOT/sys/imports/hal$defsuffix.def" \
         -l "$implibdir/libhal.a"
 
@@ -207,7 +205,7 @@ build_driver() { # build_driver <arch> <cc> <dlltool> <entry> <outdir> <gate>
     "$cc" -shared -nostdlib -Wl,--subsystem,native \
         -Wl,--entry,"$entry" -Wl,--disable-stdcall-fixup \
         -o "$outdir/gma900.sys" "$objdir"/*.o \
-        -L"$implibdir" -lntoskrnl -ldxgkrnl -lhal
+        -L"$implibdir" -lntoskrnl -lhal
 }
 
 step "cross compile kernel driver (x86, Win7, ABI gate OPEN - preview)"
