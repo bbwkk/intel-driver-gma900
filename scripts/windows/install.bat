@@ -64,6 +64,11 @@ start "" devmgmt.msc
 
 echo.
 echo NEXT STEPS
+echo   IMPORTANT: update the adapter under "Display adapters"
+echo   ("Standard VGA Graphics Adapter"), NOT the "Video Controller"
+echo   entry. The Video Controller is PCI function 1 (DEV_2792); this
+echo   driver intentionally does not support it.
+echo.
 echo   1. Reboot (test signing only takes effect after a reboot).
 echo   2. Device Manager - Display adapters - Intel... - Update driver -
 echo      Browse my computer - Let me pick - Have Disk - gma900.inf -
