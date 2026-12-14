@@ -78,6 +78,12 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject,
     DRIVER_INITIALIZATION_DATA initializationData;
     NTSTATUS status;
 
+#if GMA900_WDDM_ABI_CONFIRMED
+    /* Displib and the kernel CRT are built with /GS; initialise the cookie
+     * before any of their code runs (as MSVC's GsDriverEntry would). */
+    gma900_security_init_cookie();
+#endif
+
     DbgPrint("gma900: DriverEntry (%s), ABI gate=%d\n", gma900_driver_tag,
              (int)GMA900_WDDM_ABI_CONFIRMED);
 

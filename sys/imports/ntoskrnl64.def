@@ -7,7 +7,6 @@ ExFreePoolWithTag
 MmMapIoSpace
 MmUnmapIoSpace
 IoGetDeviceProperty
-DxgkInitialize
 ZwOpenKey
 ZwSetValueKey
 ZwClose

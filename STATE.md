@@ -335,6 +335,39 @@ ABI-предохранитель), а не рабочий дисплей.
 перенесён в `ntoskrnl.exe` (`DxgkInitialize@12`), библиотека `dxgkrnl` больше
 не линкуется; в таблице импортов остались только `ntoskrnl` и `hal`.
 
+## 6f. Настоящий `DxgkInitialize` из Displib.lib (2026-12-14)
+
+Проверка `gma900-pecheck.exe` на ноутбуке показала: `DxgkInitialize` нет ни в
+`ntoskrnl.exe`, ни в `dxgkrnl.sys`. Так и должно быть — по документации
+Microsoft это функция **Displib.lib**, статической библиотеки из WDK
+(«Functions exported by DispLib» в `dispmprt.h`). Драйверы WDDM не линкуются с
+`dxgkrnl`: `DxgkInitialize` сама загружает `dxgkrnl.sys` через `ZwLoadDriver`.
+
+Решение:
+
+* `scripts/fetch_wdk_libs.sh` скачивает официальный образ WDK 7.1.0
+  (`GRMWDK_EN_7600_1.ISO`, 619.8 MB, sha256 проверяется), вытаскивает
+  `displib.lib`, `libcntpr.lib`, `BufferOverflowK.lib` из
+  `WDK/libs_x86fre_cab001.cab` (свой ISO9660-ридер `scripts/wdk_extract.py` +
+  cabextract) и готовит их для GNU ld:
+  `wdk_strip_drectve.py` переименовывает секции `.drectve` (иначе ld пытается
+  выполнить `/EXPORT`-директивы MSVC), `wdk_localize_msvc.py` делает статическими
+  C++-литералы (иначе ld при `-shared` экспортирует их и падает);
+* в сборке с `GMA900_WDDM_ABI_CONFIRMED=1` библиотеки линкуются, плюс
+  `sys/displib_glue.c` даёт то, чего ждёт kernel CRT (`__invalid_parameter`,
+  `_KeTickCount`) и инициализирует /GS cookie через `___security_init_cookie`;
+* линковка идёт с включённым stdcall-fixup (иначе не совпадают `__imp__`-имена
+  MSVC-объектов), экспорт только `DriverEntry` (`--kill-at`), после линковки
+  удаляются невалидная секция `.sxdata` (ld кладёт её ниже image base) и
+  GCC-кадры `.eh_fram`.
+
+Итоговый образ: 67 КБ, импорты только `hal.dll` и `ntoskrnl.exe`, экспорт
+`DriverEntry`, внутри — настоящий код `DxgkInitialize` из Displib.
+
+Библиотеки Microsoft не распространяются с репозиторием (`.toolchain`
+в `.gitignore`); их получает `scripts/fetch_wdk_libs.sh` прямо с сайта
+Microsoft.
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё

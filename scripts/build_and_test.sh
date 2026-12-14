@@ -137,7 +137,7 @@ info "python : $(python3 --version 2>&1)"
 CFLAGS_NATIVE_BASE="-std=c11 -Wall -Wextra -Werror -O1 -g -fno-omit-frame-pointer"
 CFLAGS_NATIVE_SAN="-fsanitize=address,undefined -no-pie"
 CFLAGS_CORE="-std=c11 -Wall -Wextra -Werror -O2 -fno-builtin -fno-tree-loop-distribute-patterns"
-CFLAGS_KERNEL="-std=c11 -Wall -Wextra -Werror -O2 -fno-builtin -fno-tree-loop-distribute-patterns -D_WIN32_WINNT=0x0601"
+CFLAGS_KERNEL="-std=c11 -Wall -Wextra -Werror -O2 -fno-builtin -fno-tree-loop-distribute-patterns -fno-asynchronous-unwind-tables -fno-unwind-tables -D_WIN32_WINNT=0x0601"
 
 # ---------------------------------------------------------------------------
 # 1. native unit tests
@@ -202,10 +202,40 @@ build_driver() { # build_driver <arch> <cc> <dlltool> <entry> <outdir> <gate>
             -o "$objdir/core_$(basename "${src%.c}").o"
     done
 
+    local wdk_libs="${WDK_LIBS:-$ROOT/.toolchain/wdklibs}"
+    local link_libs=(-L"$implibdir" -lntoskrnl -lhal)
+    if [ "$gate" = "1" ]; then
+        local lib
+        for lib in displib libcntpr BufferOverflowK; do
+            [ -f "$wdk_libs/$lib.lib" ] || die "gate-open build needs $wdk_libs/$lib.lib (run scripts/fetch_wdk_libs.sh)"
+        done
+        link_libs=(-Wl,--start-group "${link_libs[@]}" -L"$wdk_libs" \
+                   -ldisplib_v2 -lcntpr_v2 -lBufferOverflowK_v2 -Wl,--end-group)
+    fi
+
+    # Displib's MSVC objects rely on GNU ld's stdcall fixup (it maps their
+    # __imp__ references onto the dlltool thunks); keep the fixup for the
+    # gate-open link and disable it otherwise so our own code stays exact.
+    local fixup=(-Wl,--disable-stdcall-fixup)
+    [ "$gate" = "1" ] && fixup=()
+
     "$cc" -shared -nostdlib -Wl,--subsystem,native \
-        -Wl,--entry,"$entry" -Wl,--disable-stdcall-fixup \
-        -o "$outdir/gma900.sys" "$objdir"/*.o \
-        -L"$implibdir" -lntoskrnl -lhal
+        -Wl,--entry,"$entry" "${fixup[@]}" -Wl,--kill-at \
+        -o "$outdir/gma900.sys" "$objdir"/*.o "${link_libs[@]}"
+
+    # GNU ld places the MSVC .sxdata section below the image base (invalid
+    # PE layout) and keeps GCC unwind frames that a driver does not need.
+    # PE section names are eight characters, so the unwind frame is ".eh_fram".
+    local triple="i686-w64-mingw32" objcopy="" candidate
+    [ "$arch" = "x64" ] && triple="x86_64-w64-mingw32"
+    for candidate in "$TOOLCHAIN/sysroot/usr/bin/$triple-objcopy" \
+                     "${cc%gcc*}objcopy" \
+                     "$(command -v objcopy 2>/dev/null || true)"; do
+        if [ -n "$candidate" ] && [ -x "$candidate" ]; then objcopy="$candidate"; break; fi
+    done
+    [ -n "$objcopy" ] || die "objcopy not found for post-link cleanup"
+    "$objcopy" --remove-section=.sxdata --remove-section=.eh_fram \
+        "$outdir/gma900.sys" || die "post-link section cleanup failed"
 }
 
 step "cross compile kernel driver (x86, Win7, ABI gate OPEN - preview)"
@@ -376,7 +406,8 @@ Debug information
     needs Windows 8+ API sets and does not start on Windows 7.
 
 PREVIEW BUILD - THE ABI GATE IS OPEN
-  This gma900.sys calls DxgkInitialize() and hands dxgkrnl the full DDI table.
+  This gma900.sys calls the real DxgkInitialize() from Microsoft's Displib
+  (linked out of the WDK 7.1 image) and hands dxgkrnl the full DDI table.
   The WDDM 1.1 structures were verified against the official WDK 10.0.26100
   headers, but the DDIs are still Stage 1 stubs, so the first start can hang
   or blue-screen the machine.  Treat this package as experimental.
