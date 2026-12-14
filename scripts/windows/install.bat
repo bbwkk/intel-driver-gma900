@@ -47,19 +47,22 @@ if errorlevel 1 (
 )
 
 echo [4/5] binding the driver to the GMA 900 display adapter ...
-if exist gma900-bind.exe (
-  gma900-bind.exe
-  if errorlevel 1 (
-    echo   Binding failed - install it from Device Manager (see below).
-  )
-) else (
-  echo   gma900-bind.exe not found, falling back to pnputil.
-  pnputil -i -a gma900.inf
-  if errorlevel 1 (
-    echo   As expected for an unsigned package, Windows prefers the signed
-    echo   in-box "Standard VGA" driver. Install it from Device Manager.
-  )
-)
+if not exist gma900-bind.exe goto bind_without_tool
+gma900-bind.exe
+if errorlevel 1 goto bind_failed
+goto bind_done
+
+:bind_without_tool
+echo   gma900-bind.exe not found, falling back to pnputil.
+pnputil -i -a gma900.inf
+if errorlevel 1 echo   As expected for an unsigned package, Windows prefers the signed in-box VGA driver.
+goto bind_done
+
+:bind_failed
+echo   Binding failed - use the manual Device Manager steps below.
+
+:bind_done
+echo.
 
 echo [5/5] driver packages mentioning gma900:
 pnputil -e | findstr /i "gma900"
@@ -70,10 +73,9 @@ echo   1. Reboot (test signing only takes effect after a reboot).
 echo   2. If the binding above failed, update the adapter manually:
 echo      Device Manager - Display adapters - Standard VGA Graphics Adapter
 echo      - Update driver - Browse my computer - Let me pick - Have Disk
-echo      - gma900.inf - "Intel GMA 900 ..." - "Install this driver
-echo      software anyway".
-echo      Do NOT use the "Video Controller" device: it is PCI function 1
-echo      (DEV_2792), which this driver intentionally does not support.
+echo      - gma900.inf - "Intel GMA 900 ..." - install anyway.
+echo      Do NOT use the "Video Controller" device: it is PCI function 1,
+echo      DEV_2792, which this driver intentionally does not support.
 echo   3. Reboot again, then run collect-logs.bat.
 echo.
 echo NOTE: this is Stage 1. The driver refuses to start on purpose (WDDM ABI

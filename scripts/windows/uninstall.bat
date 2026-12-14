@@ -17,7 +17,7 @@ for %%F in ("%SystemRoot%\inf\oem*.inf") do (
   findstr /i /c:"gma900.sys" "%%~fF" >nul 2>&1
   if not errorlevel 1 (
     echo deleting package %%~nxF
-    pnputil -d "%%~nxF" -f
+    pnputil -f -d "%%~nxF"
     set FOUND=1
   )
 )
