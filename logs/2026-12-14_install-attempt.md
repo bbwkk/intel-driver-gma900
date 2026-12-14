@@ -221,6 +221,27 @@ ntoskrnl.exe DbgPrint, ExAllocatePoolWithTag, ExFreePoolWithTag,
              MmMapIoSpace, MmUnmapIoSpace
 ```
 
+## Восьмая попытка (09:53, пакет 1.1.8) — драйвер загрузился
+
+```
+problem code : 37 (Windows cannot initialize the device driver)
+driver file  : C:\Windows\System32\drivers\gma900.sys  26449 bytes  (1.1.8)
+sc start gma900 -> ошибка 1: «Неверная функция»
+WIN32_EXIT_CODE : 1 (0x1)
+```
+
+Кода 39 и ошибки 127 больше нет: образ загрузился, `DriverEntry` выполнился.
+Ошибка SCM **1 = ERROR_INVALID_FUNCTION** — это Win32-отображение
+`STATUS_NOT_IMPLEMENTED` (0xC0000002), которое и возвращает наш
+ABI-предохранитель. Код 37 («не удаётся инициализировать драйвер») —
+следствие того же отказа.
+
+Экран переключился на 800×600: Windows откатился на базовый режим, потому что
+драйвер дисплея не стартует. Это ожидаемо для Stage 1.
+
+Осталось подтвердить строку `DbgPrint` через DebugView (Capture Kernel) — тогда
+инфраструктура Stage 1 полностью проверена на железе.
+
 ## Регрессионные последствия
 
 * `collect-logs.bat`: тест — запуск с read-only носителя (Ventoy/CD) и с
