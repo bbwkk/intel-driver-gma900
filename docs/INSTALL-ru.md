@@ -86,18 +86,27 @@ C:\gma900\install.bat
 предохранитель Stage 1**, а не сбой установки: `DriverEntry` намеренно не
 вызывает `DxgkInitialize`, пока структуры WDDM не сверены с WDK.
 
-Проверить это можно по журналу драйвера:
+Проверить, что `DriverEntry` действительно выполнялся, можно **без отладочных
+утилит**: начиная с 1.1.9 драйвер при запуске пишет метку в ключ службы.
 
-1. положите `dbgview.exe` (Sysinternals DebugView) рядом с `collect-logs.bat`;
-2. запустите `collect-logs.bat` от администратора;
-3. в папке `gma900-logs` появится `dbgview.log`; в нём должна быть строка:
+Запустите `gma900-diag.exe` и найдите блок:
 
 ```
-gma900: WDDM ABI not confirmed at build time - refusing DxgkInitialize.
+[driver entry marker]
+  DriverEntry ran        yes (1)
+  build stage            stage1-abi-gate
+  interface version      8197          (0x2005 = WDDM 1.1)
 ```
 
-Эта строка — подтверждение, что драйвер реально загрузился в память, отработал
-`DriverEntry`, прочитал данные устройства и корректно отказался работать.
+Если метка есть — значит ядро загрузило `gma900.sys`, вызвало `DriverEntry`,
+и он дошёл до предохранителя ABI. Вместе с `sc start gma900` → ошибка 1
+(`ERROR_INVALID_FUNCTION` = `STATUS_NOT_IMPLEMENTED`) это полное подтверждение.
+
+> DebugView (Sysinternals) в актуальной версии **не запускается на Windows 7**:
+> ему нужны API-set библиотеки `api-ms-win-core-*-l1-2-0.dll`, которых в
+> Windows 7 нет. Поэтому строка `DbgPrint` используется только как
+> дополнительная диагностика для тех, у кого есть рабочая версия DebugView;
+> метка в реестре надёжнее.
 
 ## 4a. Если устройство показывает код 39
 

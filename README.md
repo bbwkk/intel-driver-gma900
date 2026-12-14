@@ -185,6 +185,10 @@ also documented in `dist/README-INSTALL.txt`.
   device problem code, presence and build time of `gma900.sys`, service
   configuration and the current mode (1280×800 is expected on the reference
   machine).
+- the driver also leaves a breadcrumb in its service key on every start
+  (`Gma900DriverEntryRan`, `Gma900BuildStage`, `Gma900InterfaceVersion`), which
+  `gma900-diag.exe` prints under `[driver entry marker]` — proof that the image
+  loaded and `DriverEntry` ran, without any debugger;
 - `collect-logs.bat` — writes `systeminfo`, `bcdedit`, BugCheck events
   (Event ID 1001), `pnputil`, `driverquery`, the service configuration and
   the diag output into a timestamped folder. Put `dbgview.exe` (Sysinternals)

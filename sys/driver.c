@@ -20,6 +20,56 @@
 
 static const char gma900_driver_tag[] = "gma900 WDDM 1.1 skeleton (Win7 x86)";
 
+/*
+ * Record in the service key that DriverEntry actually ran and which build
+ * stage it is.  DbgPrint can only be seen in a kernel debugger, and the
+ * Sysinternals DebugView release current in 2026 requires Windows 8+ API set
+ * DLLs that Windows 7 does not have, so the driver leaves a user visible
+ * breadcrumb instead: gma900-diag.exe prints it.
+ *
+ * This is a best effort write: failure (e.g. a read-only hive) must never stop
+ * the driver from reaching its safety gate.
+ */
+static void gma900_record_entry_marker(PUNICODE_STRING registry_path)
+{
+    OBJECT_ATTRIBUTES attributes;
+    UNICODE_STRING value_name;
+    HANDLE key = NULL;
+    ULONG ran = 1;
+    ULONG interface_version = DXGKDDI_INTERFACE_VERSION_WIN7;
+    static const char stage_gate[] = "stage1-abi-gate";
+    static const char stage_wdk[] = "wdk-confirmed";
+
+    if (registry_path == NULL || registry_path->Buffer == NULL) {
+        return;
+    }
+
+    InitializeObjectAttributes(&attributes, registry_path,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL,
+                               NULL);
+    if (!NT_SUCCESS(ZwOpenKey(&key, KEY_SET_VALUE, &attributes))) {
+        return;
+    }
+
+    RtlInitUnicodeString(&value_name, L"Gma900DriverEntryRan");
+    ZwSetValueKey(key, &value_name, 0, REG_DWORD, &ran, sizeof(ran));
+
+    RtlInitUnicodeString(&value_name, L"Gma900InterfaceVersion");
+    ZwSetValueKey(key, &value_name, 0, REG_DWORD, &interface_version,
+                  sizeof(interface_version));
+
+    RtlInitUnicodeString(&value_name, L"Gma900BuildStage");
+    if (GMA900_WDDM_ABI_CONFIRMED) {
+        ZwSetValueKey(key, &value_name, 0, REG_SZ, (PVOID)stage_wdk,
+                      (ULONG)sizeof(stage_wdk));
+    } else {
+        ZwSetValueKey(key, &value_name, 0, REG_SZ, (PVOID)stage_gate,
+                      (ULONG)sizeof(stage_gate));
+    }
+
+    ZwClose(key);
+}
+
 NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject,
                            PUNICODE_STRING RegistryPath)
 {
@@ -28,6 +78,8 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject,
 
     DbgPrint("gma900: DriverEntry (%s), ABI gate=%d\n", gma900_driver_tag,
              (int)GMA900_WDDM_ABI_CONFIRMED);
+
+    gma900_record_entry_marker(RegistryPath);
 
     if (DriverObject == NULL) {
         return STATUS_INVALID_PARAMETER;
@@ -67,7 +119,6 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject,
      * the machine during video initialisation.  Returning an error here only
      * prevents this driver from loading; it cannot BSOD.
      */
-    UNREFERENCED_PARAMETER(RegistryPath);
     DbgPrint("gma900: WDDM ABI not confirmed at build time - refusing "
              "DxgkInitialize.\n");
     DbgPrint("gma900: rebuild with GMA900_WDDM_ABI_CONFIRMED=1 and WDK "

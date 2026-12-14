@@ -8,3 +8,7 @@ ExAllocatePoolWithTag@12
 ExFreePoolWithTag@8
 MmMapIoSpace@16
 MmUnmapIoSpace@8
+ZwOpenKey@12
+ZwSetValueKey@24
+ZwClose@4
+RtlInitUnicodeString@8
