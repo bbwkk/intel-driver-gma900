@@ -6,4 +6,3 @@ ExAllocatePoolWithTag
 ExFreePoolWithTag
 MmMapIoSpace
 MmUnmapIoSpace
-KeStallExecutionProcessor

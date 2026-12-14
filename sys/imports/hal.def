@@ -1,0 +1,7 @@
+; Import library for x86 HAL exports used by gma900.sys.
+; KeStallExecutionProcessor is a HAL routine (hal.dll), not an ntoskrnl export:
+; importing it from ntoskrnl.exe makes the loader fail with error 127
+; (ERROR_PROC_NOT_FOUND), which Device Manager reports as code 39.
+LIBRARY hal.dll
+EXPORTS
+KeStallExecutionProcessor@4

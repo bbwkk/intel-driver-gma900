@@ -8,4 +8,3 @@ ExAllocatePoolWithTag@12
 ExFreePoolWithTag@8
 MmMapIoSpace@16
 MmUnmapIoSpace@8
-KeStallExecutionProcessor@4
