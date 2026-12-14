@@ -220,14 +220,19 @@ step "cross compile ABI-confirmed variant (x86, compile/link check only)"
 build_driver x86 "$MINGW32_CC" "$DLLTOOL32" "_DriverEntry@8" "$BUILD/sys_x86_gate" 1
 info "build/sys_x86_gate/gma900.sys (imports dxgkrnl, not shipped)"
 
-step "user mode diagnostic tool (gma900-diag.exe)"
+step "user mode tools (gma900-diag.exe, gma900-bind.exe)"
 mkdir -p "$BUILD/tools"
 # shellcheck disable=SC2086
 "$MINGW32_CC" -std=c11 -Wall -Wextra -Werror -O2 -D_WIN32_WINNT=0x0601 \
     -c "$ROOT/tools/gma900_diag.c" -o "$BUILD/tools/gma900_diag.o"
 "$MINGW32_CC" -o "$BUILD/tools/gma900-diag.exe" "$BUILD/tools/gma900_diag.o" \
     -lsetupapi -ladvapi32 -luser32 -lgdi32
+"$MINGW32_CC" -std=c11 -Wall -Wextra -Werror -O2 -D_WIN32_WINNT=0x0601 \
+    -c "$ROOT/tools/gma900_bind.c" -o "$BUILD/tools/gma900_bind.o"
+"$MINGW32_CC" -o "$BUILD/tools/gma900-bind.exe" "$BUILD/tools/gma900_bind.o" \
+    -lnewdev
 info "build/tools/gma900-diag.exe ($(stat -c '%s' "$BUILD/tools/gma900-diag.exe") bytes)"
+info "build/tools/gma900-bind.exe ($(stat -c '%s' "$BUILD/tools/gma900-bind.exe") bytes)"
 
 # ---------------------------------------------------------------------------
 # 3. register map cross-check (core/regs.h against the i915 excerpts)
@@ -255,9 +260,11 @@ cp "$BUILD/sys_x86/gma900.sys" "$DIST/gma900.sys"
 cp "$BUILD/sys_x64/gma900.sys" "$DIST/gma900-x64.sys"
 cp "$ROOT/inf/gma900.inf" "$DIST/gma900.inf"
 cp "$BUILD/tools/gma900-diag.exe" "$DIST/gma900-diag.exe"
+cp "$BUILD/tools/gma900-bind.exe" "$DIST/gma900-bind.exe"
 cp "$ROOT"/scripts/windows/*.bat "$DIST/"
 chmod 644 "$DIST/gma900.inf" "$DIST/"*.bat
-chmod 755 "$DIST/gma900.sys" "$DIST/gma900-x64.sys" "$DIST/gma900-diag.exe"
+chmod 755 "$DIST/gma900.sys" "$DIST/gma900-x64.sys" "$DIST/gma900-diag.exe" \
+    "$DIST/gma900-bind.exe"
 
 CERT="$ROOT/scripts/certs/gma900-test.pfx"
 if command -v osslsigncode >/dev/null 2>&1 && [ -f "$CERT" ]; then
@@ -286,6 +293,7 @@ Contents
   gma900.inf        driver installation file
   gma900.cat        catalogue (only when the package was signed)
   gma900-diag.exe   user mode diagnostic tool (adapters, driver, mode, service)
+  gma900-bind.exe   force-binds gma900.inf to the display adapter (newdev API)
   install.bat       elevated installer: testsigning + certificate + pnputil
   uninstall.bat     removes the driver package and the gma900 service
   collect-logs.bat  gathers BugCheck events, driver/device state and, if
@@ -295,17 +303,16 @@ Install on Windows 7 x86 (any Intel GMA 900 machine)
   1. Copy this directory to the target machine (for example to C:\gma900).
   2. Right click install.bat - "Run as administrator".
      It enables test signing, trusts gma900-test.crt when present, stages the
-     package with
-         pnputil -a gma900.inf
-     and prints the published oem*.inf name.  The unattended install
-         pnputil -i -a gma900.inf
-     normally fails for this package because it is UNSIGNED and pnputil
-     cannot answer the "install this driver anyway" prompt.
+     package (pnputil -a) and then runs gma900-bind.exe, which forces the
+     package onto the adapter through UpdateDriverForPlugAndPlayDevices
+     (INSTALLFLAG_FORCE, the same API devcon update uses).  An unverified
+     driver prompt appears - choose "Install this driver software anyway".
   3. Reboot (test signing only takes effect after a reboot).
-  4. Install the staged driver from Device Manager.  Update the adapter under
-     "Display adapters" ("Standard VGA Graphics Adapter"), NOT the separate
-     "Video Controller" device - that is PCI function 1 (DEV_2792), which this
-     driver intentionally does not support.
+  4. If install.bat could not bind the driver (or you prefer the GUI), install
+     it from Device Manager.  Update the adapter under "Display adapters"
+     ("Standard VGA Graphics Adapter"), NOT the separate "Video Controller"
+     device - that is PCI function 1 (DEV_2792), which this driver
+     intentionally does not support.
        Display adapters - Standard VGA... - Update driver - Browse my computer -
        Let me pick - Have Disk - point to gma900.inf - select
        "Intel GMA 900 ..." - "Install this driver software anyway".
@@ -353,12 +360,13 @@ EOF
 (
     cd "$DIST"
     sha256sum gma900.sys gma900-x64.sys gma900.inf gma900-diag.exe \
-        *.bat README-INSTALL.txt >>sha256sums.txt
+        gma900-bind.exe *.bat README-INSTALL.txt >>sha256sums.txt
 )
 
 ARCHIVE="$DIST/gma900-wddm-$VERSION.tar.gz"
-PACKAGE_FILES=(gma900.sys gma900.inf gma900-diag.exe install.bat
-    uninstall.bat collect-logs.bat README-INSTALL.txt sha256sums.txt)
+PACKAGE_FILES=(gma900.sys gma900.inf gma900-diag.exe gma900-bind.exe
+    install.bat uninstall.bat collect-logs.bat README-INSTALL.txt
+    sha256sums.txt)
 if [ -f "$DIST/gma900.cat" ]; then PACKAGE_FILES+=(gma900.cat); fi
 tar -czf "$ARCHIVE" -C "$DIST" "${PACKAGE_FILES[@]}"
 info "archive: dist/$(basename "$ARCHIVE")"
