@@ -107,10 +107,10 @@ def project_version() -> str | None:
         error("VERSION file is missing (it holds MAJOR.MINOR.PATCH)")
         return None
     value = path.read_text().strip()
-    if not re.fullmatch(r"\d+\.\d+\.\d+", value):
-        error(f"VERSION must be MAJOR.MINOR.PATCH, got {value!r}")
+    if not re.fullmatch(r"\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?", value):
+        error(f"VERSION must be MAJOR.MINOR.PATCH[-prerelease], got {value!r}")
         return None
-    return value
+    return value.split("-", 1)[0]
 
 
 def supported_device_ids() -> list[int]:
