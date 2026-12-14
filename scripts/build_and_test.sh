@@ -302,8 +302,11 @@ Install on Windows 7 x86 (any Intel GMA 900 machine)
      normally fails for this package because it is UNSIGNED and pnputil
      cannot answer the "install this driver anyway" prompt.
   3. Reboot (test signing only takes effect after a reboot).
-  4. Install the staged driver from Device Manager:
-       Display adapters - Intel... - Update driver - Browse my computer -
+  4. Install the staged driver from Device Manager.  Update the adapter under
+     "Display adapters" ("Standard VGA Graphics Adapter"), NOT the separate
+     "Video Controller" device - that is PCI function 1 (DEV_2792), which this
+     driver intentionally does not support.
+       Display adapters - Standard VGA... - Update driver - Browse my computer -
        Let me pick - Have Disk - point to gma900.inf - select
        "Intel GMA 900 ..." - "Install this driver software anyway".
   5. Reboot, then run collect-logs.bat (as Administrator).

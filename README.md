@@ -104,7 +104,7 @@ dist/
 ├── install.bat             install (as Administrator)
 ├── uninstall.bat           removal
 ├── collect-logs.bat        logs and BugCheck collection
-├── gma900-wddm-1.1.2.tar.gz
+├── gma900-wddm-1.1.3.tar.gz
 └── README-INSTALL.txt
 ```
 
@@ -148,6 +148,13 @@ certutil -addstore Root gma900-test.crt
 certutil -addstore TrustedPublisher gma900-test.crt
 pnputil -a gma900.inf
 ```
+
+> [!IMPORTANT]
+> Update the adapter under **Display adapters** ("Standard VGA Graphics
+> Adapter"). The separate **"Video Controller"** device with a yellow mark is
+> PCI function 1 (`DEV_2792`) — a legacy XPDM output that this driver
+> intentionally does not bind. Leave it disabled or hidden; it does not affect
+> the display. Pointing the wizard at it only produces "no drivers found".
 
 > [!WARNING]
 > `pnputil -i -a gma900.inf` cannot install this package. The driver is

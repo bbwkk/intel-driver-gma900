@@ -311,6 +311,25 @@ int main(void)
                                          NULL)) {
             continue;
         }
+        if (wcsstr(instance_id, L"PCI\\VEN_8086&DEV_2792") != NULL) {
+            printf("\n[legacy function 1] %ls\n", instance_id);
+            problem = device_problem_code(devices, &info, &known);
+            if (known) {
+                printf("  %-22s %lu (%s)\n", "problem code",
+                       (unsigned long)problem, problem_text(problem));
+            }
+            printf("  %-22s PCI function 1 (DEV_2792) is the legacy XPDM\n",
+                   "note");
+            printf("  %-22s output; this driver intentionally does not bind\n",
+                   "note");
+            printf("  %-22s it. Leave it disabled/hidden - it does not\n",
+                   "note");
+            printf("  %-22s affect the display. Update the adapter under\n",
+                   "note");
+            printf("  %-22s 'Display adapters' (DEV_2592) instead.\n", "note");
+            continue;
+        }
+
         if (wcsstr(instance_id, GMA900_VENDOR_DEVICE) == NULL) {
             continue;
         }
