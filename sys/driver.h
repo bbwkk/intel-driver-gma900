@@ -69,11 +69,10 @@ NTSTATUS NTAPI DxgkDdiQueryChildStatus(PVOID hAdapter,
 NTSTATUS NTAPI DxgkDdiQueryDeviceDescriptor(
     PVOID hAdapter, ULONG ChildUid,
     D3DKMDT_MONITOR_DESCRIPTOR *pMonitorDescriptorInfo);
-NTSTATUS NTAPI DxgkDdiEnumVidPnCofuncModality(
-    PVOID hAdapter, HANDLE hVidPn, ULONG EnumPivotType, const VOID *pEnumPivot,
-    VOID *pConstrainedModalityTypes);
-NTSTATUS NTAPI DxgkDdiCommitVidPn(PVOID hAdapter, HANDLE hVidPn,
-                                  const VOID *pVidPn);
+NTSTATUS NTAPI DxgkDdiEnumVidPnCofuncModality(IN const HANDLE hAdapter,
+                                              IN const VOID *pEnumCofuncModality);
+NTSTATUS NTAPI DxgkDdiCommitVidPn(IN const HANDLE hAdapter,
+                                  IN const VOID *pCommitVidPn);
 
 /* sys/driver.c: device callbacks. */
 NTSTATUS NTAPI DxgkDdiAddDevice(PDEVICE_OBJECT pPhysicalDeviceObject,

@@ -136,8 +136,8 @@ info "python : $(python3 --version 2>&1)"
 
 CFLAGS_NATIVE_BASE="-std=c11 -Wall -Wextra -Werror -O1 -g -fno-omit-frame-pointer"
 CFLAGS_NATIVE_SAN="-fsanitize=address,undefined -no-pie"
-CFLAGS_CORE="-std=c11 -Wall -Wextra -Werror -O2"
-CFLAGS_KERNEL="-std=c11 -Wall -Wextra -Werror -O2 -fno-builtin -D_WIN32_WINNT=0x0601"
+CFLAGS_CORE="-std=c11 -Wall -Wextra -Werror -O2 -fno-builtin -fno-tree-loop-distribute-patterns"
+CFLAGS_KERNEL="-std=c11 -Wall -Wextra -Werror -O2 -fno-builtin -fno-tree-loop-distribute-patterns -D_WIN32_WINNT=0x0601"
 
 # ---------------------------------------------------------------------------
 # 1. native unit tests
