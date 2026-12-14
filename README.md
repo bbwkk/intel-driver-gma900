@@ -128,8 +128,12 @@ dist/
 
 ## Installing on the target machine
 
-1. Copy the contents of `dist/` (or the release archive) to a GMA 900 machine
-   (the reference is the Acer Aspire 1640).
+Step-by-step instructions with the exact Russian UI labels:
+[docs/INSTALL-ru.md](docs/INSTALL-ru.md).
+
+1. Copy the contents of `dist/` (or the release archive) to a writable folder
+   on a GMA 900 machine (the reference is the Acer Aspire 1640); a read-only
+   USB stick will not work.
 2. Right-click `install.bat` → **"Run as administrator"**. It enables
    `TESTSIGNING`, trusts the test certificate when shipped, stages the package
    with `pnputil -a gma900.inf` and prints the published `oem*.inf` name.
