@@ -49,12 +49,18 @@ if errorlevel 1 (
 echo [4/5] trying an unattended install ...
 pnputil -i -a gma900.inf
 if errorlevel 1 (
-  echo   unattended install did not complete - this is expected for an
-  echo   unsigned package. Install it from Device Manager (see below).
+  echo   Failed. Reason: an unsigned driver package is outranked by the
+  echo   signed in-box "Standard VGA" driver, so Windows refuses to pick it
+  echo   automatically. This is expected - install it from Device Manager.
 )
 
 echo [5/5] driver packages mentioning gma900:
 pnputil -e | findstr /i "gma900"
+
+echo.
+echo Opening Device Manager in 3 seconds (close it if you do not need it) ...
+timeout /t 3 >nul
+start "" devmgmt.msc
 
 echo.
 echo NEXT STEPS

@@ -83,11 +83,23 @@ static DWORD device_problem_code(HDEVINFO devices, SP_DEVINFO_DATA *info,
 
 static void print_wide(const char *label, const wchar_t *text)
 {
+    char buffer[1024];
+    int length;
+
     if (text == NULL || text[0] == L'\0') {
         printf("  %-22s (none)\n", label);
         return;
     }
-    printf("  %-22s %ls\n", label, text);
+    /* The console uses the OEM code page (866 on Russian Windows); converting
+     * explicitly keeps localized device descriptions readable, while %ls in
+     * the default C locale would print nothing at all. */
+    length = WideCharToMultiByte(CP_OEMCP, 0, text, -1, buffer,
+                                 (int)sizeof(buffer), NULL, NULL);
+    if (length <= 0) {
+        printf("  %-22s (unprintable)\n", label);
+        return;
+    }
+    printf("  %-22s %s\n", label, buffer);
 }
 
 static void print_reg_string(HKEY root, const wchar_t *path,
@@ -192,10 +204,18 @@ static void dump_display_class(DEVINST devinst, HDEVINFO devices,
                                           &size)) {
         wchar_t class_path[1024];
         print_wide("driver key", buffer);
-        swprintf(class_path, sizeof(class_path) / sizeof(wchar_t),
-                 L"SYSTEM\\CurrentControlSet\\Control\\Class\\"
-                 L"{4d36e968-e325-11ce-bfc1-08002be10318}\\%ls",
-                 buffer);
+        /* SPDRP_DRIVER returns either "0000" (relative to the class key) or a
+         * full "{class-guid}\\0000" path, depending on the Windows version. */
+        if (buffer[0] == L'{') {
+            swprintf(class_path, sizeof(class_path) / sizeof(wchar_t),
+                     L"SYSTEM\\CurrentControlSet\\Control\\Class\\%ls",
+                     buffer);
+        } else {
+            swprintf(class_path, sizeof(class_path) / sizeof(wchar_t),
+                     L"SYSTEM\\CurrentControlSet\\Control\\Class\\"
+                     L"{4d36e968-e325-11ce-bfc1-08002be10318}\\%ls",
+                     buffer);
+        }
         print_reg_string(HKEY_LOCAL_MACHINE, class_path, L"DriverDesc",
                          "DriverDesc");
         print_reg_string(HKEY_LOCAL_MACHINE, class_path, L"ProviderName",
@@ -203,6 +223,11 @@ static void dump_display_class(DEVINST devinst, HDEVINFO devices,
         print_reg_string(HKEY_LOCAL_MACHINE, class_path, L"DriverVersion",
                          "DriverVersion");
         print_reg_string(HKEY_LOCAL_MACHINE, class_path, L"InfPath", "InfPath");
+    }
+    if (SetupDiGetDeviceRegistryPropertyW(devices, info, SPDRP_SERVICE, &type,
+                                          (PBYTE)buffer, sizeof(buffer),
+                                          &size)) {
+        print_wide("service", buffer);
     }
 }
 
@@ -226,10 +251,17 @@ static void dump_mode(void)
         }
         return;
     }
-    printf("  %-22s %lu x %lu, %lu Hz, %lu bpp\n", "current",
-           (unsigned long)mode.dmPelsWidth, (unsigned long)mode.dmPelsHeight,
-           (unsigned long)mode.dmDisplayFrequency,
-           (unsigned long)mode.dmBitsPerPel);
+    if (mode.dmDisplayFrequency <= 1) {
+        printf("  %-22s %lu x %lu, default refresh, %lu bpp\n", "current",
+               (unsigned long)mode.dmPelsWidth,
+               (unsigned long)mode.dmPelsHeight,
+               (unsigned long)mode.dmBitsPerPel);
+    } else {
+        printf("  %-22s %lu x %lu, %lu Hz, %lu bpp\n", "current",
+               (unsigned long)mode.dmPelsWidth, (unsigned long)mode.dmPelsHeight,
+               (unsigned long)mode.dmDisplayFrequency,
+               (unsigned long)mode.dmBitsPerPel);
+    }
     if (mode.dmPelsWidth == 1280 && mode.dmPelsHeight == 800) {
         printf("  %-22s native 1280x800 panel mode\n", "note");
     }
