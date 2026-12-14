@@ -104,7 +104,7 @@ dist/
 ├── install.bat             install (as Administrator)
 ├── uninstall.bat           removal
 ├── collect-logs.bat        logs and BugCheck collection
-├── gma900-wddm-1.1.1.tar.gz
+├── gma900-wddm-1.1.2.tar.gz
 └── README-INSTALL.txt
 ```
 
@@ -150,14 +150,16 @@ pnputil -a gma900.inf
 ```
 
 > [!WARNING]
-> The package is **unsigned** (no catalogue): the INF intentionally has no
-> `CatalogFile` line, because naming a missing `.cat` makes driver package
-> validation fail. Windows therefore asks for confirmation before installing
-> the driver, and an unsigned build also needs the F8 boot menu entry
-> "Disable Driver Signature Enforcement" for the installation boot.
-> `pnputil -i -a` cannot answer that prompt — use Device Manager, or sign the
-> package with a test certificate (see `scripts/gen_cert.sh` and
-> `scripts/sign.sh`).
+> `pnputil -i -a gma900.inf` cannot install this package. The driver is
+> **unsigned**, and Windows ranks an unsigned package below the signed in-box
+> "Standard VGA" driver, so the automatic device install picks the Microsoft
+> driver instead. Staging (`pnputil -a`) succeeds — binding the driver must be
+> done explicitly from Device Manager ("Have Disk"), which is the step above.
+>
+> The INF deliberately carries no `CatalogFile` line while the package is
+> unsigned: naming a missing `.cat` makes the signature check fail. Signing
+> the package with a test certificate (`scripts/gen_cert.sh`,
+> `scripts/sign.sh`) removes the warning and the rank penalty.
 
 Removal is `uninstall.bat` (as Administrator): it deletes the `oem*.inf`
 package containing `gma900.sys` and the `gma900` service. The rollback is

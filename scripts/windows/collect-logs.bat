@@ -14,24 +14,36 @@ if errorlevel 1 (
   exit /b 1
 )
 
-rem Pick a free folder name without locale-specific characters.
-set "BASE=%~dp0gma900-logs"
-set "OUT=%BASE%"
-set /a N=2
-:pickfolder
-if not exist "%OUT%" goto create
-set "OUT=%BASE%-%N%"
-set /a N+=1
-if %N% LEQ 50 goto pickfolder
-:create
-mkdir "%OUT%" 2>nul
-if not exist "%OUT%" (
-  echo ERROR: cannot create "%OUT%".
-  echo        Try copying the package to %%USERPROFILE%% and running again.
+rem The package folder can be read-only (the reference laptop boots a Ventoy
+rem USB stick).  Pick the first writable location and a free folder name there.
+set "OUT="
+call :mkfolder "%~dp0gma900-logs"
+if not defined OUT call :mkfolder "%USERPROFILE%\Desktop\gma900-logs"
+if not defined OUT call :mkfolder "%TEMP%\gma900-logs"
+if not defined OUT (
+  echo ERROR: no writable location for the logs.
+  echo        Copy the package to %%USERPROFILE%% and run it again.
   pause
   exit /b 1
 )
+goto collected
 
+:mkfolder
+set "CAND=%~1"
+set "IDX=1"
+:mkloop
+if not exist "%CAND%" goto mkcreate
+set /a IDX+=1
+if %IDX% GTR 50 exit /b 0
+set "CAND=%~1-%IDX%"
+goto mkloop
+:mkcreate
+mkdir "%CAND%" 2>nul
+if not exist "%CAND%" exit /b 0
+set "OUT=%CAND%"
+exit /b 0
+
+:collected
 echo Collecting into:
 echo   %OUT%
 echo.
