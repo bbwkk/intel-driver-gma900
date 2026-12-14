@@ -219,9 +219,10 @@ also documented in `dist/README-INSTALL.txt`.
 ```
 
 - **HAL** — the single entry point to the hardware: `read32`/`write32`/
-  `delay_us`/`log`. In the kernel these are `READ_REGISTER_ULONG` /
-  `WRITE_REGISTER_ULONG` / `KeStallExecutionProcessor`, in tests a software
-  simulator.
+  `delay_us`/`log`. In the kernel these are volatile MMIO loads/stores and
+  `KeStallExecutionProcessor`; in tests a software simulator. (The WDK's
+  `READ_REGISTER_ULONG` is a macro on x86 and Windows 7's ntoskrnl does not
+  export it — importing it makes the driver fail to load with error 127.)
 - **Registers** — byte offsets taken strictly from `i915_reg.h`; every block
   names its source `#define` in a comment. No "approximately like this"
   addresses.
