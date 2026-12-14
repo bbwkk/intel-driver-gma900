@@ -1,0 +1,4 @@
+; x64 has a single calling convention; hal.dll exports the undecorated name.
+LIBRARY hal.dll
+EXPORTS
+KeStallExecutionProcessor

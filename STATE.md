@@ -187,7 +187,13 @@ ASan в этой песочнице падает на PIE-бинарниках (
    поэтому INF пишет `1.1.2.0`, а линтер INF падает при расхождении.
    `CatalogFile` в INF закомментирован: ссылка на отсутствующий `.cat` ломает
    проверку пакета на Windows 7; каталог добавляется вместе с подписью.
-8. **Без импорта `READ_REGISTER_ULONG`.** Проверка на железе дала
+8. **Импорты сверены с реальными DLL.** `READ_REGISTER_ULONG`/`WRITE_REGISTER_ULONG`
+   на x86 — макросы WDK (не экспорты), `KeStallExecutionProcessor` живёт в
+   `hal.dll`, а не в `ntoskrnl.exe`. Оба случая давали ошибку загрузки 127.
+   Сейчас импортируются только `hal!KeStallExecutionProcessor` и пять функций
+   `ntoskrnl` (`DbgPrint`, `ExAllocatePoolWithTag`, `ExFreePoolWithTag`,
+   `MmMapIoSpace`, `MmUnmapIoSpace`).
+9. **Без импорта `READ_REGISTER_ULONG`.** Проверка на железе дала
    `sc start gma900` → **127 (ERROR_PROC_NOT_FOUND)**: на x86 WDK определяет
    `READ_REGISTER_ULONG`/`WRITE_REGISTER_ULONG` макросами, и ntoskrnl Windows 7
    их не экспортирует. MMIO читается/пишется через `volatile uint32_t *`,

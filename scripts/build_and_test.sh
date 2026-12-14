@@ -188,6 +188,8 @@ build_driver() { # build_driver <arch> <cc> <dlltool> <entry> <outdir> <gate>
         -l "$implibdir/libntoskrnl.a"
     "$dlltool" -k -d "$ROOT/sys/imports/dxgkrnl$defsuffix.def" \
         -l "$implibdir/libdxgkrnl.a"
+    "$dlltool" -k -d "$ROOT/sys/imports/hal$defsuffix.def" \
+        -l "$implibdir/libhal.a"
 
     local src
     for src in "$ROOT"/sys/*.c; do
@@ -205,7 +207,7 @@ build_driver() { # build_driver <arch> <cc> <dlltool> <entry> <outdir> <gate>
     "$cc" -shared -nostdlib -Wl,--subsystem,native \
         -Wl,--entry,"$entry" -Wl,--disable-stdcall-fixup \
         -o "$outdir/gma900.sys" "$objdir"/*.o \
-        -L"$implibdir" -lntoskrnl -ldxgkrnl
+        -L"$implibdir" -lntoskrnl -ldxgkrnl -lhal
 }
 
 step "cross compile kernel driver (x86, Win7)"

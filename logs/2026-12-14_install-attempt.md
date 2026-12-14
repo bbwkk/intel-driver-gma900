@@ -204,6 +204,23 @@ WIN32_EXIT_CODE : 127 (0x7f)
 возвращает `STATUS_NOT_IMPLEMENTED` → устройство с **кодом 10** и строка в
 `DbgPrint` про ABI-предохранитель.
 
+## Седьмая попытка (09:44, пакет 1.1.7) — всё ещё 127
+
+После удаления `READ_REGISTER_ULONG`/`WRITE_REGISTER_ULONG` код остался **39**,
+`sc start gma900` снова вернул **127**. Значит не нашлась ещё одна процедура:
+`KeStallExecutionProcessor` — это функция **HAL** (`hal.dll`), а не экспорт
+`ntoskrnl.exe`. Драйверы WDK линкуются и с `ntoskrnl.lib`, и с `hal.lib`;
+наш импорт был зарегистрирован только на ntoskrnl.
+
+Исправлено в 1.1.8: `sys/imports/hal.def` (`KeStallExecutionProcessor@4`,
+`LIBRARY hal.dll`), сборка линкует `-lhal`. Итоговая таблица импортов:
+
+```
+hal.dll      KeStallExecutionProcessor
+ntoskrnl.exe DbgPrint, ExAllocatePoolWithTag, ExFreePoolWithTag,
+             MmMapIoSpace, MmUnmapIoSpace
+```
+
 ## Регрессионные последствия
 
 * `collect-logs.bat`: тест — запуск с read-only носителя (Ventoy/CD) и с
