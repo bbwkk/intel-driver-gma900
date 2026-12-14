@@ -51,7 +51,7 @@ echo.
 rem DebugView must already be capturing when the driver is started, so start
 rem it first and give it a few seconds to attach to the kernel logger.
 if exist dbgview.exe (
-  echo   starting DebugView (kernel capture) ...
+  echo   starting DebugView in kernel capture mode ...
   start "" dbgview.exe /accepteula /k /l "%OUT%\dbgview.log"
   timeout /t 5 >nul
 ) else (

@@ -253,6 +253,12 @@ if ! python3 "$ROOT/inf/inf_lint.py" "${LINT_ARGS[@]}"; then
 fi
 
 # ---------------------------------------------------------------------------
+# 4b. Windows batch helper lint (cmd.exe parsing traps)
+# ---------------------------------------------------------------------------
+step "batch helper lint"
+python3 "$ROOT/scripts/bat_lint.py" || die "batch helper lint failed"
+
+# ---------------------------------------------------------------------------
 # 5. package dist/
 # ---------------------------------------------------------------------------
 step "package dist/"
@@ -385,6 +391,7 @@ info "driver x86   : $(stat -c '%s' "$BUILD/sys_x86/gma900.sys") bytes"
 info "driver x64   : $(stat -c '%s' "$BUILD/sys_x64/gma900.sys") bytes"
 info "registers    : 43 constants match i915"
 info "INF lint     : OK"
+info "batch lint   : OK"
 info "diag tool    : $(stat -c '%s' "$BUILD/tools/gma900-diag.exe") bytes"
 info "package      : $DIST"
 printf '%sBUILD AND TEST OK%s\n' "$C_OK" "$C_OFF"
