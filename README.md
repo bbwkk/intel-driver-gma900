@@ -104,7 +104,7 @@ dist/
 ├── install.bat             install (as Administrator)
 ├── uninstall.bat           removal
 ├── collect-logs.bat        logs and BugCheck collection
-├── gma900-wddm-1.1.3.tar.gz
+├── gma900-wddm-1.1.4.tar.gz
 └── README-INSTALL.txt
 ```
 
@@ -136,7 +136,10 @@ Step-by-step instructions with the exact Russian UI labels:
    USB stick will not work.
 2. Right-click `install.bat` → **"Run as administrator"**. It enables
    `TESTSIGNING`, trusts the test certificate when shipped, stages the package
-   with `pnputil -a gma900.inf` and prints the published `oem*.inf` name.
+   (`pnputil -a gma900.inf`) and runs `gma900-bind.exe`, which forces the
+   package onto the adapter (`UpdateDriverForPlugAndPlayDevices` with
+   `INSTALLFLAG_FORCE`, the same API as `devcon update`). Confirm the
+   "install this driver software anyway" prompt.
 3. Reboot.
 4. Install the staged driver from Device Manager: **Display adapters →
    Intel... → Update driver → Browse my computer → Let me pick → Have Disk →
