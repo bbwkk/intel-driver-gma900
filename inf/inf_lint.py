@@ -7,9 +7,9 @@ Linux inside the mandatory build loop:
 
   * file structure: [Version] first, every referenced section exists,
     key = value syntax, balanced quotes, CRLF/LF normalisation, ASCII only;
-  * package identity: Class/ClassGUID of a display adapter, CatalogFile
-    matches the .sys name, DriverVer is a valid date/version pair and its
-    four-part version is the SemVer VERSION file plus a trailing .0;
+  * package identity: Class/ClassGUID of a display adapter, CatalogFile (when
+    present) matches the .sys name, DriverVer is a valid date/version pair and
+    its four-part version is the SemVer VERSION file plus a trailing .0;
   * hardware IDs: every device ID declared in core/pci.h must be listed
     (DEV_2592 mobile, DEV_2582 desktop, DEV_258A E7221) and the package must
     stay vendor neutral (no SUBSYS specific entry unless documented);
@@ -31,6 +31,7 @@ from pathlib import Path
 
 ERRORS: list[str] = []
 WARNINGS: list[str] = []
+NOTES: list[str] = []
 
 
 def error(message: str) -> None:
@@ -39,6 +40,11 @@ def error(message: str) -> None:
 
 def warning(message: str) -> None:
     WARNINGS.append(message)
+
+
+def note(message: str) -> None:
+    """Informational only: never changes the exit code."""
+    NOTES.append(message)
 
 
 def parse_inf(text: str) -> tuple[dict[str, list[str]], str]:
@@ -171,7 +177,7 @@ def main() -> int:
         error("missing [Version] section")
     version_entries = dict(split_kv(line) for line in entries(sections, "Version"))
     required_version = ["Signature", "Class", "ClassGUID", "Provider",
-                        "DriverVer", "CatalogFile"]
+                        "DriverVer"]
     for key in required_version:
         if key not in version_entries:
             error(f"[Version] is missing {key}")
@@ -185,9 +191,12 @@ def main() -> int:
         error("ClassGUID must be the display class GUID "
               "{4d36e968-e325-11ce-bfc1-08002be10318}")
 
-    catalog = version_entries.get("CatalogFile", "")
-    if not catalog.endswith(".cat"):
-        error("CatalogFile must name a .cat file")
+    catalog = version_entries.get("CatalogFile", "").strip()
+    if catalog:
+        if not catalog.lower().endswith(".cat"):
+            error("CatalogFile must name a .cat file")
+    else:
+        note("no CatalogFile: the package installs as an unsigned driver")
 
     driver_ver = version_entries.get("DriverVer", "")
     match = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{4}),(\d+\.\d+\.\d+\.\d+)$",
@@ -307,6 +316,8 @@ def main() -> int:
             error(f"[Strings] {key} has unbalanced quotes")
 
     # ---- report ---------------------------------------------------------
+    for message in dict.fromkeys(NOTES):
+        print(f"note: {message}")
     for message in dict.fromkeys(WARNINGS):
         print(f"warning: {message}")
     for message in dict.fromkeys(ERRORS):

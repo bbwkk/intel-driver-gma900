@@ -104,7 +104,7 @@ dist/
 ├── install.bat             install (as Administrator)
 ├── uninstall.bat           removal
 ├── collect-logs.bat        logs and BugCheck collection
-├── gma900-wddm-1.1.0.tar.gz
+├── gma900-wddm-1.1.1.tar.gz
 └── README-INSTALL.txt
 ```
 
@@ -130,10 +130,15 @@ dist/
 
 1. Copy the contents of `dist/` (or the release archive) to a GMA 900 machine
    (the reference is the Acer Aspire 1640).
-2. Right-click `install.bat` → **"Run as administrator"**: it enables
-   `TESTSIGNING`, trusts the test certificate (when shipped) and runs
-   `pnputil -i -a gma900.inf`.
-3. Reboot and run `gma900-diag.exe`.
+2. Right-click `install.bat` → **"Run as administrator"**. It enables
+   `TESTSIGNING`, trusts the test certificate when shipped, stages the package
+   with `pnputil -a gma900.inf` and prints the published `oem*.inf` name.
+3. Reboot.
+4. Install the staged driver from Device Manager: **Display adapters →
+   Intel... → Update driver → Browse my computer → Let me pick → Have Disk →
+   `gma900.inf` → "Intel GMA 900 ..." → "Install this driver software
+   anyway"**.
+5. Reboot and run `collect-logs.bat` (as Administrator).
 
 The same manually:
 
@@ -141,13 +146,18 @@ The same manually:
 bcdedit /set testsigning on
 certutil -addstore Root gma900-test.crt
 certutil -addstore TrustedPublisher gma900-test.crt
-pnputil -i -a gma900.inf
+pnputil -a gma900.inf
 ```
 
 > [!WARNING]
-> The build from this repository is signed with a test certificate only (or
-> not signed at all, see `dist/UNSIGNED.txt`). An unsigned build additionally
-> needs the F8 boot menu entry "Disable Driver Signature Enforcement".
+> The package is **unsigned** (no catalogue): the INF intentionally has no
+> `CatalogFile` line, because naming a missing `.cat` makes driver package
+> validation fail. Windows therefore asks for confirmation before installing
+> the driver, and an unsigned build also needs the F8 boot menu entry
+> "Disable Driver Signature Enforcement" for the installation boot.
+> `pnputil -i -a` cannot answer that prompt — use Device Manager, or sign the
+> package with a test certificate (see `scripts/gen_cert.sh` and
+> `scripts/sign.sh`).
 
 Removal is `uninstall.bat` (as Administrator): it deletes the `oem*.inf`
 package containing `gma900.sys` and the `gma900` service. The rollback is
@@ -269,7 +279,9 @@ BUILD AND TEST OK
 - Only a subset of DDIs is registered: `CreateDevice`, `Present`, `Render`,
   `BuildPagingBuffer`, `SetPowerState` are Stage 2–3.
 - EDID is not read yet (GMBUS is Stage 2), so VidPN does not enumerate modes.
-- The driver has not been installed on real Windows yet; hardware validation
-  is the next step.
+- The first installation attempt on the reference laptop showed that
+  `pnputil -i -a` cannot install this unsigned package unattended; the driver
+  is staged correctly and must be bound from Device Manager. Installing it
+  should then report code 10 because of the Stage 1 gate — that is expected.
 
 The project is distributed under the MIT licence — see [LICENSE](LICENSE).

@@ -292,40 +292,50 @@ Contents
                     DebugView is next to it, the kernel DbgPrint log
 
 Install on Windows 7 x86 (any Intel GMA 900 machine)
-  1. Copy this directory to the laptop (for example to C:\gma900).
+  1. Copy this directory to the target machine (for example to C:\gma900).
   2. Right click install.bat - "Run as administrator".
-     It enables test signing, trusts gma900-test.crt when present and runs
+     It enables test signing, trusts gma900-test.crt when present, stages the
+     package with
+         pnputil -a gma900.inf
+     and prints the published oem*.inf name.  The unattended install
          pnputil -i -a gma900.inf
+     normally fails for this package because it is UNSIGNED and pnputil
+     cannot answer the "install this driver anyway" prompt.
   3. Reboot (test signing only takes effect after a reboot).
-  4. Run gma900-diag.exe (or collect-logs.bat) and check that the adapter is
-     the "Intel GMA 900 ... WDDM 1.1 display adapter" and that its problem
-     code is 0.
+  4. Install the staged driver from Device Manager:
+       Display adapters - Intel... - Update driver - Browse my computer -
+       Let me pick - Have Disk - point to gma900.inf - select
+       "Intel GMA 900 ..." - "Install this driver software anyway".
+  5. Reboot, then run collect-logs.bat (as Administrator).
 
 Manual alternative to install.bat:
      bcdedit /set testsigning on
      certutil -addstore Root gma900-test.crt
      certutil -addstore TrustedPublisher gma900-test.crt
-     pnputil -i -a gma900.inf
+     pnputil -a gma900.inf
   An unsigned build additionally needs the F8 boot menu entry
-  "Disable Driver Signature Enforcement".
+  "Disable Driver Signature Enforcement" for the boot used for installation.
 
 Debug information
   * gma900-diag.exe prints the adapter, the bound driver package, the
     gma900.sys file timestamp, the service configuration and the current
-    desktop mode (should be 1280x800 on this laptop).
-  * collect-logs.bat writes all of that plus the BugCheck events (event 1001),
-    driverquery and pnputil output into a timestamped folder.
+    desktop mode (1280x800 on the reference laptop).
+  * collect-logs.bat (run as Administrator) writes systeminfo, bcdedit, the
+    BugCheck events (event 1001), pnputil, driverquery, the service
+    configuration, a copy of %SystemRoot%\INF\setupapi.dev.log and the diag
+    output into a gma900-logs folder next to the script.
   * Put dbgview.exe (Sysinternals) next to collect-logs.bat to also capture
     the driver's DbgPrint lines ("gma900: ...") from the kernel.
 
 What to expect from THIS build (Stage 1)
-  The binary is built with the WDDM ABI safety gate OFF.  DriverEntry logs
+  The binary is built with the WDDM ABI safety gate ON.  DriverEntry logs
       gma900: WDDM ABI not confirmed at build time - refusing DxgkInitialize.
   and returns STATUS_NOT_IMPLEMENTED, so the driver will NOT take over the
-  display and cannot blue-screen the machine.  This is intentional: the WDDM
-  DDI structures could not be validated against the WDK in the Linux build
-  environment.  See docs/WDDM_ABI.md and STATE.md for the verification
-  checklist, then rebuild with GMA900_WDDM_ABI_CONFIRMED=1 against WDK headers.
+  display and cannot blue-screen the machine.  Device Manager will report
+  "This device cannot start (code 10)" - that is the gate working as intended,
+  not an installation failure.  See docs/WDDM_ABI.md and STATE.md for the
+  verification checklist, then rebuild with GMA900_WDDM_ABI_CONFIRMED=1
+  against WDK headers.
 
 Rollback
   pnputil -d oem<NN>.inf     (or Device Manager -> Roll Back Driver)
