@@ -156,6 +156,32 @@ inf: Installing catalog gma900.cat as: oem7.CAT
 (`goto`) без вложенных скобок и без скобок в `echo`; в `install.bat` добавлен
 понятный путь при неудаче привязки.
 
+## Пятая попытка (09:24, пакет 1.1.5) — драйвер установлен
+
+Привязка наконец прошла: `gma900-bind.exe` поставил пакет на `DEV_2592`.
+По `diag.txt`:
+
+```
+description  Intel GMA 900 (915G/915GM/910GL/910GML/E7221) WDDM 1.1 display adapter
+DriverVersion 1.1.5.0      InfPath oem7.inf      service gma900
+problem code 39 (driver failed to load)
+driver file  C:\Windows\System32\drivers\gma900.sys  26856 bytes
+[service gma900] Start=3 Type=1 Group=Video  (служба создана)
+```
+
+Код **39** означает, что ядро не смогло загрузить образ `gma900.sys`, а не
+отказ `DriverEntry` (тот дал бы код 10). Возможные причины: проверка подписи
+(включён `TESTSIGNING`, а пакет не подписан), несовместимый формат образа или
+неразрешённый импорт (READ_REGISTER_ULONG/WRITE_REGISTER_ULONG — валидные
+экспорты ntoskrnl, но это надо подтвердить кодом ошибки SCM).
+
+Для точной диагностики в `collect-logs.bat` добавлены `sc start gma900` и
+`/rd:true` для журнала (новые события первыми) — версия 1.1.6.
+
+Следующий шаг: `sc start gma900` → код ошибки; при 577 (подпись) попробовать
+`bcdedit /set testsigning off` и перезагрузку (на x86 подпись ядра не
+требуется, а режим TESTSIGNING как раз включает проверку).
+
 ## Регрессионные последствия
 
 * `collect-logs.bat`: тест — запуск с read-only носителя (Ventoy/CD) и с
