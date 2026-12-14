@@ -233,8 +233,12 @@ mkdir -p "$BUILD/tools"
     -c "$ROOT/tools/gma900_bind.c" -o "$BUILD/tools/gma900_bind.o"
 "$MINGW32_CC" -o "$BUILD/tools/gma900-bind.exe" "$BUILD/tools/gma900_bind.o" \
     -lnewdev
+"$MINGW32_CC" -std=c11 -Wall -Wextra -Werror -O2 -D_WIN32_WINNT=0x0601 \
+    -c "$ROOT/tools/gma900_pecheck.c" -o "$BUILD/tools/gma900_pecheck.o"
+"$MINGW32_CC" -o "$BUILD/tools/gma900-pecheck.exe" "$BUILD/tools/gma900_pecheck.o"
 info "build/tools/gma900-diag.exe ($(stat -c '%s' "$BUILD/tools/gma900-diag.exe") bytes)"
 info "build/tools/gma900-bind.exe ($(stat -c '%s' "$BUILD/tools/gma900-bind.exe") bytes)"
+info "build/tools/gma900-pecheck.exe ($(stat -c '%s' "$BUILD/tools/gma900-pecheck.exe") bytes)"
 
 # ---------------------------------------------------------------------------
 # 3. register map cross-check (core/regs.h against the i915 excerpts)
@@ -269,10 +273,11 @@ cp "$BUILD/sys_x64/gma900.sys" "$DIST/gma900-x64.sys"
 cp "$ROOT/inf/gma900.inf" "$DIST/gma900.inf"
 cp "$BUILD/tools/gma900-diag.exe" "$DIST/gma900-diag.exe"
 cp "$BUILD/tools/gma900-bind.exe" "$DIST/gma900-bind.exe"
+cp "$BUILD/tools/gma900-pecheck.exe" "$DIST/gma900-pecheck.exe"
 cp "$ROOT"/scripts/windows/*.bat "$DIST/"
 chmod 644 "$DIST/gma900.inf" "$DIST/"*.bat
 chmod 755 "$DIST/gma900.sys" "$DIST/gma900-x64.sys" "$DIST/gma900-diag.exe" \
-    "$DIST/gma900-bind.exe"
+    "$DIST/gma900-bind.exe" "$DIST/gma900-pecheck.exe"
 
 cat >"$DIST/PREVIEW.txt" <<EOF
 PREVIEW BUILD - WDDM ABI GATE OPEN
@@ -319,6 +324,7 @@ Contents
   gma900.cat        catalogue (only when the package was signed)
   gma900-diag.exe   user mode diagnostic tool (adapters, driver, mode, service)
   gma900-bind.exe   force-binds gma900.inf to the display adapter (newdev API)
+  gma900-pecheck.exe checks that every imported symbol exists in ntoskrnl/hal/dxgkrnl
   install.bat       elevated installer: testsigning + certificate + pnputil
   uninstall.bat     removes the driver package and the gma900 service
   collect-logs.bat  gathers BugCheck events, driver/device state and, if
@@ -355,6 +361,9 @@ Debug information
   * gma900-diag.exe prints the adapter, the bound driver package, the
     gma900.sys file timestamp, the service configuration and the current
     desktop mode (1280x800 on the reference laptop).
+  * gma900-pecheck.exe verifies that every symbol gma900.sys imports really
+    exists in ntoskrnl.exe / hal.dll / dxgkrnl.sys (use it when the loader
+    returns error 127 / Device Manager code 39).
   * collect-logs.bat (run as Administrator) writes systeminfo, bcdedit, the
     BugCheck events (event 1001), pnputil, driverquery, the service
     configuration, a copy of %SystemRoot%\INF\setupapi.dev.log and the diag
@@ -407,13 +416,13 @@ EOF
 (
     cd "$DIST"
     sha256sum gma900.sys gma900-x64.sys gma900.inf gma900-diag.exe \
-        gma900-bind.exe *.bat README-INSTALL.txt PREVIEW.txt >>sha256sums.txt
+        gma900-bind.exe gma900-pecheck.exe *.bat README-INSTALL.txt PREVIEW.txt >>sha256sums.txt
 )
 
 ARCHIVE="$DIST/gma900-wddm-$VERSION.tar.gz"
 PACKAGE_FILES=(gma900.sys gma900.inf gma900-diag.exe gma900-bind.exe
-    install.bat uninstall.bat collect-logs.bat README-INSTALL.txt
-    PREVIEW.txt sha256sums.txt)
+    gma900-pecheck.exe install.bat uninstall.bat collect-logs.bat
+    README-INSTALL.txt PREVIEW.txt sha256sums.txt)
 if [ -f "$DIST/gma900.cat" ]; then PACKAGE_FILES+=(gma900.cat); fi
 tar -czf "$ARCHIVE" -C "$DIST" "${PACKAGE_FILES[@]}"
 info "archive: dist/$(basename "$ARCHIVE")"
