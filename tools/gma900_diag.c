@@ -42,6 +42,8 @@ static const char *problem_text(DWORD problem)
         return "working properly";
     case CM_PROB_DISABLED:
         return "disabled";
+    case 37:
+        return "cannot initialize the driver (Stage 1 ABI gate)";
     case CM_PROB_FAILED_START:
         return "failed to start (see the DbgPrint log)";
     case CM_PROB_DRIVER_FAILED_LOAD:
@@ -165,6 +167,29 @@ static void dump_driver_file(void)
                (unsigned)system_time.wMonth, (unsigned)system_time.wDay,
                (unsigned)system_time.wHour, (unsigned)system_time.wMinute);
     }
+}
+
+static void dump_entry_marker(void)
+{
+    const wchar_t *path = L"SYSTEM\\CurrentControlSet\\Services\\gma900";
+    DWORD ran = 0;
+    DWORD size = sizeof(ran);
+    DWORD type = 0;
+    LONG status;
+
+    printf("\n[driver entry marker]\n");
+    status = RegGetValueW(HKEY_LOCAL_MACHINE, path, L"Gma900DriverEntryRan",
+                          RRF_RT_REG_DWORD, &type, &ran, &size);
+    if (status != ERROR_SUCCESS) {
+        printf("  %-22s not present (DriverEntry has not run yet)\n",
+               "marker");
+        return;
+    }
+    printf("  %-22s yes (%lu)\n", "DriverEntry ran", (unsigned long)ran);
+    print_reg_string(HKEY_LOCAL_MACHINE, path, L"Gma900BuildStage",
+                     "build stage");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900InterfaceVersion",
+                    "interface version");
 }
 
 static void dump_service(void)
@@ -353,6 +378,7 @@ int main(void)
 
     dump_driver_file();
     dump_service();
+    dump_entry_marker();
     dump_mode();
 
     printf("\n----------------------------------------------\n");

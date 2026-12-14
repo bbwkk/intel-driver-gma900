@@ -336,8 +336,14 @@ Debug information
     BugCheck events (event 1001), pnputil, driverquery, the service
     configuration, a copy of %SystemRoot%\INF\setupapi.dev.log and the diag
     output into a gma900-logs folder next to the script.
-  * Put dbgview.exe (Sysinternals) next to collect-logs.bat to also capture
-    the driver's DbgPrint lines ("gma900: ...") from the kernel.
+  * Since 1.1.9 DriverEntry records a marker in the service key, so
+    gma900-diag.exe proves the driver ran without any debugger:
+        [driver entry marker]  DriverEntry ran  yes (1)
+                               build stage      stage1-abi-gate
+                               interface version 8197 (0x2005 = WDDM 1.1)
+  * Put dbgview.exe (Sysinternals) next to collect-logs.bat to capture the
+    driver's DbgPrint lines too - note that the current DebugView release
+    needs Windows 8+ API sets and does not start on Windows 7.
 
 What to expect from THIS build (Stage 1)
   The binary is built with the WDDM ABI safety gate ON.  DriverEntry logs

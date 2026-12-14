@@ -6,3 +6,7 @@ ExAllocatePoolWithTag
 ExFreePoolWithTag
 MmMapIoSpace
 MmUnmapIoSpace
+ZwOpenKey
+ZwSetValueKey
+ZwClose
+RtlInitUnicodeString
