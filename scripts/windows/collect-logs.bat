@@ -76,6 +76,10 @@ sc query gma900 >> "%OUT%\sc-start.txt" 2>&1
 wmic path Win32_PnPEntity get DeviceID,Name,Status,ConfigManagerErrorCode /format:list > "%OUT%\pnp-devices.txt" 2>&1
 copy /y "%SystemRoot%\INF\setupapi.dev.log" "%OUT%\setupapi.dev.log" >nul 2>&1
 if exist "%OUT%\setupapi.dev.log" echo   setupapi.dev.log copied
+if exist gma900-pecheck.exe (
+  gma900-pecheck.exe > "%OUT%\pecheck.txt" 2>&1
+  echo   pecheck.txt written
+)
 if exist gma900-diag.exe (
   gma900-diag.exe > "%OUT%\diag.txt" 2>&1
   echo   diag.txt written

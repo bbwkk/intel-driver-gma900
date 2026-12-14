@@ -1,0 +1,263 @@
+/*
+ * tools/gma900_pecheck.c - check that every function gma900.sys imports really
+ * exists in the corresponding Windows 7 binary.
+ *
+ * Kernel drivers import functions from ntoskrnl.exe, hal.dll and dxgkrnl.sys.
+ * If one name is missing, the loader refuses the image with error 127
+ * (ERROR_PROC_NOT_FOUND) and Device Manager shows code 39 - without saying
+ * which name failed.  This tool parses the PE export tables of the system
+ * binaries directly (no loading, no special privileges) and reports the
+ * missing names.
+ *
+ * Usage:
+ *   gma900-pecheck.exe                 check the default system paths
+ *   gma900-pecheck.exe <file> [...]    dump the exports of the given files
+ *
+ * Build: i686-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 \
+ *          tools/gma900_pecheck.c -o dist/gma900-pecheck.exe
+ */
+#define WIN32_LEAN_AND_MEAN
+#define _WIN32_WINNT 0x0601
+
+#include <windows.h>
+#include <stdio.h>
+#include <string.h>
+
+static const char *k_ntoskrnl_imports[] = {
+    "DbgPrint", "ExAllocatePoolWithTag", "ExFreePoolWithTag",
+    "IoGetDeviceProperty", "MmMapIoSpace", "MmUnmapIoSpace",
+    "RtlInitUnicodeString", "ZwClose", "ZwOpenKey", "ZwSetValueKey", NULL};
+
+static const char *k_hal_imports[] = {"KeStallExecutionProcessor", NULL};
+
+static const char *k_dxgkrnl_imports[] = {"DxgkInitialize", NULL};
+
+struct module_check {
+    const char *path;
+    const char **names;
+};
+
+static unsigned char *read_file(const char *path, DWORD *size)
+{
+    HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    DWORD file_size;
+    unsigned char *buffer;
+
+    if (file == INVALID_HANDLE_VALUE) {
+        return NULL;
+    }
+    file_size = GetFileSize(file, NULL);
+    if (file_size == INVALID_FILE_SIZE || file_size == 0) {
+        CloseHandle(file);
+        return NULL;
+    }
+    buffer = (unsigned char *)HeapAlloc(GetProcessHeap(), 0, file_size);
+    if (buffer == NULL) {
+        CloseHandle(file);
+        return NULL;
+    }
+    {
+        DWORD read = 0;
+        if (!ReadFile(file, buffer, file_size, &read, NULL) || read != file_size) {
+            HeapFree(GetProcessHeap(), 0, buffer);
+            CloseHandle(file);
+            return NULL;
+        }
+    }
+    CloseHandle(file);
+    *size = file_size;
+    return buffer;
+}
+
+/* Convert an RVA into a file offset using the section table. */
+static DWORD rva_to_offset(const unsigned char *buffer, DWORD size, DWORD rva)
+{
+    const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)buffer;
+    const IMAGE_NT_HEADERS32 *nt;
+    const IMAGE_SECTION_HEADER *section;
+    unsigned i;
+
+    if (size < sizeof(*dos) || dos->e_magic != IMAGE_DOS_SIGNATURE ||
+        dos->e_lfanew <= 0 ||
+        (DWORD)dos->e_lfanew + sizeof(IMAGE_NT_HEADERS32) > size) {
+        return 0;
+    }
+    nt = (const IMAGE_NT_HEADERS32 *)(buffer + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE ||
+        nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC) {
+        return 0;
+    }
+    section = IMAGE_FIRST_SECTION(nt);
+    for (i = 0; i < nt->FileHeader.NumberOfSections; i++, section++) {
+        DWORD start = section->VirtualAddress;
+        DWORD end = start + section->SizeOfRawData > section->VirtualAddress
+                        ? start + section->SizeOfRawData
+                        : start;
+        if (rva >= start && rva < end) {
+            DWORD offset = section->PointerToRawData + (rva - start);
+            return offset < size ? offset : 0;
+        }
+    }
+    return 0;
+}
+
+/* Returns 1 if the export exists, 0 if not, -1 if the file cannot be parsed. */
+static int export_exists(const unsigned char *buffer, DWORD size,
+                         const char *name)
+{
+    const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)buffer;
+    const IMAGE_NT_HEADERS32 *nt;
+    const IMAGE_DATA_DIRECTORY *directory;
+    DWORD export_rva;
+    DWORD export_offset;
+    const IMAGE_EXPORT_DIRECTORY *exports;
+    DWORD names_offset;
+    const DWORD *names;
+    unsigned i;
+
+    if (size < sizeof(*dos) || dos->e_magic != IMAGE_DOS_SIGNATURE ||
+        (DWORD)dos->e_lfanew + sizeof(IMAGE_NT_HEADERS32) > size) {
+        return -1;
+    }
+    nt = (const IMAGE_NT_HEADERS32 *)(buffer + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) {
+        return -1;
+    }
+    directory = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    export_rva = directory->VirtualAddress;
+    if (export_rva == 0 || directory->Size == 0) {
+        return 0; /* no export directory at all */
+    }
+    export_offset = rva_to_offset(buffer, size, export_rva);
+    if (export_offset == 0) {
+        return -1;
+    }
+    exports = (const IMAGE_EXPORT_DIRECTORY *)(buffer + export_offset);
+    names_offset = rva_to_offset(buffer, size, exports->AddressOfNames);
+    if (names_offset == 0 || exports->NumberOfNames > 100000) {
+        return -1;
+    }
+    names = (const DWORD *)(buffer + names_offset);
+    for (i = 0; i < exports->NumberOfNames; i++) {
+        DWORD name_offset = rva_to_offset(buffer, size, names[i]);
+        if (name_offset != 0 && strcmp((const char *)buffer + name_offset, name) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void dump_exports(const char *path)
+{
+    DWORD size = 0;
+    unsigned char *buffer = read_file(path, &size);
+    const IMAGE_DOS_HEADER *dos;
+    const IMAGE_NT_HEADERS32 *nt;
+    const IMAGE_EXPORT_DIRECTORY *exports;
+    DWORD offset;
+    unsigned i;
+
+    if (buffer == NULL) {
+        printf("%s: cannot read\n", path);
+        return;
+    }
+    dos = (const IMAGE_DOS_HEADER *)buffer;
+    if (size < sizeof(*dos) || dos->e_magic != IMAGE_DOS_SIGNATURE ||
+        (DWORD)dos->e_lfanew + sizeof(IMAGE_NT_HEADERS32) > size) {
+        printf("%s: not a PE32 file\n", path);
+        HeapFree(GetProcessHeap(), 0, buffer);
+        return;
+    }
+    nt = (const IMAGE_NT_HEADERS32 *)(buffer + dos->e_lfanew);
+    offset = rva_to_offset(buffer, size, nt->OptionalHeader.DataDirectory[0].VirtualAddress);
+    if (offset == 0) {
+        printf("%s: no export directory\n", path);
+        HeapFree(GetProcessHeap(), 0, buffer);
+        return;
+    }
+    exports = (const IMAGE_EXPORT_DIRECTORY *)(buffer + offset);
+    printf("%s: %lu exports\n", path, (unsigned long)exports->NumberOfNames);
+    for (i = 0; i < exports->NumberOfNames && i < 40; i++) {
+        DWORD name_offset = rva_to_offset(buffer, size,
+            ((const DWORD *)(buffer + rva_to_offset(buffer, size,
+                exports->AddressOfNames)))[i]);
+        if (name_offset != 0) {
+            printf("  %s\n", (const char *)buffer + name_offset);
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, buffer);
+}
+
+static void check_module(const struct module_check *check)
+{
+    DWORD size = 0;
+    unsigned char *buffer = read_file(check->path, &size);
+    unsigned i;
+    int missing = 0;
+
+    printf("\n[%s]\n", check->path);
+    if (buffer == NULL) {
+        printf("  ERROR: cannot read the file\n");
+        return;
+    }
+    for (i = 0; check->names[i] != NULL; i++) {
+        int result = export_exists(buffer, size, check->names[i]);
+        if (result == 1) {
+            printf("  ok       %s\n", check->names[i]);
+        } else if (result == 0) {
+            printf("  MISSING  %s\n", check->names[i]);
+            missing++;
+        } else {
+            printf("  parse error for %s\n", check->names[i]);
+        }
+    }
+    if (missing == 0) {
+        printf("  result: all names present\n");
+    }
+    HeapFree(GetProcessHeap(), 0, buffer);
+}
+
+int main(int argc, char **argv)
+{
+    char system_root[MAX_PATH];
+    char ntoskrnl[MAX_PATH];
+    char hal[MAX_PATH];
+    char dxgkrnl[MAX_PATH];
+    DWORD length;
+    int i;
+
+    printf("gma900 PE import checker\n");
+    printf("========================\n");
+
+    length = GetEnvironmentVariableA("SystemRoot", system_root, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) {
+        strcpy(system_root, "C:\\Windows");
+    }
+
+    if (argc > 1) {
+        for (i = 1; i < argc; i++) {
+            dump_exports(argv[i]);
+        }
+        return 0;
+    }
+
+    _snprintf(ntoskrnl, MAX_PATH, "%s\\System32\\ntoskrnl.exe", system_root);
+    _snprintf(hal, MAX_PATH, "%s\\System32\\hal.dll", system_root);
+    _snprintf(dxgkrnl, MAX_PATH, "%s\\System32\\drivers\\dxgkrnl.sys", system_root);
+
+    {
+        struct module_check checks[3] = {
+            {ntoskrnl, k_ntoskrnl_imports},
+            {hal, k_hal_imports},
+            {dxgkrnl, k_dxgkrnl_imports},
+        };
+        for (i = 0; i < 3; i++) {
+            check_module(&checks[i]);
+        }
+    }
+
+    printf("\nIf a name is MISSING, the driver image fails to load with error 127\n"
+           "(Device Manager code 39).  Send this output back.\n");
+    return 0;
+}
