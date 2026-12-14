@@ -1,6 +1,10 @@
 ; Import library for x86 Windows 7 kernel exports used by gma900.sys.
 ; Names carry the stdcall decoration; dlltool -k strips it from the PE import
 ; name so that the binary refers to the undecorated export in ntoskrnl.exe.
+;
+; The block below "displib.lib" is what Microsoft's Displib requires: that
+; static library implements DxgkInitialize() (and other WDDM glue) and talks to
+; the kernel through these imports.  It is linked into the gate-open build.
 LIBRARY ntoskrnl.exe
 EXPORTS
 DbgPrint
@@ -9,8 +13,34 @@ ExFreePoolWithTag@8
 MmMapIoSpace@16
 MmUnmapIoSpace@8
 IoGetDeviceProperty@20
-DxgkInitialize@12
 ZwOpenKey@12
 ZwSetValueKey@24
 ZwClose@4
 RtlInitUnicodeString@8
+; --- required by displib.lib / libcntpr.lib (gate-open build) ---
+IoAllocateMdl@20
+IoBuildDeviceIoControlRequest@36
+IoFreeMdl@4
+IoGetDeviceObjectPointer@16
+IoGetDmaAdapter@12
+KeBugCheckEx@20
+KeClearEvent@4
+KeInitializeEvent@12
+KeSetEvent@12
+KeWaitForSingleObject@20
+MmProbeAndLockPages@12
+MmUnlockPages@4
+READ_REGISTER_UCHAR@4
+RtlAnsiCharToUnicodeChar@4
+RtlCreateRegistryKey@8
+RtlGetVersion@4
+RtlQueryRegistryValues@20
+RtlUnicodeToMultiByteN@20
+RtlUnwind@16
+RtlWriteRegistryValue@24
+ZwLoadDriver@4
+ZwOpenFile@24
+ZwQueryInformationFile@20
+ZwReadFile@36
+ZwUnloadDriver@4
+@IofCallDriver@8

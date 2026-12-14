@@ -55,6 +55,10 @@ typedef struct _GMA900_DEVICE {
     BOOLEAN HardwareStarted;
 } GMA900_DEVICE;
 
+/* sys/displib_glue.c: randomise the /GS security cookie before any code
+ * from displib.lib / the kernel CRT runs (gate-open build only). */
+void gma900_security_init_cookie(void);
+
 /* sys/hw.c: validate resources, map BAR0/BAR2, snapshot the display state. */
 NTSTATUS gma900_hw_start(GMA900_DEVICE *device);
 VOID gma900_hw_stop(GMA900_DEVICE *device);
