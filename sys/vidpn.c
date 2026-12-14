@@ -28,10 +28,14 @@ static void gma900_fill_child(DXGK_CHILD_DESCRIPTOR *descriptor, ULONG childUid,
                               D3DKMDT_VIDEO_OUTPUT_TECHNOLOGY technology)
 {
     RtlZeroMemory(descriptor, sizeof(*descriptor));
-    descriptor->ChildDeviceType = DXGK_CHILD_DEVICE_TYPE_VIDEO_OUTPUT;
-    descriptor->ChildCapabilities.Type = DXGK_CHILD_DEVICE_TYPE_VIDEO_OUTPUT;
-    descriptor->ChildCapabilities.VideoOutput.HpdAwareness =
-        (technology == D3DKMDT_VOT_LVDS) ? 0u /* none */ : 1u /* always */;
+    descriptor->ChildDeviceType = TypeVideoOutput;
+    descriptor->ChildCapabilities.Type.VideoOutput.InterfaceTechnology = technology;
+    descriptor->ChildCapabilities.Type.VideoOutput.MonitorOrientationAwareness =
+        D3DKMDT_MOA_NONE;
+    descriptor->ChildCapabilities.Type.VideoOutput.SupportsSdtvModes = FALSE;
+    descriptor->ChildCapabilities.HpdAwareness =
+        (technology == D3DKMDT_VOT_LVDS) ? HpdAwarenessAlwaysConnected
+                                          : HpdAwarenessPolled;
     descriptor->AcpiUid = 0;
     descriptor->ChildUid = childUid;
 }
@@ -76,7 +80,7 @@ NTSTATUS NTAPI DxgkDdiQueryChildStatus(PVOID hAdapter,
         return STATUS_INVALID_PARAMETER;
     }
 
-    if (pChildStatus->Type != DXGK_CHILD_STATUS_TYPE_HPD) {
+    if (pChildStatus->Type != StatusConnection) {
         return STATUS_NOT_SUPPORTED;
     }
 
@@ -115,39 +119,33 @@ NTSTATUS NTAPI DxgkDdiQueryDeviceDescriptor(
     return STATUS_GRAPHICS_CHILD_DESCRIPTOR_NOT_SUPPORTED;
 }
 
-NTSTATUS NTAPI DxgkDdiEnumVidPnCofuncModality(
-    PVOID hAdapter, HANDLE hVidPn, ULONG EnumPivotType, const VOID *pEnumPivot,
-    VOID *pConstrainedModalityTypes)
+NTSTATUS NTAPI DxgkDdiEnumVidPnCofuncModality(IN const HANDLE hAdapter,
+                                              IN const VOID *pEnumCofuncModality)
 {
     GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
     gma900_mode mode;
 
-    UNREFERENCED_PARAMETER(EnumPivotType);
-    UNREFERENCED_PARAMETER(pEnumPivot);
-    UNREFERENCED_PARAMETER(pConstrainedModalityTypes);
-
-    if (device == NULL || hVidPn == NULL) {
+    if (device == NULL || pEnumCofuncModality == NULL) {
         return STATUS_INVALID_PARAMETER;
     }
 
     if (gma900_display_bios_mode(&device->display, &mode)) {
         DbgPrint("gma900: EnumVidPnCofuncModality: keeping %ux%u (BIOS mode, "
-                 "hVidPn=%p)\n",
-                 (unsigned)mode.width, (unsigned)mode.height, hVidPn);
+                 "args=%p)\n",
+                 (unsigned)mode.width, (unsigned)mode.height,
+                 pEnumCofuncModality);
     } else {
         DbgPrint("gma900: EnumVidPnCofuncModality: no inherited mode\n");
     }
     return STATUS_SUCCESS;
 }
 
-NTSTATUS NTAPI DxgkDdiCommitVidPn(PVOID hAdapter, HANDLE hVidPn,
-                                  const VOID *pVidPn)
+NTSTATUS NTAPI DxgkDdiCommitVidPn(IN const HANDLE hAdapter,
+                                  IN const VOID *pCommitVidPn)
 {
     GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
 
-    UNREFERENCED_PARAMETER(pVidPn);
-
-    if (device == NULL || hVidPn == NULL) {
+    if (device == NULL || pCommitVidPn == NULL) {
         return STATUS_INVALID_PARAMETER;
     }
 

@@ -286,10 +286,38 @@ ABI-предохранитель), а не рабочий дисплей.
 но для него нужно снять предохранитель, то есть собрать драйвер с настоящими
 заголовками WDK (`GMA900_USE_WDK=1`, `GMA900_WDDM_ABI_CONFIRMED=1`).
 
+## 6c. ABI WDDM сверен с настоящими заголовками (2026-12-14)
+
+Заголовки WDK получены из официального NuGet-пакета Microsoft
+`Microsoft.Windows.WDK.x86` 10.0.26100.1 (файлы
+`Include/10.0.26100.0/km/dispmprt.h` и `shared/d3dkmddi.h`). По ним
+исправлен `sys/wddm_compat.h`; найдены и устранены реальные расхождения,
+которые дали бы BSOD при снятом предохранителе:
+
+* `DRIVER_INITIALIZATION_DATA` — 193 члена, порядок восстановлен полностью
+  (в нашей реконструкции отсутствовали `DispatchIoRequest`,
+  `InterruptRoutine`, `DpcRoutine`, `ResetDevice` стоял не на месте, VidPN
+  DDIs были на неверных смещениях);
+* `DXGKRNL_INTERFACE` — `DxgkCbGetDeviceInformation` идёт **пятым** полем
+  (после `DxgkCbEvalAcpiMethod`), а не вторым;
+* `DXGK_DEVICE_INFO` **не содержит** PCI Vendor/Device/SubSys/Rev — ID теперь
+  читаются через `IoGetDeviceProperty(DevicePropertyHardwareID)` и
+  разбираются `core/pci.c` (добавлены тесты);
+* `DXGK_CHILD_STATUS_TYPE` / `DXGK_CHILD_DEVICE_TYPE` — значения
+  `StatusConnection`, `TypeVideoOutput` (а не 1/0, как было);
+* `DxgkDdiEnumVidPnCofuncModality` и `DxgkDdiCommitVidPn` принимают **два**
+  аргумента, а не пять/три;
+* `D3DKMDT_VOT_INTERNAL` вынесен из enum: GCC из-за смеси отрицательных
+  значений и `0x80000000` делал enum 8-байтным, MSVC — 4-байтным.
+
+Смещения проверяются `_Static_assert` в `sys/wddm_compat.h`, так что
+случайное изменение ABI теперь ломает сборку.
+
 ## 7. Ограничения и риски (честно)
 
-1. **ABI WDDM не сверен с WDK** — главный риск. Пока предохранитель включён,
-   аппаратно проверить нечего. Порядок снятия — `docs/WDDM_ABI.md`.
+1. **ABI WDDM сверен** (см. §6c), но включение `GMA900_WDDM_ABI_CONFIRMED=1`
+   ещё не проверялось на железе: DDIs остаются заглушками, и первый запуск
+   может привести к BSOD. Порядок — `docs/WDDM_ABI.md`.
 2. **Зарегистрирован неполный набор DDI.** Для реальной работы WDDM 1.1 нужны
    как минимум `CreateDevice/CreateAllocation/DestroyAllocation/Present/Render/
    BuildPagingBuffer/SetPowerState` и т.д. (Stage 2–3). Сейчас в таблице только

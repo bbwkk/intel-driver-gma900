@@ -280,7 +280,9 @@ BUILD AND TEST OK
 
 ## Ограничения
 
-- WDDM ABI не сверен с WDK — драйвер по умолчанию не загружается (см. выше).
+- Структуры WDDM 1.1 сверены с официальными заголовками WDK 10.0.26100
+  (NuGet-пакет Microsoft) и проверяются `_Static_assert` при сборке;
+  предохранитель остаётся включённым до первого испытания с ним.
 - Зарегистрирован неполный набор DDI: нет `CreateDevice`, `Present`, `Render`,
   `BuildPagingBuffer`, `SetPowerState` — это Stage 2–3.
 - EDID не читается (GMBUS — Stage 2), VidPN не перечисляет режимы.

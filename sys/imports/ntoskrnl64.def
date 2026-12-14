@@ -6,6 +6,7 @@ ExAllocatePoolWithTag
 ExFreePoolWithTag
 MmMapIoSpace
 MmUnmapIoSpace
+IoGetDeviceProperty
 ZwOpenKey
 ZwSetValueKey
 ZwClose

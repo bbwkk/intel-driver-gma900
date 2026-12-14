@@ -295,8 +295,10 @@ BUILD AND TEST OK
 
 ## Limitations
 
-- The WDDM ABI has not been verified against the WDK, so the driver does not
-  load by default (see above).
+- The WDDM 1.1 structures are now verified against Microsoft's official WDK
+  10.0.26100 headers (the WDK NuGet package), and the layout is asserted at
+  compile time; the ABI gate stays on until the first gate-enabled run is
+  tested on hardware.
 - Only a subset of DDIs is registered: `CreateDevice`, `Present`, `Render`,
   `BuildPagingBuffer`, `SetPowerState` are Stage 2–3.
 - EDID is not read yet (GMBUS is Stage 2), so VidPN does not enumerate modes.

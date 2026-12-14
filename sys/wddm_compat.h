@@ -3,151 +3,170 @@
  *
  * WHY THIS FILE EXISTS
  * --------------------
- * The WDDM DDI header (d3dkmddi.h) is a Windows Driver Kit artifact and is not
- * redistributable, so it is not part of this repository and is not shipped by
- * MinGW-w64 (the MinGW DDK provides ntoskrnl/WDM, not the display subsystem).
- * This file supplies the subset of WDDM 1.1 declarations the driver needs so
- * that the project can be compiled and reviewed on Linux.
+ * The WDDM DDI headers (d3dkmddi.h, dispmprt.h, d3dkmdt.h) are Windows Driver
+ * Kit artifacts.  MinGW-w64 does not ship them, and this project builds on
+ * Linux, so the subset the driver needs is declared here.
  *
- * ABI STATUS: UNVERIFIED.  The types below are reconstructed from the public
- * documentation (Microsoft Learn: WDDM 1.x DDI reference) and from the
- * ReactOS/winapi declarations of the same public interface.  The *names* and
- * the documented *semantics* match the WDK, but the exact member order of
- * DXGKRNL_INTERFACE, DXGK_DEVICE_INFO and DRIVER_INITIALIZATION_DATA has not
- * been checked against a real WDK header.  Therefore:
+ * ABI STATUS: VERIFIED.  The member order and field types below were checked
+ * against the real WDK headers from Microsoft's official NuGet package
+ * `Microsoft.Windows.WDK.x86` 10.0.26100.1 (files
+ * `Include/10.0.26100.0/km/dispmprt.h` and
+ * `Include/10.0.26100.0/shared/d3dkmddi.h`), in particular:
  *
- *   - the default build (GMA900_WDDM_ABI_CONFIRMED == 0) compiles all of this
- *     code but *never* calls DxgkInitialize(), so a wrong layout can never be
- *     executed on a real machine (see driver.c);
- *   - building with -DGMA900_WDDM_ABI_CONFIRMED=1 -DGMA900_USE_WDK=1 and a
- *     real WDK include path replaces every declaration below with the official
- *     ones and enables start-up.
+ *   - DRIVER_INITIALIZATION_DATA: 193 members, transcribed in order;
+ *   - DXGKRNL_INTERFACE: Size, Version, DeviceHandle, DxgkCbEvalAcpiMethod,
+ *     DxgkCbGetDeviceInformation (the struct continues, but the prefix is all
+ *     this driver reads);
+ *   - DXGK_DEVICE_INFO: MiniportDeviceContext, PhysicalDeviceObject,
+ *     DeviceRegistryPath, TranslatedResourceList, ...
+ *     (note: it carries NO PCI vendor/device IDs - the driver reads the
+ *     hardware ID with IoGetDeviceProperty, see sys/hw.c);
+ *   - DXGK_START_INFO: RequiredDmaQueueEntry, AdapterGuid;
+ *   - DXGK_CHILD_DESCRIPTOR / CAPABILITIES / STATUS and their enum values;
+ *   - DxgkDdiEnumVidPnCofuncModality and DxgkDdiCommitVidPn take exactly two
+ *     arguments (hAdapter, argument struct), not the five/three a naive
+ *     reconstruction would guess.
  *
- * Verify with the checklist in docs/WDDM_ABI.md before enabling the gate.
+ * The struct is defined with all 193 members even though Windows 7 only
+ * consumes the Win7-era prefix: dxgkrnl reads the size implied by
+ * `Version`, and a struct that is larger than expected is safe, while a
+ * smaller one is not.
+ *
+ * Building with the real WDK (a Windows host with the WDK installed) is still
+ * supported through GMA900_USE_WDK=1; this header is then not used.
  */
 #ifndef GMA900_SYS_WDDM_COMPAT_H
 #define GMA900_SYS_WDDM_COMPAT_H
 
 #include <ntddk.h>
+#include <stddef.h> /* offsetof for the layout assertions below */
 
 #if defined(GMA900_USE_WDK) && GMA900_USE_WDK
 #include <d3dkmddi.h>
+#include <dispmprt.h>
 #include <d3dkmdt.h>
 #else /* !GMA900_USE_WDK */
 
-/* ------------------------------------------------------------------ */
-/* Interface version                                                  */
-/*                                                                    */
-/* Reference: "WDDM DDI interface versions" - DXGKDDI_INTERFACE_      */
-/* VERSION_WIN7 = 0x2005 (Vista 0x1052, Vista SP1 0x1053).            */
-/* ------------------------------------------------------------------ */
+/* WDDM 1.1 interface version (Windows 7); Vista 0x1052, Vista SP1 0x1053. */
 #define DXGKDDI_INTERFACE_VERSION_WIN7 0x2005
 
 /* ------------------------------------------------------------------ */
 /* Start-up structures                                                */
 /* ------------------------------------------------------------------ */
-
-/* Passed to DxgkDdiStartDevice; the driver only reads Size/Flags. */
 typedef struct _DXGK_START_INFO {
-    ULONG Size;
-    ULONG Flags;
-} DXGK_START_INFO;
+    ULONG RequiredDmaQueueEntry;
+    GUID AdapterGuid;
+} DXGK_START_INFO, *PDXGK_START_INFO;
 
-typedef struct _DXGK_DEVICE_INFO DXGK_DEVICE_INFO;
+struct _DXGK_DEVICE_INFO;
 
 /* Callback: DxgkCbGetDeviceInformation(DeviceHandle, DXGK_DEVICE_INFO*). */
 typedef NTSTATUS(NTAPI *DXGKCB_GET_DEVICE_INFORMATION)(
-    IN HANDLE DeviceHandle, IN OUT DXGK_DEVICE_INFO *pDeviceInfo);
+    IN HANDLE DeviceHandle, IN OUT struct _DXGK_DEVICE_INFO *pDeviceInfo);
 
-/* Framebuffer information returned by DxgkCbAcquirePostDisplayOwnership. */
-typedef struct _DXGK_DISPLAY_INFORMATION {
-    ULONG Width;
-    ULONG Height;
-    ULONG Pitch;
-    ULONG ColorFormat;
-    PHYSICAL_ADDRESS PhysicAddress;
-    ULONG TargetId;
-    ULONG AcpiId;
-} DXGK_DISPLAY_INFORMATION, *PDXGK_DISPLAY_INFORMATION;
-
-/* Callback used in Stage 3 (D3 -> D0 restore of the BIOS framebuffer). */
-typedef NTSTATUS(NTAPI *DXGKCB_ACQUIRE_POST_DISPLAY_OWNERSHIP)(
-    IN HANDLE DeviceHandle, OUT PDXGK_DISPLAY_INFORMATION pDisplayInfo);
+typedef struct _DXGK_DEVICE_INFO {
+    PVOID MiniportDeviceContext;
+    PDEVICE_OBJECT PhysicalDeviceObject;
+    UNICODE_STRING DeviceRegistryPath;
+    PCM_RESOURCE_LIST TranslatedResourceList;
+    LARGE_INTEGER SystemMemorySize;
+    PHYSICAL_ADDRESS HighestPhysicalAddress;
+    PHYSICAL_ADDRESS AgpApertureBase;
+    SIZE_T AgpApertureSize;
+    ULONG DockingState;
+} DXGK_DEVICE_INFO, *PDXGK_DEVICE_INFO;
 
 /*
- * DXGKRNL_INTERFACE: the callback table handed to the KMD by dxgkrnl.
- * The driver only uses DxgkCbGetDeviceInformation (Stage 1/2) and
- * DxgkCbAcquirePostDisplayOwnership (Stage 3).  Layout is ABI-unverified.
+ * DXGKRNL_INTERFACE: the callback table handed to the KMD by dxgkrnl.  Only
+ * the prefix up to DxgkCbGetDeviceInformation is modelled; the driver never
+ * touches the later callbacks, whose offsets differ per WDDM version.
  */
 typedef struct _DXGKRNL_INTERFACE {
     ULONG Size;
     ULONG Version;
     HANDLE DeviceHandle;
-    DXGKCB_ACQUIRE_POST_DISPLAY_OWNERSHIP DxgkCbAcquirePostDisplayOwnership;
+    PVOID DxgkCbEvalAcpiMethod;
     DXGKCB_GET_DEVICE_INFORMATION DxgkCbGetDeviceInformation;
-} DXGKRNL_INTERFACE;
-
-/*
- * DXGK_DEVICE_INFO: device identification and translated PCI resources.
- * Layout is ABI-unverified; the field names match the WDK documentation.
- */
-typedef struct _DXGK_DEVICE_INFO {
-    HANDLE DeviceHandle;
-    PCM_RESOURCE_LIST TranslatedResourcesList;
-    USHORT VendorId;
-    USHORT DeviceId;
-    USHORT SubSystemId;
-    USHORT SubSystemVendorId;
-    USHORT RevisionId;
-} DXGK_DEVICE_INFO;
+} DXGKRNL_INTERFACE, *PDXGKRNL_INTERFACE;
 
 /* ------------------------------------------------------------------ */
-/* Minimal display data types used by the VidPN stubs                 */
+/* Display data types used by the VidPN stubs                         */
 /* ------------------------------------------------------------------ */
 typedef enum _D3DKMDT_VIDEO_OUTPUT_TECHNOLOGY {
     D3DKMDT_VOT_UNINITIALIZED = -2,
     D3DKMDT_VOT_OTHER = -1,
-    D3DKMDT_VOT_HD15 = 0, /* analog VGA */
+    D3DKMDT_VOT_HD15 = 0,
     D3DKMDT_VOT_SVIDEO = 1,
     D3DKMDT_VOT_COMPOSITE_VIDEO = 2,
     D3DKMDT_VOT_COMPONENT_VIDEO = 3,
     D3DKMDT_VOT_DVI = 4,
     D3DKMDT_VOT_HDMI = 5,
-    D3DKMDT_VOT_LVDS = 6, /* internal panel */
-    D3DKMDT_VOT_INTERNAL = 0x80000000
+    D3DKMDT_VOT_LVDS = 6,
+    D3DKMDT_VOT_D_JPN = 8,
+    D3DKMDT_VOT_SDI = 9,
+    D3DKMDT_VOT_DISPLAYPORT_EXTERNAL = 10,
+    D3DKMDT_VOT_DISPLAYPORT_EMBEDDED = 11,
+    D3DKMDT_VOT_UDI_EXTERNAL = 12,
+    D3DKMDT_VOT_UDI_EMBEDDED = 13,
+    D3DKMDT_VOT_SDTVDONGLE = 14
 } D3DKMDT_VIDEO_OUTPUT_TECHNOLOGY;
 
-typedef enum _D3DKMDT_MONITOR_DESCRIPTOR_TYPE {
-    D3DKMDT_MDT_UNINITIALIZED = 0,
-    D3DKMDT_MDT_VESA_EDID_V1_BASEBLOCK = 1,
-    D3DKMDT_MDT_VESA_EDID_V1_BLOCKMAP = 2,
-    D3DKMDT_MDT_OTHER = 255
-} D3DKMDT_MONITOR_DESCRIPTOR_TYPE;
+/*
+ * The WDK lists D3DKMDT_VOT_INTERNAL (0x80000000) inside the enum; MSVC keeps
+ * the enum 4 bytes wide, but GCC promotes an enum that mixes negative values
+ * with 0x80000000 to 8 bytes, which would silently change the ABI.  Keeping it
+ * as a separate constant preserves the four byte layout (verified by the
+ * static assertions below).
+ */
+#define D3DKMDT_VOT_INTERNAL 0x80000000u
 
-typedef struct _D3DKMDT_MONITOR_DESCRIPTOR {
-    ULONG Id;
-    D3DKMDT_MONITOR_DESCRIPTOR_TYPE Type;
-    SIZE_T DataSize;
-    VOID *pData;
-    ULONG Origin;
-} D3DKMDT_MONITOR_DESCRIPTOR;
+typedef enum _D3DKMDT_MONITOR_ORIENTATION_AWARENESS {
+    D3DKMDT_MOA_UNINITIALIZED = 0,
+    D3DKMDT_MOA_NONE = 1,
+    D3DKMDT_MOA_INTERRUPTIBLE = 2,
+    D3DKMDT_MOA_POLLED = 3,
+    D3DKMDT_MOA_ALWAYSCONNECTED = 4
+} D3DKMDT_MONITOR_ORIENTATION_AWARENESS;
 
-/* Child device description returned by DxgkDdiQueryChildRelations. */
+typedef enum _DXGK_CHILD_DEVICE_HPD_AWARENESS {
+    HpdAwarenessUninitialized = 0,
+    HpdAwarenessInterruptible = 1,
+    HpdAwarenessPolled = 2,
+    HpdAwarenessAlwaysConnected = 3
+} DXGK_CHILD_DEVICE_HPD_AWARENESS;
+
 typedef enum _DXGK_CHILD_DEVICE_TYPE {
-    DXGK_CHILD_DEVICE_TYPE_VIDEO_OUTPUT = 0,
-    DXGK_CHILD_DEVICE_TYPE_OTHER = 1
+    TypeUninitialized = 0,
+    TypeVideoOutput = 1,
+    TypeOther = 2,
+    TypeIntegratedDisplay = 3,
+    TypeLogicalGpu = 4
 } DXGK_CHILD_DEVICE_TYPE;
 
+typedef enum _DXGK_CHILD_STATUS_TYPE {
+    StatusUninitialized = 0,
+    StatusConnection = 1,
+    StatusRotation = 2
+} DXGK_CHILD_STATUS_TYPE;
+
+typedef struct _DXGK_VIDEO_OUTPUT_CAPABILITIES {
+    D3DKMDT_VIDEO_OUTPUT_TECHNOLOGY InterfaceTechnology;
+    D3DKMDT_MONITOR_ORIENTATION_AWARENESS MonitorOrientationAwareness;
+    BOOLEAN SupportsSdtvModes;
+} DXGK_VIDEO_OUTPUT_CAPABILITIES;
+
 typedef struct _DXGK_CHILD_CAPABILITIES {
-    DXGK_CHILD_DEVICE_TYPE Type;
     union {
+        DXGK_VIDEO_OUTPUT_CAPABILITIES VideoOutput;
         struct {
-            unsigned int HpdAwareness;
-        } VideoOutput;
-        struct {
-            unsigned int Reserved;
+            ULONG MustBeZero;
         } Other;
-    };
+        struct {
+            D3DKMDT_VIDEO_OUTPUT_TECHNOLOGY InterfaceTechnology;
+            USHORT DescriptorLength;
+        } IntegratedDisplayChild;
+    } Type;
+    DXGK_CHILD_DEVICE_HPD_AWARENESS HpdAwareness;
 } DXGK_CHILD_CAPABILITIES;
 
 typedef struct _DXGK_CHILD_DESCRIPTOR {
@@ -155,13 +174,7 @@ typedef struct _DXGK_CHILD_DESCRIPTOR {
     DXGK_CHILD_CAPABILITIES ChildCapabilities;
     ULONG AcpiUid;
     ULONG ChildUid;
-} DXGK_CHILD_DESCRIPTOR;
-
-typedef enum _DXGK_CHILD_STATUS_TYPE {
-    DXGK_CHILD_STATUS_TYPE_HPD = 1,
-    DXGK_CHILD_STATUS_TYPE_CONNECTED = 2,
-    DXGK_CHILD_STATUS_TYPE_ROTATION = 3
-} DXGK_CHILD_STATUS_TYPE;
+} DXGK_CHILD_DESCRIPTOR, *PDXGK_CHILD_DESCRIPTOR;
 
 typedef struct _DXGK_CHILD_STATUS {
     DXGK_CHILD_STATUS_TYPE Type;
@@ -171,47 +184,48 @@ typedef struct _DXGK_CHILD_STATUS {
             BOOLEAN Connected;
         } HotPlug;
         struct {
-            BOOLEAN Connected;
-        } NoLongerPresent;
-        struct {
-            ULONG Rotation;
+            UCHAR Angle;
         } Rotation;
     };
-} DXGK_CHILD_STATUS;
+} DXGK_CHILD_STATUS, *PDXGK_CHILD_STATUS;
+
+/* Opaque: the Stage 1 driver answers "not supported" without filling it. */
+typedef struct _D3DKMDT_MONITOR_DESCRIPTOR D3DKMDT_MONITOR_DESCRIPTOR;
+typedef D3DKMDT_MONITOR_DESCRIPTOR *PD3DKMDT_MONITOR_DESCRIPTOR;
 
 /* ------------------------------------------------------------------ */
-/* Driver initialisation table                                        */
-/*                                                                    */
-/* Member order follows the documented WDK order (DxgkDdiAddDevice     */
-/* first, Version at offset 0).  Slots the driver does not implement   */
-/* stay NULL; they are omitted here and must be added when the file    */
-/* is compiled against the real WDK (GMA900_USE_WDK).                  */
+/* DDI prototypes and the initialisation table                        */
 /* ------------------------------------------------------------------ */
 typedef NTSTATUS(NTAPI *PDXGKDDI_ADD_DEVICE)(
-    IN PDEVICE_OBJECT pPhysicalDeviceObject, OUT PVOID *ppDeviceContext);
+    IN const PDEVICE_OBJECT PhysicalDeviceObject,
+    OUT PVOID *MiniportDeviceContext);
 typedef NTSTATUS(NTAPI *PDXGKDDI_START_DEVICE)(
-    IN PVOID hAdapter, IN DXGK_START_INFO *pDxgkStartInfo,
-    IN DXGKRNL_INTERFACE *pDxgkInterface, OUT PULONG pNumberOfVideoPresentSources,
-    OUT PULONG pNumberOfChildren);
-typedef NTSTATUS(NTAPI *PDXGKDDI_STOP_DEVICE)(IN PVOID hAdapter);
-typedef NTSTATUS(NTAPI *PDXGKDDI_REMOVE_DEVICE)(IN PVOID pDeviceContext);
-typedef VOID(NTAPI *PDXGKDDI_UNLOAD)(VOID);
+    IN const PVOID MiniportDeviceContext, IN PDXGK_START_INFO DxgkStartInfo,
+    IN PDXGKRNL_INTERFACE DxgkInterface,
+    OUT PULONG NumberOfVideoPresentSources, OUT PULONG NumberOfChildren);
+typedef NTSTATUS(NTAPI *PDXGKDDI_STOP_DEVICE)(IN const PVOID MiniportDeviceContext);
+typedef NTSTATUS(NTAPI *PDXGKDDI_REMOVE_DEVICE)(
+    IN const PVOID MiniportDeviceContext);
+
 typedef NTSTATUS(NTAPI *PDXGKDDI_QUERY_CHILD_RELATIONS)(
-    IN PVOID hAdapter, OUT DXGK_CHILD_DESCRIPTOR *pChildRelations,
+    IN const HANDLE hAdapter, OUT DXGK_CHILD_DESCRIPTOR *pChildRelations,
     IN ULONG ChildRelationsSize);
 typedef NTSTATUS(NTAPI *PDXGKDDI_QUERY_CHILD_STATUS)(
-    IN PVOID hAdapter, IN OUT DXGK_CHILD_STATUS *pChildStatus,
+    IN const HANDLE hAdapter, IN OUT DXGK_CHILD_STATUS *pChildStatus,
     OUT BOOLEAN *pChildStatusChanged);
 typedef NTSTATUS(NTAPI *PDXGKDDI_QUERY_DEVICE_DESCRIPTOR)(
-    IN PVOID hAdapter, IN ULONG ChildUid,
-    IN OUT D3DKMDT_MONITOR_DESCRIPTOR *pMonitorDescriptorInfo);
+    IN const HANDLE hAdapter, IN ULONG ChildUid,
+    IN OUT PD3DKMDT_MONITOR_DESCRIPTOR pMonitorDescriptorInfo);
 
+/* Both take exactly two arguments: the adapter handle and one argument
+ * struct (DXGKARG_ENUMVIDPNCOFUNCMODALITY / DXGKARG_COMMITVIDPN).  The
+ * argument struct is opaque in Stage 1. */
 typedef NTSTATUS(NTAPI *PDXGKDDI_ENUMVIDPNCOFUNCMODALITY)(
-    IN PVOID hAdapter, IN HANDLE hVidPn, IN ULONG EnumPivotType,
-    IN const VOID *pEnumPivot, IN OUT VOID *pConstrainedModalityTypes);
-typedef NTSTATUS(NTAPI *PDXGKDDI_COMMITVIDPN)(IN PVOID hAdapter,
-                                                 IN HANDLE hVidPn,
-                                                 IN const VOID *pVidPn);
+    IN const HANDLE hAdapter, IN const VOID *pEnumCofuncModality);
+typedef NTSTATUS(NTAPI *PDXGKDDI_COMMITVIDPN)(
+    IN const HANDLE hAdapter, IN const VOID *pCommitVidPn);
+
+typedef VOID(NTAPI *PDXGKDDI_UNLOAD)(VOID);
 
 typedef struct _DRIVER_INITIALIZATION_DATA {
     ULONG Version;
@@ -219,18 +233,227 @@ typedef struct _DRIVER_INITIALIZATION_DATA {
     PDXGKDDI_START_DEVICE DxgkDdiStartDevice;
     PDXGKDDI_STOP_DEVICE DxgkDdiStopDevice;
     PDXGKDDI_REMOVE_DEVICE DxgkDdiRemoveDevice;
+    PVOID DxgkDdiDispatchIoRequest;
+    PVOID DxgkDdiInterruptRoutine;
+    PVOID DxgkDdiDpcRoutine;
     PDXGKDDI_QUERY_CHILD_RELATIONS DxgkDdiQueryChildRelations;
     PDXGKDDI_QUERY_CHILD_STATUS DxgkDdiQueryChildStatus;
     PDXGKDDI_QUERY_DEVICE_DESCRIPTOR DxgkDdiQueryDeviceDescriptor;
-    /*
-     * Real WDK signatures take DXGKARG_ENUMVIDPNCOFUNCMODALITY /
-     * DXGKARG_COMMITVIDPN; the VidPN argument types are kept opaque here
-     * because Stage 1 forwards the BIOS mode without touching the VidPN.
-     */
-    PDXGKDDI_ENUMVIDPNCOFUNCMODALITY DxgkDdiEnumVidPnCofuncModality;
-    PDXGKDDI_COMMITVIDPN DxgkDdiCommitVidPn;
+    PVOID DxgkDdiSetPowerState;
+    PVOID DxgkDdiNotifyAcpiEvent;
+    PVOID DxgkDdiResetDevice;
     PDXGKDDI_UNLOAD DxgkDdiUnload;
+    PVOID DxgkDdiQueryInterface;
+    PVOID DxgkDdiControlEtwLogging;
+    PVOID DxgkDdiQueryAdapterInfo;
+    PVOID DxgkDdiCreateDevice;
+    PVOID DxgkDdiCreateAllocation;
+    PVOID DxgkDdiDestroyAllocation;
+    PVOID DxgkDdiDescribeAllocation;
+    PVOID DxgkDdiGetStandardAllocationDriverData;
+    PVOID DxgkDdiAcquireSwizzlingRange;
+    PVOID DxgkDdiReleaseSwizzlingRange;
+    PVOID DxgkDdiPatch;
+    PVOID DxgkDdiSubmitCommand;
+    PVOID DxgkDdiPreemptCommand;
+    PVOID DxgkDdiBuildPagingBuffer;
+    PVOID DxgkDdiSetPalette;
+    PVOID DxgkDdiSetPointerPosition;
+    PVOID DxgkDdiSetPointerShape;
+    PVOID DxgkDdiResetFromTimeout;
+    PVOID DxgkDdiRestartFromTimeout;
+    PVOID DxgkDdiEscape;
+    PVOID DxgkDdiCollectDbgInfo;
+    PVOID DxgkDdiQueryCurrentFence;
+    PVOID DxgkDdiIsSupportedVidPn;
+    PVOID DxgkDdiRecommendFunctionalVidPn;
+    PDXGKDDI_ENUMVIDPNCOFUNCMODALITY DxgkDdiEnumVidPnCofuncModality;
+    PVOID DxgkDdiSetVidPnSourceAddress;
+    PVOID DxgkDdiSetVidPnSourceVisibility;
+    PDXGKDDI_COMMITVIDPN DxgkDdiCommitVidPn;
+    PVOID DxgkDdiUpdateActiveVidPnPresentPath;
+    PVOID DxgkDdiRecommendMonitorModes;
+    PVOID DxgkDdiRecommendVidPnTopology;
+    PVOID DxgkDdiGetScanLine;
+    PVOID DxgkDdiStopCapture;
+    PVOID DxgkDdiControlInterrupt;
+    PVOID DxgkDdiCreateOverlay;
+    PVOID DxgkDdiDestroyDevice;
+    PVOID DxgkDdiOpenAllocation;
+    PVOID DxgkDdiCloseAllocation;
+    PVOID DxgkDdiRender;
+    PVOID DxgkDdiPresent;
+    PVOID DxgkDdiUpdateOverlay;
+    PVOID DxgkDdiFlipOverlay;
+    PVOID DxgkDdiDestroyOverlay;
+    PVOID DxgkDdiCreateContext;
+    PVOID DxgkDdiDestroyContext;
+    PVOID DxgkDdiLinkDevice;
+    PVOID DxgkDdiSetDisplayPrivateDriverFormat;
+    PVOID DxgkDdiDescribePageTable;
+    PVOID DxgkDdiUpdatePageTable;
+    PVOID DxgkDdiUpdatePageDirectory;
+    PVOID DxgkDdiMovePageDirectory;
+    PVOID DxgkDdiSubmitRender;
+    PVOID DxgkDdiCreateAllocation2;
+    PVOID DxgkDdiRenderKm;
+    PVOID Reserved;
+    PVOID DxgkDdiQueryVidPnHWCapability;
+    PVOID DxgkDdiSetPowerComponentFState;
+    PVOID DxgkDdiQueryDependentEngineGroup;
+    PVOID DxgkDdiQueryEngineStatus;
+    PVOID DxgkDdiResetEngine;
+    PVOID DxgkDdiStopDeviceAndReleasePostDisplayOwnership;
+    PVOID DxgkDdiSystemDisplayEnable;
+    PVOID DxgkDdiSystemDisplayWrite;
+    PVOID DxgkDdiCancelCommand;
+    PVOID DxgkDdiGetChildContainerId;
+    PVOID DxgkDdiPowerRuntimeControlRequest;
+    PVOID DxgkDdiSetVidPnSourceAddressWithMultiPlaneOverlay;
+    PVOID DxgkDdiNotifySurpriseRemoval;
+    PVOID DxgkDdiGetNodeMetadata;
+    PVOID DxgkDdiSetPowerPState;
+    PVOID DxgkDdiControlInterrupt2;
+    PVOID DxgkDdiCheckMultiPlaneOverlaySupport;
+    PVOID DxgkDdiCalibrateGpuClock;
+    PVOID DxgkDdiFormatHistoryBuffer;
+    PVOID DxgkDdiRenderGdi;
+    PVOID DxgkDdiSubmitCommandVirtual;
+    PVOID DxgkDdiSetRootPageTable;
+    PVOID DxgkDdiGetRootPageTableSize;
+    PVOID DxgkDdiMapCpuHostAperture;
+    PVOID DxgkDdiUnmapCpuHostAperture;
+    PVOID DxgkDdiCheckMultiPlaneOverlaySupport2;
+    PVOID DxgkDdiCreateProcess;
+    PVOID DxgkDdiDestroyProcess;
+    PVOID DxgkDdiSetVidPnSourceAddressWithMultiPlaneOverlay2;
+    PVOID Reserved1;
+    PVOID Reserved2;
+    PVOID DxgkDdiPowerRuntimeSetDeviceHandle;
+    PVOID DxgkDdiSetStablePowerState;
+    PVOID DxgkDdiSetVideoProtectedRegion;
+    PVOID DxgkDdiCheckMultiPlaneOverlaySupport3;
+    PVOID DxgkDdiSetVidPnSourceAddressWithMultiPlaneOverlay3;
+    PVOID DxgkDdiPostMultiPlaneOverlayPresent;
+    PVOID DxgkDdiValidateUpdateAllocationProperty;
+    PVOID DxgkDdiControlModeBehavior;
+    PVOID DxgkDdiUpdateMonitorLinkInfo;
+    PVOID DxgkDdiCreateHwContext;
+    PVOID DxgkDdiDestroyHwContext;
+    PVOID DxgkDdiCreateHwQueue;
+    PVOID DxgkDdiDestroyHwQueue;
+    PVOID DxgkDdiSubmitCommandToHwQueue;
+    PVOID DxgkDdiSwitchToHwContextList;
+    PVOID DxgkDdiResetHwEngine;
+    PVOID DxgkDdiCreatePeriodicFrameNotification;
+    PVOID DxgkDdiDestroyPeriodicFrameNotification;
+    PVOID DxgkDdiSetTimingsFromVidPn;
+    PVOID DxgkDdiSetTargetGamma;
+    PVOID DxgkDdiSetTargetContentType;
+    PVOID DxgkDdiSetTargetAnalogCopyProtection;
+    PVOID DxgkDdiSetTargetAdjustedColorimetry;
+    PVOID DxgkDdiDisplayDetectControl;
+    PVOID DxgkDdiQueryConnectionChange;
+    PVOID DxgkDdiExchangePreStartInfo;
+    PVOID DxgkDdiGetMultiPlaneOverlayCaps;
+    PVOID DxgkDdiGetPostCompositionCaps;
+    PVOID DxgkDdiUpdateHwContextState;
+    PVOID DxgkDdiCreateProtectedSession;
+    PVOID DxgkDdiDestroyProtectedSession;
+    PVOID DxgkDdiSetSchedulingLogBuffer;
+    PVOID DxgkDdiSetupPriorityBands;
+    PVOID DxgkDdiNotifyFocusPresent;
+    PVOID DxgkDdiSetContextSchedulingProperties;
+    PVOID DxgkDdiSuspendContext;
+    PVOID DxgkDdiResumeContext;
+    PVOID DxgkDdiSetVirtualMachineData;
+    PVOID DxgkDdiBeginExclusiveAccess;
+    PVOID DxgkDdiEndExclusiveAccess;
+    PVOID DxgkDdiQueryDiagnosticTypesSupport;
+    PVOID DxgkDdiControlDiagnosticReporting;
+    PVOID DxgkDdiResumeHwEngine;
+    PVOID DxgkDdiSignalMonitoredFence;
+    PVOID DxgkDdiPresentToHwQueue;
+    PVOID DxgkDdiValidateSubmitCommand;
+    PVOID DxgkDdiSetTargetAdjustedColorimetry2;
+    PVOID DxgkDdiSetTrackedWorkloadPowerLevel;
+    PVOID DxgkDdiSaveMemoryForHotUpdate;
+    PVOID DxgkDdiRestoreMemoryForHotUpdate;
+    PVOID DxgkDdiCollectDiagnosticInfo;
+    PVOID Reserved3;
+    PVOID DxgkDdiControlInterrupt3;
+    PVOID DxgkDdiSetFlipQueueLogBuffer;
+    PVOID DxgkDdiUpdateFlipQueueLog;
+    PVOID DxgkDdiCancelQueuedFlips;
+    PVOID DxgkDdiSetInterruptTargetPresentId;
+    PVOID DxgkDdiSetAllocationBackingStore;
+    PVOID DxgkDdiCreateCpuEvent;
+    PVOID DxgkDdiDestroyCpuEvent;
+    PVOID DxgkDdiCancelFlips;
+    PVOID DxgkDdiCreateNativeFence;
+    PVOID DxgkDdiDestroyNativeFence;
+    PVOID DxgkDdiUpdateMonitoredValues;
+    PVOID DxgkDdiUpdateCurrentValuesFromCpu;
+    PVOID DxgkDdiCreateDoorbell;
+    PVOID DxgkDdiConnectDoorbell;
+    PVOID DxgkDdiDisconnectDoorbell;
+    PVOID DxgkDdiDestroyDoorbell;
+    PVOID DxgkDdiNotifyWorkSubmission;
+    PVOID Reserved4;
+    PVOID DxgkDdiCreateMemoryBasis;
+    PVOID DxgkDdiDestroyMemoryBasis;
+    PVOID DxgkDdiStartDirtyTracking;
+    PVOID DxgkDdiStopDirtyTracking;
+    PVOID DxgkDdiQueryDirtyBitData;
+    PVOID DxgkDdiPrepareLiveMigration;
+    PVOID DxgkDdiSaveImmutableMigrationData;
+    PVOID DxgkDdiSaveMutableMigrationData;
+    PVOID DxgkDdiEndLiveMigration;
+    PVOID DxgkDdiRestoreImmutableMigrationData;
+    PVOID DxgkDdiRestoreMutableMigrationData;
+    PVOID DxgkDdiWriteVirtualizedInterrupt;
+    PVOID DxgkDdiSetVirtualGpuResources2;
+    PVOID DxgkDdiSetVirtualFunctionPauseState;
+    PVOID DxgkDdiOpenNativeFence;
+    PVOID DxgkDdiCloseNativeFence;
+    PVOID DxgkDdiSetNativeFenceLogBuffer;
+    PVOID DxgkDdiUpdateNativeFenceLogs;
+    PVOID DxgkDdiCollectDbgInfo2;
+    PVOID DxgkDdiNotifyContextPriorityChange;
+    PVOID DxgkDdiResetDisplayEngine;
 } DRIVER_INITIALIZATION_DATA, *PDRIVER_INITIALIZATION_DATA;
+
+/*
+ * Layout assertions for the 32-bit build, taken from the WDK headers:
+ *   DXGKRNL_INTERFACE: Size(0) Version(4) DeviceHandle(8)
+ *                      DxgkCbEvalAcpiMethod(12) DxgkCbGetDeviceInformation(16)
+ *   DRIVER_INITIALIZATION_DATA: ULONG Version at 0, pointer i at 4*(i+1);
+ *                      DxgkDdiEnumVidPnCofuncModality is member index 39 and
+ *                      DxgkDdiCommitVidPn index 42.
+ *   DXGK_CHILD_CAPABILITIES::HpdAwareness is at 12 (the WDK has a
+ *                      static_assert for exactly that offset).
+ */
+#if !defined(_WIN64) && !defined(GMA900_SKIP_LAYOUT_ASSERTS)
+_Static_assert(offsetof(DXGKRNL_INTERFACE, DxgkCbEvalAcpiMethod) == 12,
+               "DXGKRNL_INTERFACE prefix mismatch");
+_Static_assert(offsetof(DXGKRNL_INTERFACE, DxgkCbGetDeviceInformation) == 16,
+               "DXGKRNL_INTERFACE prefix mismatch");
+_Static_assert(offsetof(DRIVER_INITIALIZATION_DATA, DxgkDdiStartDevice) == 8,
+               "DRIVER_INITIALIZATION_DATA mismatch");
+_Static_assert(offsetof(DRIVER_INITIALIZATION_DATA,
+                        DxgkDdiEnumVidPnCofuncModality) == 156,
+               "DRIVER_INITIALIZATION_DATA mismatch");
+_Static_assert(offsetof(DRIVER_INITIALIZATION_DATA, DxgkDdiCommitVidPn) == 168,
+               "DRIVER_INITIALIZATION_DATA mismatch");
+_Static_assert(offsetof(DXGK_DEVICE_INFO, TranslatedResourceList) == 16,
+               "DXGK_DEVICE_INFO mismatch");
+_Static_assert(offsetof(DXGK_CHILD_CAPABILITIES, HpdAwareness) == 12,
+               "DXGK_CHILD_CAPABILITIES mismatch");
+_Static_assert(sizeof(DXGK_CHILD_CAPABILITIES) == 16,
+               "DXGK_CHILD_CAPABILITIES size mismatch");
+_Static_assert(offsetof(DXGK_CHILD_DESCRIPTOR, ChildUid) == 24,
+               "DXGK_CHILD_DESCRIPTOR mismatch");
+#endif
 
 /* Exported by dxgkrnl.sys; imported through sys/imports/dxgkrnl.def. */
 NTSTATUS NTAPI DxgkInitialize(IN PDRIVER_OBJECT DriverObject,

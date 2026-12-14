@@ -30,6 +30,15 @@
 #define GMA900_PCI_DEVICE_915GM 0x2592u  /* 915GM/915GMS/910GML, function 0 */
 #define GMA900_PCI_DEVICE_915GM_FUNCTION1 0x2792u /* legacy function 1 */
 
+/* Decoded PCI identity from a device hardware ID string. */
+typedef struct gma900_pci_id_info {
+    uint16_t vendor;
+    uint16_t device;
+    uint16_t subsystem_device;
+    uint16_t subsystem_vendor;
+    uint16_t revision;
+} gma900_pci_id_info;
+
 typedef struct gma900_pci_device {
     uint16_t device;
     const char *name;
@@ -43,6 +52,15 @@ bool gma900_pci_is_supported(uint16_t vendor, uint16_t device);
 
 /* Human readable chipset name, or "unknown GMA 900 family device". */
 const char *gma900_pci_name(uint16_t device);
+
+/*
+ * Parse a PCI hardware ID such as
+ *   PCI\VEN_8086&DEV_2592&SUBSYS_008F1025&REV_03
+ * (case insensitive).  Returns false when VEN_/DEV_ are missing or malformed.
+ * SUBSYS/REV are optional; missing ones are reported as 0.
+ */
+bool gma900_pci_parse_hardware_id(const char *hardware_id,
+                                  gma900_pci_id_info *info);
 
 /* True for 0x2792: the legacy function 1 that the driver must not bind. */
 bool gma900_pci_is_secondary_function(uint16_t device);

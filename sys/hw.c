@@ -83,7 +83,7 @@ static void gma900_kmd_log(void *ctx, int level, const char *message)
 static NTSTATUS gma900_hw_build_bar_layout(GMA900_DEVICE *device,
                                            const DXGK_DEVICE_INFO *deviceInfo)
 {
-    PCM_RESOURCE_LIST list = deviceInfo->TranslatedResourcesList;
+    PCM_RESOURCE_LIST list = deviceInfo->TranslatedResourceList;
     PCM_FULL_RESOURCE_DESCRIPTOR full;
     unsigned memoryIndex = 0;
     unsigned portIndex = 0;
@@ -144,6 +144,35 @@ static void gma900_hw_log_bar_layout(const GMA900_DEVICE *device)
 /* ------------------------------------------------------------------ */
 /* Start / stop                                                       */
 /* ------------------------------------------------------------------ */
+/*
+ * DXGK_DEVICE_INFO carries no PCI IDs, only the physical device object.  Read
+ * the hardware ID string (REG_MULTI_SZ) and decode it with core/pci.c.
+ */
+static bool gma900_hw_read_hardware_id(const DXGK_DEVICE_INFO *deviceInfo,
+                                       char *text, size_t capacity)
+{
+    WCHAR buffer[512];
+    ULONG length = 0;
+    NTSTATUS status;
+    size_t i;
+
+    if (deviceInfo->PhysicalDeviceObject == NULL || capacity == 0) {
+        return false;
+    }
+    status = IoGetDeviceProperty(
+        deviceInfo->PhysicalDeviceObject, DevicePropertyHardwareID,
+        (ULONG)sizeof(buffer) - (ULONG)sizeof(WCHAR), buffer, &length);
+    if (!NT_SUCCESS(status)) {
+        return false;
+    }
+    buffer[(sizeof(buffer) / sizeof(buffer[0])) - 1] = L'\0';
+    for (i = 0; i + 1 < capacity && buffer[i] != L'\0'; i++) {
+        text[i] = (char)(buffer[i] & 0x7F);
+    }
+    text[i] = '\0';
+    return i > 0;
+}
+
 static NTSTATUS gma900_hw_query_device_info(GMA900_DEVICE *device,
                                             DXGK_DEVICE_INFO *deviceInfo,
                                             ULONG *numberOfChildren)
@@ -167,27 +196,38 @@ static NTSTATUS gma900_hw_query_device_info(GMA900_DEVICE *device,
         return status;
     }
 
-    DbgPrint("gma900: vendor=%04x device=%04x subsystem=%04x:%04x rev=%02x\n",
-             (unsigned)deviceInfo->VendorId, (unsigned)deviceInfo->DeviceId,
-             (unsigned)deviceInfo->SubSystemVendorId,
-             (unsigned)deviceInfo->SubSystemId,
-             (unsigned)deviceInfo->RevisionId);
+    {
+        char hardware_id[256];
+        gma900_pci_id_info ids;
 
-    if (!gma900_pci_is_supported(deviceInfo->VendorId,
-                                 deviceInfo->DeviceId)) {
-        DbgPrint("gma900: ERROR: unsupported PCI ID (%04x:%04x); this driver "
-                 "only handles the Intel GMA 900 family (2582/258a/2592)\n",
-                 (unsigned)deviceInfo->VendorId,
-                 (unsigned)deviceInfo->DeviceId);
-        return STATUS_DEVICE_CONFIGURATION_ERROR;
+        if (!gma900_hw_read_hardware_id(deviceInfo, hardware_id,
+                                        sizeof(hardware_id)) ||
+            !gma900_pci_parse_hardware_id(hardware_id, &ids)) {
+            DbgPrint("gma900: ERROR: cannot read/parse the PCI hardware ID\n");
+            return STATUS_DEVICE_CONFIGURATION_ERROR;
+        }
+
+        DbgPrint("gma900: hardware ID %s\n", hardware_id);
+        DbgPrint("gma900: vendor=%04x device=%04x subsystem=%04x:%04x "
+                 "rev=%02x\n",
+                 (unsigned)ids.vendor, (unsigned)ids.device,
+                 (unsigned)ids.subsystem_vendor, (unsigned)ids.subsystem_device,
+                 (unsigned)ids.revision);
+
+        if (!gma900_pci_is_supported(ids.vendor, ids.device)) {
+            DbgPrint("gma900: ERROR: unsupported PCI ID (%04x:%04x); this "
+                     "driver only handles the Intel GMA 900 family "
+                     "(2582/258a/2592)\n",
+                     (unsigned)ids.vendor, (unsigned)ids.device);
+            return STATUS_DEVICE_CONFIGURATION_ERROR;
+        }
+        if (gma900_pci_is_secondary_function(ids.device)) {
+            DbgPrint("gma900: ERROR: legacy function 1 (DEV_2792) must not be "
+                     "bound; see inf/gma900.inf\n");
+            return STATUS_DEVICE_CONFIGURATION_ERROR;
+        }
+        DbgPrint("gma900: chipset: %s\n", gma900_pci_name(ids.device));
     }
-    if (gma900_pci_is_secondary_function(deviceInfo->DeviceId)) {
-        DbgPrint("gma900: ERROR: legacy function 1 (DEV_2792) must not be "
-                 "bound; see inf/gma900.inf\n");
-        return STATUS_DEVICE_CONFIGURATION_ERROR;
-    }
-    DbgPrint("gma900: chipset: %s\n",
-             gma900_pci_name(deviceInfo->DeviceId));
 
     *numberOfChildren = GMA900_CHILD_COUNT;
     return STATUS_SUCCESS;
