@@ -48,6 +48,18 @@ echo Collecting into:
 echo   %OUT%
 echo.
 
+rem DebugView must already be capturing when the driver is started, so start
+rem it first and give it a few seconds to attach to the kernel logger.
+if exist dbgview.exe (
+  echo   starting DebugView (kernel capture) ...
+  start "" dbgview.exe /accepteula /k /l "%OUT%\dbgview.log"
+  timeout /t 5 >nul
+) else (
+  echo   dbgview.exe not found: download DebugView from Sysinternals,
+  echo   put it next to this script and run again to capture the driver log.
+)
+echo.
+
 ver > "%OUT%\ver.txt" 2>&1
 systeminfo > "%OUT%\systeminfo.txt" 2>&1
 bcdedit /enum {current} > "%OUT%\bcdedit.txt" 2>&1
@@ -57,8 +69,8 @@ pnputil -e > "%OUT%\pnputil.txt" 2>&1
 driverquery /v > "%OUT%\driverquery.txt" 2>&1
 sc qc gma900 > "%OUT%\service.txt" 2>&1
 reg query "HKLM\SYSTEM\CurrentControlSet\Services\gma900" /s >> "%OUT%\service.txt" 2>&1
-rem Ask the SCM to start the driver: the error code explains a code 39
-rem (signature, bad image, missing import) far better than Device Manager.
+rem Ask the SCM to start the driver while DebugView is listening: the DbgPrint
+rem line and the SCM error code together prove that DriverEntry ran.
 sc start gma900 > "%OUT%\sc-start.txt" 2>&1
 sc query gma900 >> "%OUT%\sc-start.txt" 2>&1
 wmic path Win32_PnPEntity get DeviceID,Name,Status,ConfigManagerErrorCode /format:list > "%OUT%\pnp-devices.txt" 2>&1
@@ -72,15 +84,9 @@ if exist gma900-diag.exe (
 )
 
 if exist dbgview.exe (
-  echo   capturing kernel DbgPrint for 30 seconds ...
-  start "" dbgview.exe /accepteula /k /l "%OUT%\dbgview.log"
-  timeout /t 30 >nul
+  timeout /t 5 >nul
   taskkill /im dbgview.exe /f >nul 2>&1
-) else (
-  echo   dbgview.exe not found: download DebugView from Sysinternals,
-  echo   put it next to this script and run again to capture the driver log.
 )
-
 echo.
 echo Done. Copy this folder back to the development machine:
 echo   %OUT%
