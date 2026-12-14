@@ -51,12 +51,16 @@ echo.
 ver > "%OUT%\ver.txt" 2>&1
 systeminfo > "%OUT%\systeminfo.txt" 2>&1
 bcdedit /enum {current} > "%OUT%\bcdedit.txt" 2>&1
-wevtutil qe System /q:"*[System[(EventID=1001)]]" /f:text /c:10 > "%OUT%\bugchecks.txt" 2>&1
-wevtutil qe System /q:"*[System[(Level=1 or Level=2)]]" /f:text /c:30 > "%OUT%\system-errors.txt" 2>&1
+wevtutil qe System /q:"*[System[(EventID=1001)]]" /f:text /c:10 /rd:true > "%OUT%\bugchecks.txt" 2>&1
+wevtutil qe System /q:"*[System[(Level=1 or Level=2)]]" /f:text /c:30 /rd:true > "%OUT%\system-errors.txt" 2>&1
 pnputil -e > "%OUT%\pnputil.txt" 2>&1
 driverquery /v > "%OUT%\driverquery.txt" 2>&1
 sc qc gma900 > "%OUT%\service.txt" 2>&1
 reg query "HKLM\SYSTEM\CurrentControlSet\Services\gma900" /s >> "%OUT%\service.txt" 2>&1
+rem Ask the SCM to start the driver: the error code explains a code 39
+rem (signature, bad image, missing import) far better than Device Manager.
+sc start gma900 > "%OUT%\sc-start.txt" 2>&1
+sc query gma900 >> "%OUT%\sc-start.txt" 2>&1
 wmic path Win32_PnPEntity get DeviceID,Name,Status,ConfigManagerErrorCode /format:list > "%OUT%\pnp-devices.txt" 2>&1
 copy /y "%SystemRoot%\INF\setupapi.dev.log" "%OUT%\setupapi.dev.log" >nul 2>&1
 if exist "%OUT%\setupapi.dev.log" echo   setupapi.dev.log copied
