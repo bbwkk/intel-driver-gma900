@@ -37,8 +37,10 @@ static void gma900_record_entry_marker(PUNICODE_STRING registry_path)
     HANDLE key = NULL;
     ULONG ran = 1;
     ULONG interface_version = DXGKDDI_INTERFACE_VERSION_WIN7;
-    static const char stage_gate[] = "stage1-abi-gate";
-    static const char stage_wdk[] = "wdk-confirmed";
+    /* REG_SZ data must be UTF-16; storing an ANSI literal produced the
+     * "???????e" value that gma900-diag.exe showed on the reference laptop. */
+    static const WCHAR stage_gate[] = L"stage1-abi-gate";
+    static const WCHAR stage_wdk[] = L"wdk-confirmed";
 
     if (registry_path == NULL || registry_path->Buffer == NULL) {
         return;
