@@ -9,6 +9,7 @@ ExFreePoolWithTag@8
 MmMapIoSpace@16
 MmUnmapIoSpace@8
 IoGetDeviceProperty@20
+DxgkInitialize@12
 ZwOpenKey@12
 ZwSetValueKey@24
 ZwClose@4

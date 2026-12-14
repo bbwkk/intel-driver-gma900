@@ -25,12 +25,13 @@
 
 static const char *k_ntoskrnl_imports[] = {
     "DbgPrint", "ExAllocatePoolWithTag", "ExFreePoolWithTag",
-    "IoGetDeviceProperty", "MmMapIoSpace", "MmUnmapIoSpace",
+    "DxgkInitialize", "IoGetDeviceProperty", "MmMapIoSpace", "MmUnmapIoSpace",
     "RtlInitUnicodeString", "ZwClose", "ZwOpenKey", "ZwSetValueKey", NULL};
 
 static const char *k_hal_imports[] = {"KeStallExecutionProcessor", NULL};
 
-static const char *k_dxgkrnl_imports[] = {"DxgkInitialize", NULL};
+/* dxgkrnl.sys is loaded by DxgkInitialize itself; the driver imports nothing
+ * from it (all dxgkrnl entry points arrive through DXGKRNL_INTERFACE). */
 
 struct module_check {
     const char *path;
@@ -148,7 +149,7 @@ static int export_exists(const unsigned char *buffer, DWORD size,
     return 0;
 }
 
-static void dump_exports(const char *path)
+static void dump_exports_filtered(const char *path, const char *filter)
 {
     DWORD size = 0;
     unsigned char *buffer = read_file(path, &size);
@@ -156,6 +157,7 @@ static void dump_exports(const char *path)
     const IMAGE_NT_HEADERS32 *nt;
     const IMAGE_EXPORT_DIRECTORY *exports;
     DWORD offset;
+    DWORD name_offset;
     unsigned i;
 
     if (buffer == NULL) {
@@ -178,12 +180,38 @@ static void dump_exports(const char *path)
     }
     exports = (const IMAGE_EXPORT_DIRECTORY *)(buffer + offset);
     printf("%s: %lu exports\n", path, (unsigned long)exports->NumberOfNames);
-    for (i = 0; i < exports->NumberOfNames && i < 40; i++) {
-        DWORD name_offset = rva_to_offset(buffer, size,
-            ((const DWORD *)(buffer + rva_to_offset(buffer, size,
-                exports->AddressOfNames)))[i]);
-        if (name_offset != 0) {
-            printf("  %s\n", (const char *)buffer + name_offset);
+    {
+        DWORD names_offset = rva_to_offset(buffer, size, exports->AddressOfNames);
+        for (i = 0; i < exports->NumberOfNames; i++) {
+            const char *name;
+            if (names_offset == 0) {
+                break;
+            }
+            name_offset = rva_to_offset(buffer, size,
+                ((const DWORD *)(buffer + names_offset))[i]);
+            if (name_offset == 0) {
+                continue;
+            }
+            name = (const char *)buffer + name_offset;
+            if (filter != NULL) {
+                const char *needle = filter;
+                const char *hay = name;
+                size_t needle_len = strlen(needle);
+                while (*hay != '\0') {
+                    size_t k = 0;
+                    while (k < needle_len && hay[k] != '\0' &&
+                           (hay[k] | 0x20) == (needle[k] | 0x20)) {
+                        k++;
+                    }
+                    if (k == needle_len) {
+                        printf("  %s\n", name);
+                        break;
+                    }
+                    hay++;
+                }
+            } else if (i < 40) {
+                printf("  %s\n", name);
+            }
         }
     }
     HeapFree(GetProcessHeap(), 0, buffer);
@@ -223,7 +251,6 @@ int main(int argc, char **argv)
     char system_root[MAX_PATH];
     char ntoskrnl[MAX_PATH];
     char hal[MAX_PATH];
-    char dxgkrnl[MAX_PATH];
     DWORD length;
     int i;
 
@@ -235,24 +262,26 @@ int main(int argc, char **argv)
         strcpy(system_root, "C:\\Windows");
     }
 
+    if (argc > 2) {
+        dump_exports_filtered(argv[1], argv[2]);
+        return 0;
+    }
     if (argc > 1) {
         for (i = 1; i < argc; i++) {
-            dump_exports(argv[i]);
+            dump_exports_filtered(argv[i], NULL);
         }
         return 0;
     }
 
     _snprintf(ntoskrnl, MAX_PATH, "%s\\System32\\ntoskrnl.exe", system_root);
     _snprintf(hal, MAX_PATH, "%s\\System32\\hal.dll", system_root);
-    _snprintf(dxgkrnl, MAX_PATH, "%s\\System32\\drivers\\dxgkrnl.sys", system_root);
 
     {
-        struct module_check checks[3] = {
+        struct module_check checks[2] = {
             {ntoskrnl, k_ntoskrnl_imports},
             {hal, k_hal_imports},
-            {dxgkrnl, k_dxgkrnl_imports},
         };
-        for (i = 0; i < 3; i++) {
+        for (i = 0; i < 2; i++) {
             check_module(&checks[i]);
         }
     }
