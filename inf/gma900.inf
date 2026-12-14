@@ -43,10 +43,10 @@ Signature   = "$Windows NT$"
 Class       = Display
 ClassGUID   = {4d36e968-e325-11ce-bfc1-08002be10318}
 Provider    = %ProviderString%
-; Windows requires a four-part version here; the project version is 1.1.10
+; Windows requires a four-part version here; the project version is 1.1.11
 ; (SemVer, see VERSION) and the INF adds the mandatory trailing .0.
 ; inf/inf_lint.py enforces the match.
-DriverVer   = 12/12/2026,1.1.10.0
+DriverVer   = 12/12/2026,1.1.11.0
 ; The catalogue is produced by the signing step.  An INF that names a missing
 ; .cat makes driver package validation fail, so it stays commented out for the
 ; unsigned Stage 1 package.  Uncomment together with gma900.cat when signing.

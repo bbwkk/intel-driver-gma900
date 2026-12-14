@@ -188,8 +188,19 @@ static void dump_entry_marker(void)
     printf("  %-22s yes (%lu)\n", "DriverEntry ran", (unsigned long)ran);
     print_reg_string(HKEY_LOCAL_MACHINE, path, L"Gma900BuildStage",
                      "build stage");
-    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900InterfaceVersion",
-                    "interface version");
+    {
+        DWORD version = 0;
+        DWORD version_size = sizeof(version);
+        DWORD version_type = 0;
+        if (RegGetValueW(HKEY_LOCAL_MACHINE, path, L"Gma900InterfaceVersion",
+                         RRF_RT_REG_DWORD, &version_type, &version,
+                         &version_size) == ERROR_SUCCESS) {
+            printf("  %-22s %lu (0x%04lx = WDDM 1.1)\n", "interface version",
+                   (unsigned long)version, (unsigned long)version);
+        } else {
+            printf("  %-22s (missing)\n", "interface version");
+        }
+    }
 }
 
 static void dump_service(void)

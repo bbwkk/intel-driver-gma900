@@ -24,7 +24,7 @@ desktop, `DEV_258A` E7221; `DEV_2792` не привязывается) — см.
 | `gma900.sys` x86 и x64 без предупреждений | ✅ | `-Wall -Wextra -Werror`, PE native subsystem |
 | INF: секции, имя `.sys`, `DEV_2592`, `DEV_2792` | ✅ | `inf/inf_lint.py --strict` — 0 ошибок |
 | Пакет для переноса в `dist/` | ✅ | `.sys`, `.inf`, `README-INSTALL.txt`, `sha256sums.txt`, `.tar.gz` |
-| Установка на машину с GMA 900 без BSOD, логи BAR0/BAR2 | ✅ | 2026-12-14: пакет установлен, драйвер загружается, `DriverEntry` возвращает `STATUS_NOT_IMPLEMENTED` (SCM error 1), устройство — код 37; DbgPrint-строка ожидает подтверждения через DebugView. См. `logs/2026-12-14_install-attempt.md` |
+| Установка на машину с GMA 900 без BSOD, логи BAR0/BAR2 | ✅ | 2026-12-14: пакет установлен, драйвер загружается, `DriverEntry` выполняется и оставляет метку `Gma900DriverEntryRan=1` / `Gma900BuildStage=stage1-abi-gate` / `Gma900InterfaceVersion=0x2005`, затем возвращает `STATUS_NOT_IMPLEMENTED` (SCM error 1, код устройства 37). Подробности — `logs/2026-12-14_install-attempt.md` |
 | `DEV_2792` не конфликтует | ✅ (по построению) | см. §5.4 |
 
 ## 3. Окружение, в котором это собиралось
