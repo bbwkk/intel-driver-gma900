@@ -81,6 +81,10 @@ NTSTATUS NTAPI DxgkDdiQueryChildStatus(PVOID hAdapter,
         return STATUS_INVALID_PARAMETER;
     }
 
+    gma900_mark_stage("child-status",
+                      ((ULONG)pChildStatus->Type << 8) |
+                          (ULONG)pChildStatus->ChildUid);
+
     if (pChildStatus->Type != StatusConnection) {
         return STATUS_NOT_SUPPORTED;
     }
@@ -97,7 +101,7 @@ NTSTATUS NTAPI DxgkDdiQueryChildStatus(PVOID hAdapter,
 
     pChildStatus->HotPlug.Connected = connected;
     *pChildStatusChanged = FALSE;
-    gma900_mark_stage("child-status", (ULONG)pChildStatus->ChildUid);
+    gma900_mark_stage("child-status-ok", (ULONG)pChildStatus->ChildUid);
     return STATUS_SUCCESS;
 }
 

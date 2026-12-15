@@ -31,6 +31,7 @@ NTSTATUS NTAPI DxgkDdiDispatchIoRequest(PVOID hAdapter, ULONG VidPnSourceId,
     UNREFERENCED_PARAMETER(hAdapter);
     UNREFERENCED_PARAMETER(VidPnSourceId);
     UNREFERENCED_PARAMETER(pVideoRequestPacket);
+    gma900_mark_stage("dispatch-io", VidPnSourceId);
     return STATUS_NOT_SUPPORTED;
 }
 
@@ -53,6 +54,8 @@ NTSTATUS NTAPI DxgkDdiSetPowerState(PVOID hAdapter, ULONG DeviceUid,
     UNREFERENCED_PARAMETER(DeviceUid);
     UNREFERENCED_PARAMETER(DevicePowerState);
     UNREFERENCED_PARAMETER(ActionType);
+    gma900_mark_stage("set-power",
+                      ((ULONG)DeviceUid << 8) | (ULONG)DevicePowerState);
     return STATUS_SUCCESS;
 }
 

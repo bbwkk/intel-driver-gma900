@@ -128,11 +128,15 @@ typedef enum _D3DKMDT_MONITOR_ORIENTATION_AWARENESS {
     D3DKMDT_MOA_ALWAYSCONNECTED = 4
 } D3DKMDT_MONITOR_ORIENTATION_AWARENESS;
 
+/* WDK 7.1 values (d3dkmdt.h).  Later WDKs renumbered this enum, which would
+ * silently change the ABI on Windows 7 - LVDS must be AlwaysConnected (1) and
+ * VGA Polled (3). */
 typedef enum _DXGK_CHILD_DEVICE_HPD_AWARENESS {
     HpdAwarenessUninitialized = 0,
-    HpdAwarenessInterruptible = 1,
-    HpdAwarenessPolled = 2,
-    HpdAwarenessAlwaysConnected = 3
+    HpdAwarenessAlwaysConnected = 1,
+    HpdAwarenessNone = 2,
+    HpdAwarenessPolled = 3,
+    HpdAwarenessInterruptible = 4
 } DXGK_CHILD_DEVICE_HPD_AWARENESS;
 
 typedef enum _DXGK_CHILD_DEVICE_TYPE {
