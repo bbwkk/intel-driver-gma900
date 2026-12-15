@@ -638,6 +638,18 @@ BAR3 0xB0000000/256K, ошибок нет. Устройство — код 43: d
 собственный diag.txt, `report-info.txt` со списком файлов, печать числа
 записей архива.
 
+## 7a. HPD enum — настоящая причина кода 43 после child-relations (2026-12-15)
+
+Лог 17:10 (preview.22): `start-ok`, `child-relations`, затем `stop-device` без
+меток `child-status`/`child-descriptor`/`query-adapter`. Найдена ошибка ABI:
+наш enum `DXGK_CHILD_DEVICE_HPD_AWARENESS` использовал значения из позднего
+WDK (Interruptible=1, Polled=2, AlwaysConnected=3), а в WDK 7.1 —
+AlwaysConnected=1, None=2, Polled=3, Interruptible=4. То есть dxgkrnl получал
+LVDS «Polled» и VGA «None» вместо «AlwaysConnected»/«Polled». Исправлено.
+Плюс: IRQL-guard через FS:0x24 (без импорта KeGetCurrentIrql), guard в
+mark_value/mark_text, метки `child-status` на входе (type<<8|uid),
+`dispatch-io`, `set-power`, `remove-device`.
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё

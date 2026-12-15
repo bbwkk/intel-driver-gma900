@@ -125,6 +125,20 @@ static ULONG gma900_read_dword(HANDLE key, const WCHAR *name, ULONG fallback)
  *   Gma900H01..      stage name of entry 01, 02, ...
  *   Gma900HS01..     NTSTATUS of entry 01, 02, ...
  */
+/*
+ * Current IRQL without importing KeGetCurrentIrql (x86 ntoskrnl does not
+ * export it; the WDK uses an inline).  On x86 the IRQL lives in the KPCR at
+ * FS:0x24.
+ */
+static ULONG gma900_current_irql(void)
+{
+    ULONG irql = 0;
+#if defined(__i386__)
+    __asm__ __volatile__("movl %%fs:0x24,%0" : "=r"(irql));
+#endif
+    return irql;
+}
+
 void gma900_mark_stage(const char *stage, ULONG status)
 {
     OBJECT_ATTRIBUTES attributes;
@@ -135,6 +149,9 @@ void gma900_mark_stage(const char *stage, ULONG status)
 
     if (!gma900_service_key_valid || stage == NULL) {
         return;
+    }
+    if (gma900_current_irql() != PASSIVE_LEVEL) {
+        return; /* registry I/O is only legal at PASSIVE_LEVEL */
     }
     while (stage[length] != '\0' &&
            length + 1 < (ULONG)(sizeof(wide) / sizeof(wide[0]))) {
@@ -191,6 +208,9 @@ void gma900_mark_text(const char *name, const char *text)
     if (!gma900_service_key_valid || name == NULL || text == NULL) {
         return;
     }
+    if (gma900_current_irql() != PASSIVE_LEVEL) {
+        return;
+    }
     while (name[name_length] != '\0' &&
            name_length + 1 < (ULONG)(sizeof(wide_name) / sizeof(wide_name[0]))) {
         wide_name[name_length] = (WCHAR)(unsigned char)name[name_length];
@@ -225,6 +245,9 @@ void gma900_mark_value(const char *name, ULONG value)
     ULONG length = 0;
 
     if (!gma900_service_key_valid || name == NULL) {
+        return;
+    }
+    if (gma900_current_irql() != PASSIVE_LEVEL) {
         return;
     }
     while (name[length] != '\0' &&
@@ -427,6 +450,7 @@ NTSTATUS NTAPI DxgkDdiRemoveDevice(PVOID pDeviceContext)
     }
 
     DbgPrint("gma900: RemoveDevice pdo=%p\n", device->PhysicalDeviceObject);
+    gma900_mark_stage("remove-device", 0);
     gma900_hw_stop(device);
     ExFreePoolWithTag(device, GMA900_POOL_TAG);
     return STATUS_SUCCESS;
