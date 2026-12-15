@@ -455,6 +455,32 @@ CRT. Код загружает символ `_KeTickCount` и **разымено
 (`unsigned long *gma900_ke_tick_count = &gma900_tick_counter`). Вызов
 `___security_init_cookie` в начале `DriverEntry` остаётся.
 
+## 6l. Ошибка 1306/0xC0000059: WDDM-версия драйвера (2026-12-15)
+
+После исправления KeTickCount `DriverEntry` выполнился (метка `abi-gate-open`
+на месте), но `sc start` вернул **1306** (`ERROR_REVISION_MISMATCH` → драйвер
+вернул `STATUS_REVISION_MISMATCH`, 0xC0000059), устройство — код 37. Значит,
+`DxgkInitialize()` вернула это значение.
+
+Причина: дисплейные драйверы должны иметь версию файла по формату
+`A.BB.CC.DDDD`, где A=8 для WDDM 1.1 на Windows 7, BB=15 для DX10 DDI, и она
+должна совпадать с `DriverVer` в INF. У нас у `.sys` вообще не было ресурса
+`VERSIONINFO`, а версия была 1.3.0.x — dxgkrnl (или Displib) отдаёт
+REVISION_MISMATCH.
+
+Сделано:
+
+* `windres` собирает `VERSIONINFO` (FILEVERSION 8,15,CC,DDDD, строки) в каждый
+  `.sys`; в PE выставлены `MajorImageVersion=8`, `MinorImageVersion=15`;
+* версия драйвера в `inf_lint.py` и `build_and_test.sh`:
+  `8.15.<major*100+minor>.<patch*100+preview>` (1.3.0-preview.10 →
+  `8.15.103.10`), INF `DriverVer` = она же;
+* из WDK-библиотек вырезаются их собственные секции `.rsrc` (иначе ld ругался
+  «duplicate leaf» версии);
+* добавлены этапные метки `Gma900Stage` / `Gma900StageStatus` в ключ службы:
+  `dxgk-init-ok|fail`, `add-device`, `start-enter`, `start-ok|fail`,
+  `child-relations`, `vidpn-enum`, `vidpn-commit`; `gma900-diag.exe` их печатает.
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё

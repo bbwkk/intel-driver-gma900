@@ -43,7 +43,7 @@ static const char *problem_text(DWORD problem)
     case CM_PROB_DISABLED:
         return "disabled";
     case 37:
-        return "cannot initialize the driver (Stage 1 ABI gate)";
+        return "cannot initialize the device driver (see stage markers)";
     case CM_PROB_FAILED_START:
         return "failed to start (see the DbgPrint log)";
     case CM_PROB_DRIVER_FAILED_LOAD:
@@ -188,6 +188,9 @@ static void dump_entry_marker(void)
     printf("  %-22s yes (%lu)\n", "DriverEntry ran", (unsigned long)ran);
     print_reg_string(HKEY_LOCAL_MACHINE, path, L"Gma900BuildStage",
                      "build stage");
+    print_reg_string(HKEY_LOCAL_MACHINE, path, L"Gma900Stage", "stage");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900StageStatus",
+                    "stage status");
     {
         DWORD version = 0;
         DWORD version_size = sizeof(version);

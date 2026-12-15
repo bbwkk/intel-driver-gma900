@@ -59,6 +59,9 @@ typedef struct _GMA900_DEVICE {
  * from displib.lib / the kernel CRT runs (gate-open build only). */
 void gma900_security_init_cookie(void);
 
+/* sys/driver.c: record the last init stage + NTSTATUS in the service key. */
+void gma900_mark_stage(const char *stage, ULONG status);
+
 /* sys/hw.c: validate resources, map BAR0/BAR2, snapshot the display state. */
 NTSTATUS gma900_hw_start(GMA900_DEVICE *device);
 VOID gma900_hw_stop(GMA900_DEVICE *device);

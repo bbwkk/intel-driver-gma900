@@ -22,6 +22,11 @@ from pathlib import Path
 ARCHIVE_MAGIC = b"!<arch>\n"
 SECTION_NAME = b".drectve"
 RENAMED = b".drectv0"
+# MSVC library objects also carry their own VERSIONINFO (.rsrc).  Merging it
+# with the driver's version resource makes GNU ld fail with "duplicate leaf";
+# renaming the section keeps it out of the resource merge.
+RESOURCE_NAME = b".rsrc"
+RESOURCE_RENAMED = b".rsrcx"
 I386 = 0x014C
 
 
@@ -38,8 +43,12 @@ def patch_object(payload: bytearray) -> int:
         offset = table + index * 40
         if offset + 40 > len(payload):
             break
+        name = bytes(payload[offset:offset + 8]).rstrip(b"\0")
         if payload[offset:offset + len(SECTION_NAME)] == SECTION_NAME:
             payload[offset:offset + 8] = RENAMED.ljust(8, b"\0")
+            patched += 1
+        elif name == RESOURCE_NAME:
+            payload[offset:offset + 8] = RESOURCE_RENAMED.ljust(8, b"\0")
             patched += 1
     return patched
 
