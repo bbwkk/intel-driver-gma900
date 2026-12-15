@@ -23,9 +23,12 @@
 #include <stdio.h>
 #include <string.h>
 
+/* DxgkInitialize is NOT imported: it is linked from WDK Displib.lib into the
+ * driver image (scripts/fetch_wdk_libs.sh), so ntoskrnl.exe does not need to
+ * export it. */
 static const char *k_ntoskrnl_imports[] = {
     "DbgPrint", "ExAllocatePoolWithTag", "ExFreePoolWithTag",
-    "DxgkInitialize", "IoGetDeviceProperty", "MmMapIoSpace", "MmUnmapIoSpace",
+    "IoGetDeviceProperty", "MmMapIoSpace", "MmUnmapIoSpace",
     "RtlInitUnicodeString", "ZwClose", "ZwOpenKey", "ZwSetValueKey", NULL};
 
 static const char *k_hal_imports[] = {"KeStallExecutionProcessor", NULL};
