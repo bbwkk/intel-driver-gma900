@@ -223,9 +223,21 @@ build_driver() { # build_driver <arch> <cc> <dlltool> <entry> <outdir> <gate>
     local fixup=(-Wl,--disable-stdcall-fixup)
     [ "$gate" = "1" ] && fixup=()
 
+    # Only DriverEntry has to be exported.  --exclude-all-symbols keeps the
+    # MSVC objects' symbols (and a data symbol in the removed .sxdata section)
+    # out of the export table; the .def names the single real export.
+    local exports_def="$objdir/exports.def"
+    if [ "$arch" = "x86" ]; then
+        printf 'EXPORTS\nDriverEntry@8\n' >"$exports_def"
+    else
+        printf 'EXPORTS\nDriverEntry\n' >"$exports_def"
+    fi
+
+
     "$cc" -shared -nostdlib -Wl,--subsystem,native \
         -Wl,--entry,"$entry" "${fixup[@]}" -Wl,--kill-at \
-        -o "$outdir/gma900.sys" "$objdir"/*.o "${link_libs[@]}"
+        -Wl,--exclude-all-symbols \
+        -o "$outdir/gma900.sys" "$objdir"/*.o "$exports_def" "${link_libs[@]}"
 
     # GNU ld places the MSVC .sxdata section below the image base (invalid
     # PE layout) and keeps GCC unwind frames that a driver does not need.

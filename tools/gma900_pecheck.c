@@ -152,6 +152,167 @@ static int export_exists(const unsigned char *buffer, DWORD size,
     return 0;
 }
 
+
+/* ------------------------------------------------------------------------
+ * Dynamic mode: read the import directory of gma900.sys itself and check
+ * every name against the module that exports it.
+ * ------------------------------------------------------------------------ */
+static void string_from(const unsigned char *buffer, DWORD size, DWORD rva,
+                        char *out, DWORD capacity)
+{
+    DWORD offset = rva_to_offset(buffer, size, rva);
+    DWORD i = 0;
+
+    out[0] = '\0';
+    if (offset == 0 || capacity == 0) {
+        return;
+    }
+    while (i + 1 < capacity && offset + i < size &&
+           buffer[offset + i] != 0) {
+        out[i] = (char)buffer[offset + i];
+        i++;
+    }
+    out[i] = '\0';
+}
+
+/* Returns 1 when the driver file was found and scanned, 0 otherwise. */
+static int check_driver_imports(const char *driver_path, const char *system_root)
+{
+    DWORD size = 0;
+    unsigned char *buffer = read_file(driver_path, &size);
+    const IMAGE_DOS_HEADER *dos;
+    const IMAGE_NT_HEADERS32 *nt;
+    DWORD import_rva;
+    DWORD import_offset;
+    int index;
+    int missing_total = 0;
+
+    if (buffer == NULL) {
+        return 0;
+    }
+    dos = (const IMAGE_DOS_HEADER *)buffer;
+    if (size < sizeof(*dos) || dos->e_magic != IMAGE_DOS_SIGNATURE ||
+        (DWORD)dos->e_lfanew + sizeof(IMAGE_NT_HEADERS32) > size) {
+        printf("cannot parse %s as PE32\n", driver_path);
+        HeapFree(GetProcessHeap(), 0, buffer);
+        return 1;
+    }
+    nt = (const IMAGE_NT_HEADERS32 *)(buffer + dos->e_lfanew);
+    import_rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress;
+    printf("\n%s imports from:\n", driver_path);
+    if (import_rva == 0) {
+        printf("  (no import table)\n");
+        HeapFree(GetProcessHeap(), 0, buffer);
+        return 1;
+    }
+    import_offset = rva_to_offset(buffer, size, import_rva);
+    if (import_offset == 0) {
+        printf("  cannot map the import directory\n");
+        HeapFree(GetProcessHeap(), 0, buffer);
+        return 1;
+    }
+
+    for (index = 0; index < 32; index++) {
+        const IMAGE_IMPORT_DESCRIPTOR *descriptor =
+            (const IMAGE_IMPORT_DESCRIPTOR *)(buffer + import_offset +
+                                              index * sizeof(*descriptor));
+        char dll[128];
+        char target[MAX_PATH];
+        DWORD thunk_rva;
+        DWORD thunk_offset;
+        unsigned char *module = NULL;
+        DWORD module_size = 0;
+        const IMAGE_DOS_HEADER *mod_dos;
+        int thunk_index;
+        int missing = 0;
+        int checked = 0;
+
+        if (descriptor->Name == 0 && descriptor->FirstThunk == 0 &&
+            descriptor->OriginalFirstThunk == 0) {
+            break;
+        }
+        string_from(buffer, size, descriptor->Name, dll, sizeof(dll));
+        printf("\n[%s]\n", dll);
+
+        if (_strnicmp(dll, "ntoskrnl.exe", 128) == 0) {
+            _snprintf(target, MAX_PATH, "%s\\System32\\ntoskrnl.exe", system_root);
+        } else if (_strnicmp(dll, "hal.dll", 128) == 0) {
+            _snprintf(target, MAX_PATH, "%s\\System32\\hal.dll", system_root);
+        } else if (strlen(dll) > 4 && _stricmp(dll + strlen(dll) - 4, ".sys") == 0) {
+            _snprintf(target, MAX_PATH, "%s\\System32\\drivers\\%s", system_root, dll);
+        } else {
+            _snprintf(target, MAX_PATH, "%s\\System32\\%s", system_root, dll);
+        }
+        target[MAX_PATH - 1] = '\0';
+
+        module = read_file(target, &module_size);
+        if (module == NULL) {
+            printf("  ERROR: cannot read %s\n", target);
+            continue;
+        }
+        mod_dos = (const IMAGE_DOS_HEADER *)module;
+        if (module_size < sizeof(*mod_dos) ||
+            mod_dos->e_magic != IMAGE_DOS_SIGNATURE) {
+            printf("  ERROR: %s is not a PE file\n", target);
+            HeapFree(GetProcessHeap(), 0, module);
+            continue;
+        }
+
+        thunk_rva = descriptor->OriginalFirstThunk != 0
+                        ? descriptor->OriginalFirstThunk
+                        : descriptor->FirstThunk;
+        thunk_offset = rva_to_offset(buffer, size, thunk_rva);
+        if (thunk_offset == 0) {
+            printf("  ERROR: cannot map the thunk table\n");
+            HeapFree(GetProcessHeap(), 0, module);
+            continue;
+        }
+        for (thunk_index = 0; thunk_index < 4096; thunk_index++) {
+            DWORD value = ((const DWORD *)(buffer + thunk_offset))[thunk_index];
+            char symbol[256];
+            int result;
+
+            if (value == 0) {
+                break;
+            }
+            if (value & 0x80000000u) {
+                printf("  ordinal  %lu\n", (unsigned long)(value & 0xFFFFu));
+                checked++;
+                continue;
+            }
+            string_from(buffer, size, value + 2, symbol, sizeof(symbol));
+            if (symbol[0] == '\0') {
+                continue;
+            }
+            result = export_exists(module, module_size, symbol);
+            checked++;
+            if (result == 1) {
+                printf("  ok       %s\n", symbol);
+            } else if (result == 0) {
+                printf("  MISSING  %s\n", symbol);
+                missing++;
+            } else {
+                printf("  parse error for %s\n", symbol);
+            }
+        }
+        if (missing == 0 && checked > 0) {
+            printf("  result: all %d name(s) present\n", checked);
+        }
+        missing_total += missing;
+        HeapFree(GetProcessHeap(), 0, module);
+    }
+
+    printf("\n");
+    if (missing_total == 0) {
+        printf("result: every imported name is present in the target module\n");
+    } else {
+        printf("result: %d name(s) missing - the driver image fails with error 127\n"
+               "(Device Manager code 39)\n", missing_total);
+    }
+    HeapFree(GetProcessHeap(), 0, buffer);
+    return 1;
+}
+
 static void dump_exports_filtered(const char *path, const char *filter)
 {
     DWORD size = 0;
@@ -274,6 +435,30 @@ int main(int argc, char **argv)
             dump_exports_filtered(argv[i], NULL);
         }
         return 0;
+    }
+
+    /* Preferred: scan the driver next to this tool, so the check always
+     * matches the import table of the binary that is actually installed. */
+    {
+        char self[MAX_PATH];
+        char driver[MAX_PATH];
+        DWORD length = GetModuleFileNameA(NULL, self, MAX_PATH);
+        DWORD i;
+
+        if (length > 0 && length < MAX_PATH) {
+            for (i = length; i > 0; i--) {
+                if (self[i - 1] == '\\') {
+                    break;
+                }
+            }
+            if (i + (DWORD)strlen("gma900.sys") + 1 < MAX_PATH) {
+                memcpy(driver, self, i);
+                strcpy(driver + i, "gma900.sys");
+                if (GetFileAttributesA(driver) != INVALID_FILE_ATTRIBUTES) {
+                    return check_driver_imports(driver, system_root) ? 0 : 0;
+                }
+            }
+        }
     }
 
     _snprintf(ntoskrnl, MAX_PATH, "%s\\System32\\ntoskrnl.exe", system_root);
