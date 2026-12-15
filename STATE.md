@@ -626,6 +626,18 @@ ntoskrnl x86 не экспортирует. Убраны и охрана, и и�
 `gma900-report.exe`. DbgPrint можно снимать старым DebugView или после
 обновления.
 
+## 6z. StartDevice прошёл (start-ok), код 43 после child-relations (2026-12-15)
+
+История 60-63: `add-device`, `start-enter`, **`start-ok`**, `child-relations`.
+BAR layout sane: BAR0 0xB0080000/512K, BAR1 0x1800/8, BAR2 0xC0000000/256M,
+BAR3 0xB0000000/256K, ошибок нет. Устройство — код 43: dxgkrnl остановился
+после QueryChildRelations; метки `query-adapter`/VidPN ещё не появлялись,
+значит падение на QueryChildStatus/QueryDeviceDescriptor. В preview.22
+добавлены метки `child-status`/`child-descriptor` (uid в статусе) и
+`stop-device`. Отчёт: инструменты запускаются напрямую (без cmd), fallback на
+собственный diag.txt, `report-info.txt` со списком файлов, печать числа
+записей архива.
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё

@@ -112,6 +112,54 @@ static int run_capture(const char *command, const char *output_name, int append)
     return ok ? 1 : 0;
 }
 
+static int run_exe_capture(const char *exe_path, const char *arguments,
+                           const char *output_name)
+{
+    char out_path[MAX_PATH];
+    char command_line[2048];
+    STARTUPINFOA startup;
+    PROCESS_INFORMATION process;
+    HANDLE output;
+    BOOL ok;
+
+    _snprintf(out_path, sizeof(out_path), "%s\\%s", g_work_dir, output_name);
+    out_path[sizeof(out_path) - 1] = '\0';
+    output = CreateFileA(out_path, GENERIC_WRITE, FILE_SHARE_READ,
+                         NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (output == INVALID_HANDLE_VALUE) {
+        return 0;
+    }
+    ZeroMemory(&startup, sizeof(startup));
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = g_nul;
+    startup.hStdOutput = output;
+    startup.hStdError = output;
+    ZeroMemory(&process, sizeof(process));
+    _snprintf(command_line, sizeof(command_line), "\"%s\" %s", exe_path,
+              arguments != NULL ? arguments : "");
+    command_line[sizeof(command_line) - 1] = '\0';
+    ok = CreateProcessA(NULL, command_line, NULL, NULL, TRUE, CREATE_NO_WINDOW,
+                        NULL, g_exe_dir, &startup, &process);
+    if (ok) {
+        WaitForSingleObject(process.hProcess, 180000);
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+    }
+    CloseHandle(output);
+    return ok ? 1 : 0;
+}
+
+static DWORD file_size(const char *path)
+{
+    WIN32_FILE_ATTRIBUTE_DATA attributes;
+
+    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &attributes)) {
+        return 0;
+    }
+    return attributes.nFileSizeLow;
+}
+
 static void run_cmd(const char *command)
 {
     char command_line[2048];
@@ -192,7 +240,6 @@ static void copy_setupapi_log(void)
 static void collect(void)
 {
     char tool[MAX_PATH];
-    char command[MAX_PATH * 4];
     const char *tools[] = {"gma900-pecheck.exe", "gma900-diag.exe"};
     const char *outputs[] = {"pecheck.txt", "diag.txt"};
     int i;
@@ -227,10 +274,63 @@ static void collect(void)
     for (i = 0; i < 2; i++) {
         _snprintf(tool, sizeof(tool), "%s\\%s", g_exe_dir, tools[i]);
         tool[sizeof(tool) - 1] = '\0';
-        _snprintf(command, sizeof(command), "\"%s\"", tool);
-        command[sizeof(command) - 1] = '\0';
         if (file_exists(tool)) {
-            run_capture(command, outputs[i], 0);
+            run_exe_capture(tool, "", outputs[i]);
+        }
+    }
+    {
+        /* gma900-diag.exe also writes its own diag.txt next to itself; use it
+         * if the captured stdout ended up empty. */
+        char captured[MAX_PATH];
+        char own[MAX_PATH];
+        _snprintf(captured, sizeof(captured), "%s\\diag.txt", g_work_dir);
+        captured[sizeof(captured) - 1] = '\0';
+        _snprintf(own, sizeof(own), "%s\\diag.txt", g_exe_dir);
+        own[sizeof(own) - 1] = '\0';
+        if (file_size(captured) == 0 && file_exists(own)) {
+            CopyFileA(own, captured, FALSE);
+        }
+    }
+    {
+        char info[MAX_PATH];
+        SYSTEMTIME now;
+        FILE *file;
+
+        GetLocalTime(&now);
+        _snprintf(info, sizeof(info), "%s\\report-info.txt", g_work_dir);
+        info[sizeof(info) - 1] = '\0';
+        file = fopen(info, "w");
+        if (file != NULL) {
+            fprintf(file, "gma900 report collector\n");
+            fprintf(file, "tools dir : %s\n", g_exe_dir);
+            fprintf(file, "local time: %04u-%02u-%02u %02u:%02u:%02u\n",
+                    (unsigned)now.wYear, (unsigned)now.wMonth, (unsigned)now.wDay,
+                    (unsigned)now.wHour, (unsigned)now.wMinute,
+                    (unsigned)now.wSecond);
+            fprintf(file, "\nfiles collected:\n");
+            {
+                char pattern[MAX_PATH];
+                WIN32_FIND_DATAA data;
+                HANDLE find;
+                _snprintf(pattern, sizeof(pattern), "%s\\*", g_work_dir);
+                pattern[sizeof(pattern) - 1] = '\0';
+                find = FindFirstFileA(pattern, &data);
+                if (find != INVALID_HANDLE_VALUE) {
+                    do {
+                        if (!(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+                            strcmp(data.cFileName, "report-info.txt") != 0) {
+                            fprintf(file, "  %-24s %lu bytes\n",
+                                    data.cFileName,
+                                    (unsigned long)
+                                        (((unsigned long long)data.nFileSizeHigh
+                                          << 32) |
+                                         data.nFileSizeLow));
+                        }
+                    } while (FindNextFileA(find, &data));
+                    FindClose(find);
+                }
+            }
+            fclose(file);
         }
     }
 
@@ -303,6 +403,11 @@ static int pack_zip(void)
 
     if (!gma900_zip_close(&zip)) {
         printf("  cannot finish %s\n", g_zip_path);
+        return 0;
+    }
+    printf("  archive entries: %u\n", zip.entries);
+    if (zip.entries == 0) {
+        printf("  no files were collected - see the messages above\n");
         return 0;
     }
     return 1;

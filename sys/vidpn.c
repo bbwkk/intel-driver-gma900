@@ -97,6 +97,7 @@ NTSTATUS NTAPI DxgkDdiQueryChildStatus(PVOID hAdapter,
 
     pChildStatus->HotPlug.Connected = connected;
     *pChildStatusChanged = FALSE;
+    gma900_mark_stage("child-status", (ULONG)pChildStatus->ChildUid);
     return STATUS_SUCCESS;
 }
 
@@ -117,6 +118,7 @@ NTSTATUS NTAPI DxgkDdiQueryDeviceDescriptor(
      * this child has no descriptor so it falls back to its own defaults. */
     DbgPrint("gma900: QueryDeviceDescriptor(uid=%lu) -> not supported\n",
              (unsigned long)ChildUid);
+    gma900_mark_stage("child-descriptor", (ULONG)ChildUid);
     return STATUS_GRAPHICS_CHILD_DESCRIPTOR_NOT_SUPPORTED;
 }
 
