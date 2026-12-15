@@ -87,6 +87,30 @@ NTSTATUS NTAPI DxgkDdiEnumVidPnCofuncModality(IN const HANDLE hAdapter,
 NTSTATUS NTAPI DxgkDdiCommitVidPn(IN const HANDLE hAdapter,
                                   IN const VOID *pCommitVidPn);
 
+/* sys/ddi_stubs.c: DDI slots dxgkrnl requires to be non-NULL. */
+NTSTATUS NTAPI DxgkDdiDispatchIoRequest(PVOID hAdapter, ULONG VidPnSourceId,
+                                        PVOID pVideoRequestPacket);
+BOOLEAN NTAPI DxgkDdiInterruptRoutine(PVOID hAdapter, ULONG MessageNumber);
+VOID NTAPI DxgkDdiDpcRoutine(PVOID hAdapter);
+NTSTATUS NTAPI DxgkDdiSetPowerState(PVOID hAdapter, ULONG DeviceUid,
+                                    ULONG DevicePowerState, ULONG ActionType);
+VOID NTAPI DxgkDdiResetDevice(PVOID hAdapter);
+NTSTATUS NTAPI DxgkDdiQueryAdapterInfo(PVOID hAdapter, PVOID pQueryAdapterInfo);
+NTSTATUS NTAPI DxgkDdiIsSupportedVidPn(PVOID hAdapter, PVOID pIsSupportedVidPn);
+NTSTATUS NTAPI DxgkDdiRecommendFunctionalVidPn(PVOID hAdapter,
+                                               PVOID pRecommendFunctionalVidPn);
+NTSTATUS NTAPI DxgkDdiSetVidPnSourceAddress(PVOID hAdapter,
+                                            PVOID pSetVidPnSourceAddress);
+NTSTATUS NTAPI DxgkDdiSetVidPnSourceVisibility(PVOID hAdapter,
+                                               PVOID pSetVidPnSourceVisibility);
+NTSTATUS NTAPI DxgkDdiUpdateActiveVidPnPresentPath(
+    PVOID hAdapter, PVOID pUpdateActiveVidPnPresentPath);
+NTSTATUS NTAPI DxgkDdiRecommendMonitorModes(PVOID hAdapter,
+                                            PVOID pRecommendMonitorModes);
+NTSTATUS NTAPI DxgkDdiRecommendVidPnTopology(PVOID hAdapter,
+                                             PVOID pRecommendVidPnTopology);
+NTSTATUS NTAPI DxgkDdiGetScanLine(PVOID hAdapter, PVOID pGetScanLine);
+
 /* sys/driver.c: device callbacks. */
 NTSTATUS NTAPI DxgkDdiAddDevice(PDEVICE_OBJECT pPhysicalDeviceObject,
                                 PVOID *ppDeviceContext);

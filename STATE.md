@@ -512,6 +512,21 @@ IOCTL 0x0023003F → вызов `pfnDxgkInitialize`. Чтобы увидеть, 
 `Gma900Pfn2005`/`1053`/`1052`; продолжить с первой принятой. В PE выставлены
 OS/subsystem version 6.1.
 
+## 6p. Найдена причина 0xC0000059 — обязательные DDI (2026-12-15)
+
+Присланный `dxgkrnl.sys` (6.1.7601) показал `DxgkInitialize` (RVA 0x1b978):
+проверяется `Version >= 0x104E`, затем **ненулевость** слотов таблицы по
+смещениям 0x04..0x2C, 0x34, 0x38 — AddDevice, StartDevice, StopDevice,
+RemoveDevice, DispatchIoRequest, InterruptRoutine, DpcRoutine,
+QueryChildRelations, QueryChildStatus, QueryDeviceDescriptor, SetPowerState,
+ResetDevice, Unload. Любой NULL → `STATUS_REVISION_MISMATCH`. Версия тут ни при
+чём (поэтому проба 0x2005/0x1053/0x1052 дала одно и то же).
+
+Не хватало пяти: DispatchIoRequest, InterruptRoutine, DpcRoutine,
+SetPowerState, ResetDevice. Добавлены заглушки (`sys/ddi_stubs.c`), плюс
+QueryAdapterInfo и VidPN-заглушки с `STATUS_NOT_SUPPORTED`, чтобы dxgkrnl не
+вызывал NULL.
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё
