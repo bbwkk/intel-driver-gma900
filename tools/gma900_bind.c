@@ -25,8 +25,18 @@
 #include <newdev.h>
 #include <stdio.h>
 
-#define GMA900_HARDWARE_ID L"PCI\\VEN_8086&DEV_2592"
 #define GMA900_INF_NAME L"gma900.inf"
+
+/* PCI function 0 of every supported GMA 900 device (cores in core/pci.c).
+ * DEV_2792 (the legacy "Video Controller" function 1) is deliberately absent:
+ * the INF does not match it and the driver refuses to start on it. */
+static const wchar_t *const gma900_hardware_ids[] = {
+    L"PCI\\VEN_8086&DEV_2592", /* 915GM/GMS/910GML - the Acer Aspire 1640 */
+    L"PCI\\VEN_8086&DEV_2582", /* 915G/915GV/910GL */
+    L"PCI\\VEN_8086&DEV_258A", /* E7221 */
+};
+#define GMA900_HARDWARE_ID_COUNT \
+    (sizeof(gma900_hardware_ids) / sizeof(gma900_hardware_ids[0]))
 
 static void print_last_error(const char *what)
 {
@@ -71,6 +81,7 @@ int main(void)
 {
     wchar_t inf[MAX_PATH];
     BOOL reboot_required = FALSE;
+    size_t i;
 
     printf("gma900 bind tool\n");
     printf("================\n");
@@ -86,30 +97,51 @@ int main(void)
     }
 
     printf("INF        : %ls\n", inf);
-    printf("hardware ID: %ls (PCI function 0)\n", GMA900_HARDWARE_ID);
     printf("forcing the driver package onto the adapter ...\n\n");
     printf("If Windows asks whether to install an unverified driver, choose\n");
     printf("\"Install this driver software anyway\".\n\n");
 
-    if (UpdateDriverForPlugAndPlayDevicesW(NULL, GMA900_HARDWARE_ID, inf,
-                                           INSTALLFLAG_FORCE,
-                                           &reboot_required)) {
-        printf("OK: the driver package is bound to the GMA 900 adapter.\n");
-        printf("Reboot: %s.\n",
-               reboot_required ? "required" : "recommended (not required)");
-        printf("\nAfter the reboot the device is expected to report code 10:\n");
-        printf("that is the Stage 1 WDDM ABI gate refusing to start, not an\n");
-        printf("installation error.  Check DbgPrint with collect-logs.bat.\n");
-        return 0;
+    for (i = 0; i < GMA900_HARDWARE_ID_COUNT; i++) {
+        DWORD last_error;
+        BOOL ok;
+
+        SetLastError(0);
+        ok = UpdateDriverForPlugAndPlayDevicesW(NULL, gma900_hardware_ids[i],
+                                                inf, INSTALLFLAG_FORCE,
+                                                &reboot_required);
+        last_error = GetLastError();
+
+        printf("hardware ID %ls: ", gma900_hardware_ids[i]);
+        if (ok) {
+            printf("OK\n");
+            printf("The driver package is bound to the GMA 900 adapter.\n");
+            printf("Reboot: %s.\n",
+                   reboot_required ? "required" : "recommended (not required)");
+            printf("\nAfter the reboot check Device Manager and run\n");
+            printf("collect-logs.bat.  A driver error (e.g. code 10) means\n");
+            printf("dxgkrnl rejected the stub DDIs, not an install failure.\n");
+            return 0;
+        }
+        printf("not bound\n");
+        /* The other supported IDs may simply not be present on this machine. */
+        if (last_error != ERROR_NO_SUCH_DEVINST &&
+            last_error != ERROR_NOT_SUPPORTED) {
+            SetLastError(last_error);
+            print_last_error("UpdateDriverForPlugAndPlayDevices");
+            if (last_error == ERROR_ACCESS_DENIED) {
+                printf("  elevated rights are required (Run as administrator).\n");
+                return 1;
+            }
+            if (last_error == 0xE0000247u || last_error == 0xE000020Bu) {
+                printf("  the INF is not a valid package for this device - run\n");
+                printf("  collect-logs.bat and check setupapi.dev.log.\n");
+                return 1;
+            }
+        }
     }
 
-    print_last_error("UpdateDriverForPlugAndPlayDevices");
-    printf("\nHints:\n");
-    printf("  * run this from an elevated prompt (right click - Run as\n");
-    printf("    administrator);\n");
-    printf("  * error 0xE0000247 / 0xE000020B usually means the INF is not a\n");
-    printf("    valid driver package for this device - run collect-logs.bat\n");
-    printf("    and check setupapi.dev.log;\n");
-    printf("  * error 5 means access denied (not elevated).\n");
+    printf("\nNo supported GMA 900 adapter was found or bound.\n");
+    printf("Check Device Manager - Display adapters: DEV_2592/2582/258A must be\n");
+    printf("present; the legacy 'Video Controller' (DEV_2792) is not supported.\n");
     return 1;
 }
