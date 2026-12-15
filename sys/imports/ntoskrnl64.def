@@ -11,3 +11,4 @@ ZwOpenKey
 ZwSetValueKey
 ZwClose
 RtlInitUnicodeString
+ZwQueryValueKey

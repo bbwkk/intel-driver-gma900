@@ -191,6 +191,27 @@ static void dump_entry_marker(void)
     print_reg_string(HKEY_LOCAL_MACHINE, path, L"Gma900Stage", "stage");
     print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900StageStatus",
                     "stage status");
+    {
+        DWORD seq = 0;
+        DWORD size = sizeof(seq);
+        DWORD type = 0;
+        LONG query = RegGetValueA(HKEY_LOCAL_MACHINE,
+                                  "SYSTEM\\CurrentControlSet\\Services\\gma900",
+                                  "Gma900StageSeq", RRF_RT_REG_DWORD, &type,
+                                  &seq, &size);
+        if (query == ERROR_SUCCESS && type == REG_DWORD && seq > 0 &&
+            seq <= 99) {
+            DWORD i;
+            for (i = 1; i <= seq; i++) {
+                wchar_t name[32];
+                char label[48];
+                _snwprintf(name, 32, L"Gma900H%02lu", (unsigned long)i);
+                _snprintf(label, sizeof(label), "history %02lu",
+                          (unsigned long)i);
+                print_reg_string(HKEY_LOCAL_MACHINE, path, name, label);
+            }
+        }
+    }
     print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900Pfn2005",
                     "pfn result 0x2005");
     print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900Pfn1053",

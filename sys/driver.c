@@ -91,10 +91,39 @@ static void gma900_record_entry_marker(PUNICODE_STRING registry_path)
     }
 }
 
+/* Read a REG_DWORD from the (already open) service key. */
+static ULONG gma900_read_dword(HANDLE key, const WCHAR *name, ULONG fallback)
+{
+    UNICODE_STRING value_name;
+    UCHAR buffer[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONG)];
+    ULONG result_length = 0;
+    PKEY_VALUE_PARTIAL_INFORMATION info;
+
+    RtlInitUnicodeString(&value_name, name);
+    if (!NT_SUCCESS(ZwQueryValueKey(key, &value_name, KeyValuePartialInformation,
+                                    buffer, sizeof(buffer), &result_length))) {
+        return fallback;
+    }
+    info = (PKEY_VALUE_PARTIAL_INFORMATION)buffer;
+    if (info->Type == REG_DWORD && info->DataLength == sizeof(ULONG)) {
+        ULONG value;
+        RtlCopyMemory(&value, info->Data, sizeof(value));
+        return value;
+    }
+    return fallback;
+}
+
 /*
  * Record the last stage the driver reached and its NTSTATUS in the service
  * key.  gma900-diag.exe prints both, which is how DriverEntry/DxgkInitialize
  * and the first DDI calls are visible without a kernel debugger.
+ *
+ * A later DriverEntry (collect-logs runs "sc start gma900" every time) would
+ * overwrite the StartDevice stage with dxgk-init-ok, so every stage is also
+ * appended to a small numbered history:
+ *   Gma900StageSeq   number of the last entry (wraps after 99)
+ *   Gma900H01..      stage name of entry 01, 02, ...
+ *   Gma900HS01..     NTSTATUS of entry 01, 02, ...
  */
 void gma900_mark_stage(const char *stage, ULONG status)
 {
@@ -125,6 +154,26 @@ void gma900_mark_stage(const char *stage, ULONG status)
                   (ULONG)((length + 1) * sizeof(WCHAR)));
     RtlInitUnicodeString(&value_name, L"Gma900StageStatus");
     ZwSetValueKey(key, &value_name, 0, REG_DWORD, &status, sizeof(status));
+
+    {
+        ULONG seq = gma900_read_dword(key, L"Gma900StageSeq", 0);
+        WCHAR history_name[16] = L"Gma900H00";
+        WCHAR history_status_name[16] = L"Gma900HS00";
+
+        seq = seq % 99 + 1;
+        history_name[7] = (WCHAR)(L'0' + (seq / 10) % 10);
+        history_name[8] = (WCHAR)(L'0' + seq % 10);
+        history_status_name[8] = (WCHAR)(L'0' + (seq / 10) % 10);
+        history_status_name[9] = (WCHAR)(L'0' + seq % 10);
+
+        RtlInitUnicodeString(&value_name, history_name);
+        ZwSetValueKey(key, &value_name, 0, REG_SZ, wide,
+                      (ULONG)((length + 1) * sizeof(WCHAR)));
+        RtlInitUnicodeString(&value_name, history_status_name);
+        ZwSetValueKey(key, &value_name, 0, REG_DWORD, &status, sizeof(status));
+        RtlInitUnicodeString(&value_name, L"Gma900StageSeq");
+        ZwSetValueKey(key, &value_name, 0, REG_DWORD, &seq, sizeof(seq));
+    }
     ZwClose(key);
 }
 
