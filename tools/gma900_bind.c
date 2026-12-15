@@ -77,11 +77,13 @@ static int build_inf_path(wchar_t *inf, DWORD capacity)
     return 1;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     wchar_t inf[MAX_PATH];
     BOOL reboot_required = FALSE;
     size_t i;
+    size_t first_id = 0;
+    size_t id_count = GMA900_HARDWARE_ID_COUNT;
 
     printf("gma900 bind tool\n");
     printf("================\n");
@@ -96,12 +98,33 @@ int main(void)
         return 2;
     }
 
+    if (argc > 1) {
+        /* VM / test use: bind to an explicit hardware ID, e.g. the QEMU
+         * stdvga "PCI\VEN_1234&DEV_1111". */
+        printf("INF        : %ls\n", inf);
+        printf("explicit hardware ID: %s\n", argv[1]);
+        {
+            wchar_t wide_id[256];
+            MultiByteToWideChar(CP_ACP, 0, argv[1], -1, wide_id, 256);
+            SetLastError(0);
+            if (!UpdateDriverForPlugAndPlayDevicesW(NULL, wide_id, inf,
+                                                    INSTALLFLAG_FORCE,
+                                                    &reboot_required)) {
+                print_last_error("UpdateDriverForPlugAndPlayDevices");
+                return 1;
+            }
+        }
+        printf("The driver package is bound to %s.\n", argv[1]);
+        printf("Reboot: %s.\n", reboot_required ? "required" : "recommended");
+        return 0;
+    }
+
     printf("INF        : %ls\n", inf);
     printf("forcing the driver package onto the adapter ...\n\n");
     printf("If Windows asks whether to install an unverified driver, choose\n");
     printf("\"Install this driver software anyway\".\n\n");
 
-    for (i = 0; i < GMA900_HARDWARE_ID_COUNT; i++) {
+    for (i = first_id; i < first_id + id_count; i++) {
         DWORD last_error;
         BOOL ok;
 

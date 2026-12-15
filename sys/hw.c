@@ -231,11 +231,17 @@ static NTSTATUS gma900_hw_query_device_info(GMA900_DEVICE *device,
                  (unsigned)ids.revision);
 
         if (!gma900_pci_is_supported(ids.vendor, ids.device)) {
-            DbgPrint("gma900: ERROR: unsupported PCI ID (%04x:%04x); this "
-                     "driver only handles the Intel GMA 900 family "
-                     "(2582/258a/2592)\n",
+            /* A foreign display adapter (e.g. the QEMU stdvga of the test VM):
+             * there is no GMA 900 hardware, but the WDDM handshake after
+             * StartDevice can still be exercised with the simulated register
+             * file.  Never reached on a real GMA 900 machine. */
+            DbgPrint("gma900: WARN: foreign PCI ID (%04x:%04x) - using the "
+                     "simulated register file\n",
                      (unsigned)ids.vendor, (unsigned)ids.device);
-            return STATUS_DEVICE_CONFIGURATION_ERROR;
+            device->Simulated = TRUE;
+            gma900_mark_value("Gma900ForeignPci", 1);
+            *numberOfChildren = GMA900_CHILD_COUNT;
+            return STATUS_SUCCESS;
         }
         if (gma900_pci_is_secondary_function(ids.device)) {
             DbgPrint("gma900: ERROR: legacy function 1 (DEV_2792) must not be "
@@ -246,6 +252,153 @@ static NTSTATUS gma900_hw_query_device_info(GMA900_DEVICE *device,
     }
 
     *numberOfChildren = GMA900_CHILD_COUNT;
+    return STATUS_SUCCESS;
+}
+
+/* ------------------------------------------------------------------ */
+/* Simulated register file (VM / root-enumerated test device)          */
+/* ------------------------------------------------------------------ */
+/*
+ * A root-enumerated device (used to exercise the WDDM handshake in a VM)
+ * reports no translated PCI resources.  Instead of failing, StartDevice then
+ * uses a memory-backed 512 KiB MMIO image holding the state a 915GM BIOS
+ * leaves behind for a 1280x800 LVDS panel on pipe A.  Everything above the
+ * hardware access (child enumeration, VidPN, QueryAdapterInfo) can therefore
+ * be tested without the real chip; this path is never taken when PCI
+ * resources exist.
+ */
+static void gma900_hw_sim_put(uint32_t *regs, uint32_t offset, uint32_t value)
+{
+    regs[offset / 4u] = value;
+}
+
+static void gma900_hw_simulated_registers(PVOID base)
+{
+    uint32_t *regs = (uint32_t *)base;
+    const uint32_t hdisplay = 1280, htotal = 1440, hsync_s = 1312,
+                   hsync_e = 1376;
+    const uint32_t vdisplay = 800, vtotal = 829, vsync_s = 803,
+                   vsync_e = 806;
+
+    RtlZeroMemory(base, GMA900_MMIO_SIZE);
+    gma900_hw_sim_put(regs, GMA900_PIPECONF_A, GMA900_PIPECONF_ENABLE);
+    gma900_hw_sim_put(regs, GMA900_HTOTAL_A,
+                      ((htotal - 1) << 16) | (hdisplay - 1));
+    gma900_hw_sim_put(regs, GMA900_HTOTAL_A + 0x04,
+                      ((htotal - 1) << 16) | (hdisplay - 1));   /* HBLANK */
+    gma900_hw_sim_put(regs, GMA900_HTOTAL_A + 0x08,
+                      ((hsync_e - 1) << 16) | (hsync_s - 1));    /* HSYNC */
+    gma900_hw_sim_put(regs, GMA900_HTOTAL_A + 0x0C,
+                      ((vtotal - 1) << 16) | (vdisplay - 1));    /* VTOTAL */
+    gma900_hw_sim_put(regs, GMA900_HTOTAL_A + 0x10,
+                      ((vtotal - 1) << 16) | (vdisplay - 1));    /* VBLANK */
+    gma900_hw_sim_put(regs, GMA900_HTOTAL_A + 0x14,
+                      ((vsync_e - 1) << 16) | (vsync_s - 1));    /* VSYNC */
+    gma900_hw_sim_put(regs, GMA900_HTOTAL_A + 0x1C,
+                      ((hdisplay - 1) << 16) | (vdisplay - 1));  /* PIPESRC */
+    gma900_hw_sim_put(regs, GMA900_DPLL_A, 0x80000000u);
+    gma900_hw_sim_put(regs, GMA900_DSPACNTR, GMA900_DISP_ENABLE);
+    gma900_hw_sim_put(regs, GMA900_DSPAADDR, 0x00100000u);
+    gma900_hw_sim_put(regs, GMA900_DSPASTRIDE, hdisplay * 4u);
+    gma900_hw_sim_put(regs, GMA900_DSPASIZE,
+                      ((vdisplay - 1) << 16) | (hdisplay - 1));
+    gma900_hw_sim_put(regs, GMA900_LVDS, GMA900_LVDS_PORT_EN);
+    gma900_hw_sim_put(regs, GMA900_PP_STATUS,
+                      GMA900_PP_STATUS_ON | GMA900_PP_STATUS_READY);
+    gma900_hw_sim_put(regs, GMA900_VGACNTRL, 0x80000000u);
+}
+
+static NTSTATUS gma900_hw_start_simulated(GMA900_DEVICE *device)
+{
+    PVOID buffer;
+
+    buffer = ExAllocatePoolWithTag(NonPagedPoolNx, GMA900_MMIO_SIZE,
+                                   GMA900_POOL_TAG);
+    if (buffer == NULL) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    gma900_hw_simulated_registers(buffer);
+
+    device->Simulated = TRUE;
+    device->MmioBase = buffer;
+    device->MmioSize = GMA900_MMIO_SIZE;
+    device->GmadrBase = NULL;
+    device->GmadrSize = 0;
+
+    RtlZeroMemory(&device->bars, sizeof(device->bars));
+    device->bars.bar[0].kind = GMA900_BAR_KIND_MEM;
+    device->bars.bar[0].base = 0xE0000000ull;
+    device->bars.bar[0].size = GMA900_MMIO_SIZE;
+    device->bars.bar[1].kind = GMA900_BAR_KIND_IO;
+    device->bars.bar[1].base = 0xE000ull;
+    device->bars.bar[1].size = GMA900_IO_SIZE;
+    device->bars.bar[2].kind = GMA900_BAR_KIND_MEM;
+    device->bars.bar[2].base = 0xD0000000ull;
+    device->bars.bar[2].size = GMA900_GMADR_SIZE;
+    device->bars.bar[3].kind = GMA900_BAR_KIND_MEM;
+    device->bars.bar[3].base = 0xE0100000ull;
+    device->bars.bar[3].size = GMA900_GTT_SIZE;
+
+    gma900_mark_value("Gma900Simulated", 1);
+    gma900_mark_value("Gma900ResCount", 0);
+    DbgPrint("gma900: no translated resources - using the simulated "
+             "1280x800 register file (VM test device)\n");
+    return STATUS_SUCCESS;
+}
+
+/* Common tail: attach the HAL, snapshot the display and check for a mode. */
+static NTSTATUS gma900_hw_finish(GMA900_DEVICE *device)
+{
+    char text[512];
+
+    device->hal.ctx = device;
+    device->hal.read32 = gma900_kmd_read32;
+    device->hal.write32 = gma900_kmd_write32;
+    device->hal.delay_us = gma900_kmd_delay_us;
+    device->hal.log = gma900_kmd_log;
+
+    DbgPrint("gma900: MMIO=%p (%lu KiB, phys %08lx%08lx)\n", device->MmioBase,
+             (unsigned long)(device->MmioSize / 1024),
+             (unsigned long)(device->bars.bar[0].base >> 32),
+             (unsigned long)(device->bars.bar[0].base & 0xFFFFFFFFu));
+    DbgPrint("gma900: GMADR=%p (%lu MiB)\n", device->GmadrBase,
+             (unsigned long)(device->GmadrSize / (1024u * 1024u)));
+
+    gma900_display_read(&device->hal, &device->display);
+
+    for (unsigned pipe = 0; pipe < GMA900_MAX_PIPES; pipe++) {
+        gma900_pipe_describe(&device->display.pipes[pipe], text, sizeof(text));
+        DbgPrint("gma900: pipe %c: %s\n", pipe == 0 ? 'A' : 'B', text);
+        if (device->display.pipes[pipe].enabled &&
+            !gma900_pipe_timing_sane(&device->display.pipes[pipe])) {
+            DbgPrint("gma900: WARN: pipe %c timings look implausible\n",
+                     pipe == 0 ? 'A' : 'B');
+        }
+    }
+
+    DbgPrint("gma900: LVDS en=%u pipe=%d ADPA en=%u panel=%s vgacntrl=%08lx\n",
+             device->display.lvds_enabled ? 1u : 0u,
+             (int)device->display.lvds_pipe,
+             device->display.adpa_enabled ? 1u : 0u,
+             (device->display.pp_status & GMA900_PP_STATUS_ON) != 0 ? "on"
+                                                                   : "off",
+             (unsigned long)device->display.vgacntrl);
+
+    {
+        gma900_mode mode;
+        if (gma900_display_bios_mode(&device->display, &mode)) {
+            DbgPrint("gma900: inherited BIOS mode %ux%u on pipe %c\n",
+                     (unsigned)mode.width, (unsigned)mode.height,
+                     device->display.active_pipe == GMA900_PIPE_A ? 'A' : 'B');
+        } else {
+            DbgPrint("gma900: ERROR: no enabled pipe found, the BIOS did not "
+                     "leave a usable display state\n");
+            gma900_hw_stop(device);
+            return STATUS_DEVICE_NOT_READY;
+        }
+    }
+
+    device->HardwareStarted = TRUE;
     return STATUS_SUCCESS;
 }
 
@@ -260,6 +413,16 @@ NTSTATUS gma900_hw_start(GMA900_DEVICE *device)
     status = gma900_hw_query_device_info(device, &deviceInfo, &children);
     if (!NT_SUCCESS(status)) {
         return status;
+    }
+
+    if (device->Simulated ||
+        deviceInfo.TranslatedResourceList == NULL ||
+        deviceInfo.TranslatedResourceList->Count == 0) {
+        status = gma900_hw_start_simulated(device);
+        if (!NT_SUCCESS(status)) {
+            return status;
+        }
+        return gma900_hw_finish(device);
     }
 
     status = gma900_hw_build_bar_layout(device, &deviceInfo);
@@ -337,66 +500,23 @@ NTSTATUS gma900_hw_start(GMA900_DEVICE *device)
         }
     }
 
-    device->hal.ctx = device;
-    device->hal.read32 = gma900_kmd_read32;
-    device->hal.write32 = gma900_kmd_write32;
-    device->hal.delay_us = gma900_kmd_delay_us;
-    device->hal.log = gma900_kmd_log;
-
-    DbgPrint("gma900: MMIO=%p (%lu KiB, phys %08lx%08lx)\n", device->MmioBase,
-             (unsigned long)(device->MmioSize / 1024),
-             (unsigned long)(device->bars.bar[0].base >> 32),
-             (unsigned long)(device->bars.bar[0].base & 0xFFFFFFFFu));
-    DbgPrint("gma900: GMADR=%p (%lu MiB)\n", device->GmadrBase,
-             (unsigned long)(device->GmadrSize / (1024u * 1024u)));
-
-    gma900_display_read(&device->hal, &device->display);
-
-    for (unsigned pipe = 0; pipe < GMA900_MAX_PIPES; pipe++) {
-        gma900_pipe_describe(&device->display.pipes[pipe], text, sizeof(text));
-        DbgPrint("gma900: pipe %c: %s\n", pipe == 0 ? 'A' : 'B', text);
-        if (device->display.pipes[pipe].enabled &&
-            !gma900_pipe_timing_sane(&device->display.pipes[pipe])) {
-            DbgPrint("gma900: WARN: pipe %c timings look implausible\n",
-                     pipe == 0 ? 'A' : 'B');
-        }
-    }
-
-    DbgPrint("gma900: LVDS en=%u pipe=%d ADPA en=%u panel=%s vgacntrl=%08lx\n",
-             device->display.lvds_enabled ? 1u : 0u,
-             (int)device->display.lvds_pipe,
-             device->display.adpa_enabled ? 1u : 0u,
-             (device->display.pp_status & GMA900_PP_STATUS_ON) != 0 ? "on"
-                                                                   : "off",
-             (unsigned long)device->display.vgacntrl);
-
-    {
-        gma900_mode mode;
-        if (gma900_display_bios_mode(&device->display, &mode)) {
-            DbgPrint("gma900: inherited BIOS mode %ux%u on pipe %c\n",
-                     (unsigned)mode.width, (unsigned)mode.height,
-                     device->display.active_pipe == GMA900_PIPE_A ? 'A' : 'B');
-        } else {
-            DbgPrint("gma900: ERROR: no enabled pipe found, the BIOS did not "
-                     "leave a usable display state\n");
-            gma900_hw_stop(device);
-            return STATUS_DEVICE_NOT_READY;
-        }
-    }
-
-    device->HardwareStarted = TRUE;
-    return STATUS_SUCCESS;
+    return gma900_hw_finish(device);
 }
 
 VOID gma900_hw_stop(GMA900_DEVICE *device)
 {
     if (device->MmioBase != NULL) {
-        MmUnmapIoSpace(device->MmioBase, (SIZE_T)device->MmioSize);
+        if (device->Simulated) {
+            ExFreePoolWithTag(device->MmioBase, GMA900_POOL_TAG);
+        } else {
+            MmUnmapIoSpace(device->MmioBase, (SIZE_T)device->MmioSize);
+        }
         device->MmioBase = NULL;
     }
     if (device->GmadrBase != NULL) {
         MmUnmapIoSpace(device->GmadrBase, (SIZE_T)device->GmadrSize);
         device->GmadrBase = NULL;
     }
+    device->Simulated = FALSE;
     device->HardwareStarted = FALSE;
 }
