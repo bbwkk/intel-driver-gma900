@@ -136,6 +136,9 @@ void gma900_mark_stage(const char *stage, ULONG status)
     if (!gma900_service_key_valid || stage == NULL) {
         return;
     }
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
+        return; /* registry I/O is only legal at PASSIVE_LEVEL */
+    }
     while (stage[length] != '\0' &&
            length + 1 < (ULONG)(sizeof(wide) / sizeof(wide[0]))) {
         wide[length] = (WCHAR)(unsigned char)stage[length];

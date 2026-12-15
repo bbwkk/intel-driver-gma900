@@ -355,6 +355,11 @@ mkdir -p "$BUILD/tools"
 "$MINGW32_CC" -std=c11 -Wall -Wextra -Werror -O2 -D_WIN32_WINNT=0x0601 \
     -c "$ROOT/tools/gma900_uninstall.c" -o "$BUILD/tools/gma900_uninstall.o"
 "$MINGW32_CC" -o "$BUILD/tools/gma900-uninstall.exe" "$BUILD/tools/gma900_uninstall.o"
+"$MINGW32_CC" -std=c11 -Wall -Wextra -Werror -O2 -D_WIN32_WINNT=0x0601 \
+    -c "$ROOT/tools/gma900_report.c" -o "$BUILD/tools/gma900_report.o"
+"$MINGW32_CC" -o "$BUILD/tools/gma900-report.exe" "$BUILD/tools/gma900_report.o" \
+    -lshell32
+info "build/tools/gma900-report.exe ($(stat -c '%s' "$BUILD/tools/gma900-report.exe") bytes)"
 info "build/tools/gma900-diag.exe ($(stat -c '%s' "$BUILD/tools/gma900-diag.exe") bytes)"
 info "build/tools/gma900-bind.exe ($(stat -c '%s' "$BUILD/tools/gma900-bind.exe") bytes)"
 info "build/tools/gma900-pecheck.exe ($(stat -c '%s' "$BUILD/tools/gma900-pecheck.exe") bytes)"
@@ -395,10 +400,12 @@ cp "$BUILD/tools/gma900-diag.exe" "$DIST/gma900-diag.exe"
 cp "$BUILD/tools/gma900-bind.exe" "$DIST/gma900-bind.exe"
 cp "$BUILD/tools/gma900-pecheck.exe" "$DIST/gma900-pecheck.exe"
 cp "$BUILD/tools/gma900-uninstall.exe" "$DIST/gma900-uninstall.exe"
+cp "$BUILD/tools/gma900-report.exe" "$DIST/gma900-report.exe"
 cp "$ROOT"/scripts/windows/*.bat "$DIST/"
 chmod 644 "$DIST/gma900.inf" "$DIST/"*.bat
 chmod 755 "$DIST/gma900.sys" "$DIST/gma900-x64.sys" "$DIST/gma900-diag.exe" \
-    "$DIST/gma900-bind.exe" "$DIST/gma900-pecheck.exe" "$DIST/gma900-uninstall.exe"
+    "$DIST/gma900-bind.exe" "$DIST/gma900-pecheck.exe" "$DIST/gma900-uninstall.exe" \
+    "$DIST/gma900-report.exe"
 
 cat >"$DIST/PREVIEW.txt" <<EOF
 PREVIEW BUILD - WDDM ABI GATE OPEN
@@ -447,11 +454,14 @@ Contents
   gma900-bind.exe   force-binds gma900.inf to the display adapter (newdev API)
   gma900-pecheck.exe checks that every imported symbol exists in ntoskrnl/hal/dxgkrnl
   gma900-uninstall.exe native uninstaller used by the NSIS setup
+  gma900-report.exe  one-click report: diag + logs, packed into a zip
   gma900-setup-$VERSION.exe  graphical installer (recommended)
   install.bat       elevated script installer: testsigning + certificate + pnputil
   uninstall.bat     removes the driver package and the gma900 service
+  gma900-report.exe one-click: diag + logs, packed into gma900-report-*.zip
   collect-logs.bat  gathers BugCheck events, driver/device state and, if
-                    DebugView is next to it, the kernel DbgPrint log
+                    a Windows 7 compatible DebugView is next to it, the
+                    kernel DbgPrint log
   diagnostics.bat   runs gma900-diag.exe and keeps the window open
 
 Install with the graphical installer (recommended)
@@ -565,7 +575,8 @@ EOF
 (
     cd "$DIST"
     sha256sum gma900.sys gma900-x64.sys gma900.inf gma900-diag.exe \
-        gma900-bind.exe gma900-pecheck.exe gma900-uninstall.exe *.bat \
+        gma900-bind.exe gma900-pecheck.exe gma900-uninstall.exe \
+        gma900-report.exe *.bat \
         README-INSTALL.txt PREVIEW.txt >>sha256sums.txt
     if [ -f "gma900-setup-$VERSION.exe" ]; then
         sha256sum "gma900-setup-$VERSION.exe" >>sha256sums.txt
@@ -574,7 +585,7 @@ EOF
 
 ARCHIVE="$DIST/gma900-wddm-$VERSION.tar.gz"
 PACKAGE_FILES=(gma900.sys gma900.inf gma900-diag.exe gma900-bind.exe
-    gma900-pecheck.exe gma900-uninstall.exe install.bat uninstall.bat
+    gma900-pecheck.exe gma900-uninstall.exe gma900-report.exe install.bat uninstall.bat
     collect-logs.bat diagnostics.bat README-INSTALL.txt PREVIEW.txt
     sha256sums.txt)
 if [ -f "$DIST/gma900.cat" ]; then PACKAGE_FILES+=(gma900.cat); fi

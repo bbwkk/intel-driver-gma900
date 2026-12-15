@@ -58,7 +58,7 @@ from there, so `.inf` and code cannot drift apart.
 - **Verified register addresses** — 43 constants from `core/regs.h` are
   machine-checked against the i915 excerpts on every build.
 - **Safe resource validation** — BAR0 = 512 KiB MMIO, BAR1 = 8 bytes I/O,
-  BAR2 = 256 MiB GMADR, BAR3 = 512 KiB GTT; type, size, alignment, overlaps
+  BAR2 = 256 MiB GMADR, BAR3 = 256 KiB GTT; type, size, alignment, overlaps
   and "window above 4 GiB on a 32-bit OS" are all checked.
 - **On-target diagnostics** — `gma900-diag.exe` plus `.bat` scripts for
   install, removal and log collection (including BugCheck and `DbgPrint`).
@@ -190,6 +190,9 @@ also documented in `dist/README-INSTALL.txt`.
   (`Gma900DriverEntryRan`, `Gma900BuildStage`, `Gma900InterfaceVersion`), which
   `gma900-diag.exe` prints under `[driver entry marker]` — proof that the image
   loaded and `DriverEntry` ran, without any debugger;
+- `gma900-report.exe` — **one click**: runs `gma900-diag.exe`, collects the same
+  data as `collect-logs.bat` and packs it into
+  `gma900-report-YYYYMMDD-HHMMSS.zip` next to itself (send that one file).
 - `collect-logs.bat` — writes `systeminfo`, `bcdedit`, BugCheck events
   (Event ID 1001), `pnputil`, `driverquery`, the service configuration and
   the diag output into a timestamped folder. Put `dbgview.exe` (Sysinternals)

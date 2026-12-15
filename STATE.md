@@ -77,7 +77,7 @@ ASan в этой песочнице падает на PIE-бинарниках (
 * `core/bar.h/.c` — декодирование BAR (I/O, mem32/64, prefetch) и проверка
   раскладки 915GM: BAR0 = 512 КиБ MMIO, BAR1 = 8 байт I/O, BAR2 = 256 МиБ
   GMADR (допускается урезание BIOS до ≥ 64 МиБ с предупреждением),
-  BAR3 = 512 КиБ GTT, плюс проверки выравнивания, пересечений окон и
+  BAR3 = 256 КиБ GTT, плюс проверки выравнивания, пересечений окон и
   «окно выше 4 ГиБ на 32-битной ОС».
 * `core/display.h/.c` — снимок состояния, оставленного BIOS: тайминги,
   `PIPESRC`, плоскость, DPLL/FP (сырые значения), LVDS/ADPA, статус питания
@@ -593,6 +593,19 @@ QueryAdapterInfo и VidPN-заглушки с `STATUS_NOT_SUPPORTED`, чтобы
 `Gma900BarErrors`, `Gma900MmioSize`). `gma900-diag.exe` теперь сам пишет
 `diag.txt` рядом с собой; `collect-logs.bat` снова запускает совместимый
 DebugView 4.x (поставил пользователь).
+
+## 6w. Причина 0xC0000182 найдена: GTT = 256 КиБ, а не 512 (2026-12-15)
+
+Лог 12:59 (preview.19): `BAR0 kind 2, base 0xB0080000, size 512K`, `BAR1 IO
+0x1800/8`, `BAR2 0xC0000000/256M`, `BAR validation errors 4096` (1<<12 =
+GTT_SIZE), `BAR describe = "BAR3 (GTT) is smaller than 512 KiB"`.
+Реальный 915G: BAR3 (GTT) = 256 КиБ (1 КиБ на 1 МиБ апертуры; lspci 915G —
+"Region 3: Memory ... [size=256K]"). Константа исправлена на 256 КиБ,
+тест выравнивания поправлен; добавлены замеры BAR3.
+
+Плюс в preview.20: `gma900-report.exe` (одним кликом: diag + логи → zip),
+метки вызовов DDI (query-adapter с типом, is-supported-vidpn и т.д.),
+история печатает и статусы, guard IRQL=PASSIVE в gma900_mark_stage.
 
 ## 7. Ограничения и риски (честно)
 

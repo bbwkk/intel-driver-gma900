@@ -11,7 +11,7 @@
  *   BAR1 : legacy I/O ports, 8 bytes, I/O space
  *   BAR2 : GMADR aperture, 256 MiB on 915GM (BIOS may shrink it, >= 64 MiB
  *          is accepted with a warning), must be aligned to its own size
- *   BAR3 : GTT, 512 KiB
+ *   BAR3 : GTT, 256 KiB (915 family; 1 KiB per MiB of aperture)
  *
  * BAR0/BAR2/BAR3 must not overlap each other: a GMADR/GTT overlap means the
  * firmware did not program the apertures, and mapping them would alias the
