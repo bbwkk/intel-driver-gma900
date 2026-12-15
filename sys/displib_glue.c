@@ -8,8 +8,11 @@
  *
  *   __invalid_parameter  - would terminate the process; a no-op stub is enough
  *                          for the formatting helpers displib uses;
- *   _KeTickCount         - used only to seed the /GS security cookie, so any
- *                          value works.
+ *   _KeTickCount         - not a plain ULONG: the MSVC CRT code loads the
+ *                          symbol and then dereferences it as a pointer to the
+ *                          tick counter.  Defining it as a ULONG made DriverEntry
+ *                          fault at its first instruction (0xC0000005, bugcheck
+ *                          0x7E) inside ___security_init_cookie.
  *
  * Nothing here runs in the gate-closed build.
  */
@@ -34,4 +37,5 @@ void gma900_invalid_parameter(void)
 {
 }
 
-unsigned long gma900_ke_tick_count __asm__("_KeTickCount") = 1;
+static unsigned long gma900_tick_counter = 1;
+unsigned long *gma900_ke_tick_count __asm__("_KeTickCount") = &gma900_tick_counter;

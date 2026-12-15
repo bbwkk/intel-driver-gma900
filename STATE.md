@@ -441,6 +441,20 @@ base address and non-overlapping»); разрыв в 4 КБ = `STATUS_INVALID_IM
 секции идут подряд. Проверка контiguity добавлена в `gma900-pecheck.exe`
 (блок `[image structure]`).
 
+## 6k. Первый BSOD: 0x7E в ___security_init_cookie (2026-12-15)
+
+Наконец образ загрузился (исправление разрывов секций сработало), но
+`DriverEntry` упал с `0x0000007E (0xC0000005, 8AD64017, ...)`. Адрес
+`gma900.sys+0x7017` оказался инструкцией `mov (%eax),%eax` в
+`___security_init_cookie` (секция INIT), куда мы теперь вызываем MSVC-код
+CRT. Код загружает символ `_KeTickCount` и **разыменовывает его как
+указатель**, а наш заглушечный символ был обычным `ULONG` со значением 1 —
+отсюда обращение по адресу 0x1.
+
+Исправлено: `_KeTickCount` объявлен указателем на настоящий счётчик
+(`unsigned long *gma900_ke_tick_count = &gma900_tick_counter`). Вызов
+`___security_init_cookie` в начале `DriverEntry` остаётся.
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё
