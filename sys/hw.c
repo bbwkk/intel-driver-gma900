@@ -269,8 +269,31 @@ NTSTATUS gma900_hw_start(GMA900_DEVICE *device)
 
     gma900_hw_log_bar_layout(device);
 
+    gma900_mark_value("Gma900ResCount",
+                      deviceInfo.TranslatedResourceList != NULL
+                          ? deviceInfo.TranslatedResourceList->Count
+                          : 0);
+    if (deviceInfo.TranslatedResourceList != NULL &&
+        deviceInfo.TranslatedResourceList->Count != 0) {
+        gma900_mark_value(
+            "Gma900ResDescs",
+            deviceInfo.TranslatedResourceList->List[0]
+                .PartialResourceList.Count);
+    }
+    gma900_mark_value("Gma900Bar0Kind", device->bars.bar[0].kind);
+    gma900_mark_value("Gma900Bar0Base", (ULONG)device->bars.bar[0].base);
+    gma900_mark_value("Gma900Bar0Size", (ULONG)device->bars.bar[0].size);
+    gma900_mark_value("Gma900Bar1Kind", device->bars.bar[1].kind);
+    gma900_mark_value("Gma900Bar1Base", (ULONG)device->bars.bar[1].base);
+    gma900_mark_value("Gma900Bar1Size", (ULONG)device->bars.bar[1].size);
+    gma900_mark_value("Gma900Bar2Kind", device->bars.bar[2].kind);
+    gma900_mark_value("Gma900Bar2Base", (ULONG)device->bars.bar[2].base);
+    gma900_mark_value("Gma900Bar2Size", (ULONG)device->bars.bar[2].size);
+
     gma900_bar_validate(&device->bars, sizeof(void *) == 8, &barReport);
     gma900_bar_describe(&barReport, text, sizeof(text));
+    gma900_mark_text("Gma900BarDescribe", text);
+    gma900_mark_value("Gma900BarErrors", (ULONG)barReport.errors);
     if (barReport.errors != 0) {
         DbgPrint("gma900: ERROR: invalid BAR layout: %s\n", text);
         return STATUS_DEVICE_CONFIGURATION_ERROR;
@@ -280,6 +303,7 @@ NTSTATUS gma900_hw_start(GMA900_DEVICE *device)
     }
 
     device->MmioSize = (ULONG)device->bars.bar[0].size;
+    gma900_mark_value("Gma900MmioSize", device->MmioSize);
     if (device->MmioSize < GMA900_MMIO_SIZE) {
         DbgPrint("gma900: ERROR: MMIO window too small (%lu bytes)\n",
                  (unsigned long)device->MmioSize);

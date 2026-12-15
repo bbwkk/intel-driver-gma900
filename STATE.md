@@ -582,6 +582,18 @@ QueryAdapterInfo и VidPN-заглушки с `STATUS_NOT_SUPPORTED`, чтобы
 **перетирает** метку, оставленную `StartDevice`. Введена история этапов:
 `Gma900StageSeq`, `Gma900H01..`, `Gma900HS01..`; diag печатает `history NN`.
 
+## 6v. История: `start-fail 0xC0000182` после успешного device info (2026-12-15)
+
+История (preview.18): `add-device` → `start-enter` → `start-fail 3221225858`
+(0xC0000182) в двух запусках; device info/PDO/resource list ненулевые,
+`IoGetDeviceProperty status 0`, hardware ID ok. Значит, падение уже после
+чтения ID: BAR layout, `gma900_bar_validate` (errors) или размер MMIO.
+В preview.19 добавлены замеры BAR (`Gma900ResCount/ResDescs`,
+`Gma900Bar0/1/2Kind/Base/Size`, `Gma900BarDescribe` текстом,
+`Gma900BarErrors`, `Gma900MmioSize`). `gma900-diag.exe` теперь сам пишет
+`diag.txt` рядом с собой; `collect-logs.bat` снова запускает совместимый
+DebugView 4.x (поставил пользователь).
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё

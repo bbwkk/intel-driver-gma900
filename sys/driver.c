@@ -177,6 +177,45 @@ void gma900_mark_stage(const char *stage, ULONG status)
     ZwClose(key);
 }
 
+/* Write an ASCII diagnostic text into an arbitrary REG_SZ value. */
+void gma900_mark_text(const char *name, const char *text)
+{
+    OBJECT_ATTRIBUTES attributes;
+    UNICODE_STRING value_name;
+    HANDLE key = NULL;
+    WCHAR wide_name[64];
+    WCHAR wide_text[256];
+    ULONG name_length = 0;
+    ULONG text_length = 0;
+
+    if (!gma900_service_key_valid || name == NULL || text == NULL) {
+        return;
+    }
+    while (name[name_length] != '\0' &&
+           name_length + 1 < (ULONG)(sizeof(wide_name) / sizeof(wide_name[0]))) {
+        wide_name[name_length] = (WCHAR)(unsigned char)name[name_length];
+        name_length++;
+    }
+    wide_name[name_length] = L'\0';
+    while (text[text_length] != '\0' &&
+           text_length + 1 < (ULONG)(sizeof(wide_text) / sizeof(wide_text[0]))) {
+        wide_text[text_length] = (WCHAR)(unsigned char)text[text_length];
+        text_length++;
+    }
+    wide_text[text_length] = L'\0';
+
+    InitializeObjectAttributes(&attributes, &gma900_service_key_string,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL,
+                               NULL);
+    if (!NT_SUCCESS(ZwOpenKey(&key, KEY_SET_VALUE, &attributes))) {
+        return;
+    }
+    RtlInitUnicodeString(&value_name, wide_name);
+    ZwSetValueKey(key, &value_name, 0, REG_SZ, wide_text,
+                  (ULONG)((text_length + 1) * sizeof(WCHAR)));
+    ZwClose(key);
+}
+
 void gma900_mark_value(const char *name, ULONG value)
 {
     OBJECT_ATTRIBUTES attributes;

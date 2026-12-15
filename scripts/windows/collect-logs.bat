@@ -48,13 +48,16 @@ echo Collecting into:
 echo   %OUT%
 echo.
 
-rem DbgPrint capture is optional. DebugView is NOT started automatically any
-rem more: recent Sysinternals builds need Windows 8 API sets and fail on
-rem Windows 7. The driver writes its stage markers to the service key and
-rem gma900-diag.exe prints them; that is enough for the usual diagnostics.
+rem DbgPrint capture is optional. DebugView 4.x runs on Windows 7; the 5.x
+rem builds need Windows 8 API sets and cannot start. If a compatible
+rem dbgview.exe is next to this script it is started in kernel capture mode.
 if exist dbgview.exe (
-  echo   dbgview.exe found: it is NOT started automatically
-  echo   run a Windows 7 compatible build by hand if DbgPrint is needed
+  echo   starting dbgview.exe in kernel capture mode ...
+  start "" dbgview.exe /accepteula /k /l "%OUT%\dbgview.log"
+  timeout /t 5 >nul
+) else (
+  echo   dbgview.exe not found: DbgPrint capture skipped
+  echo   the stage markers in the registry - gma900-diag.exe - are still collected
 )
 echo.
 
@@ -85,6 +88,10 @@ if exist gma900-diag.exe (
   echo   gma900-diag.exe not found, skipping
 )
 
+if exist dbgview.exe (
+  timeout /t 5 >nul
+  taskkill /im dbgview.exe /f >nul 2>&1
+)
 echo.
 echo Done. Copy this folder back to the development machine:
 echo   %OUT%
