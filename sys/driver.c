@@ -184,6 +184,11 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject,
     initializationData.DxgkDdiStartDevice = DxgkDdiStartDevice;
     initializationData.DxgkDdiStopDevice = DxgkDdiStopDevice;
     initializationData.DxgkDdiRemoveDevice = DxgkDdiRemoveDevice;
+    initializationData.DxgkDdiDispatchIoRequest = DxgkDdiDispatchIoRequest;
+    initializationData.DxgkDdiInterruptRoutine = DxgkDdiInterruptRoutine;
+    initializationData.DxgkDdiDpcRoutine = DxgkDdiDpcRoutine;
+    initializationData.DxgkDdiSetPowerState = DxgkDdiSetPowerState;
+    initializationData.DxgkDdiResetDevice = DxgkDdiResetDevice;
     initializationData.DxgkDdiUnload = DxgkDdiUnload;
     initializationData.DxgkDdiQueryChildRelations = DxgkDdiQueryChildRelations;
     initializationData.DxgkDdiQueryChildStatus = DxgkDdiQueryChildStatus;
@@ -192,6 +197,21 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject,
     initializationData.DxgkDdiEnumVidPnCofuncModality =
         DxgkDdiEnumVidPnCofuncModality;
     initializationData.DxgkDdiCommitVidPn = DxgkDdiCommitVidPn;
+    initializationData.DxgkDdiQueryAdapterInfo = DxgkDdiQueryAdapterInfo;
+    initializationData.DxgkDdiIsSupportedVidPn = DxgkDdiIsSupportedVidPn;
+    initializationData.DxgkDdiRecommendFunctionalVidPn =
+        DxgkDdiRecommendFunctionalVidPn;
+    initializationData.DxgkDdiSetVidPnSourceAddress =
+        DxgkDdiSetVidPnSourceAddress;
+    initializationData.DxgkDdiSetVidPnSourceVisibility =
+        DxgkDdiSetVidPnSourceVisibility;
+    initializationData.DxgkDdiUpdateActiveVidPnPresentPath =
+        DxgkDdiUpdateActiveVidPnPresentPath;
+    initializationData.DxgkDdiRecommendMonitorModes =
+        DxgkDdiRecommendMonitorModes;
+    initializationData.DxgkDdiRecommendVidPnTopology =
+        DxgkDdiRecommendVidPnTopology;
+    initializationData.DxgkDdiGetScanLine = DxgkDdiGetScanLine;
 
 #if GMA900_WDDM_ABI_CONFIRMED
     DbgPrint("gma900: calling DxgkInitialize (WDDM 1.1, interface %04x)\n",
