@@ -378,7 +378,7 @@ NTSTATUS NTAPI DxgkDdiAddDevice(PDEVICE_OBJECT pPhysicalDeviceObject,
     DbgPrint("gma900: AddDevice pdo=%p context=%p\n", pPhysicalDeviceObject,
              device);
     *ppDeviceContext = device;
-    gma900_mark_stage("add-device", 0);
+    gma900_mark_stage("add-device", (ULONG)(ULONG_PTR)device);
     return STATUS_SUCCESS;
 }
 
@@ -392,6 +392,9 @@ NTSTATUS NTAPI DxgkDdiStartDevice(PVOID hAdapter,
     NTSTATUS status;
 
     UNREFERENCED_PARAMETER(pDxgkStartInfo);
+
+    /* First thing a failing start can leave behind: the raw arguments. */
+    gma900_mark_stage("start-called", (ULONG)(ULONG_PTR)hAdapter);
 
     if (device == NULL || pDxgkInterface == NULL ||
         pNumberOfVideoPresentSources == NULL || pNumberOfChildren == NULL) {
@@ -430,7 +433,7 @@ NTSTATUS NTAPI DxgkDdiStopDevice(PVOID hAdapter)
 {
     GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
 
-    gma900_mark_stage("stop-device", 0);
+    gma900_mark_stage("stop-device", (ULONG)(ULONG_PTR)device);
 
     if (device == NULL) {
         return STATUS_INVALID_PARAMETER;
@@ -450,7 +453,7 @@ NTSTATUS NTAPI DxgkDdiRemoveDevice(PVOID pDeviceContext)
     }
 
     DbgPrint("gma900: RemoveDevice pdo=%p\n", device->PhysicalDeviceObject);
-    gma900_mark_stage("remove-device", 0);
+    gma900_mark_stage("remove-device", (ULONG)(ULONG_PTR)device);
     gma900_hw_stop(device);
     ExFreePoolWithTag(device, GMA900_POOL_TAG);
     return STATUS_SUCCESS;

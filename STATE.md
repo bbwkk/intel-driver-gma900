@@ -650,6 +650,24 @@ LVDS «Polled» и VGA «None» вместо «AlwaysConnected»/«Polled». И�
 mark_value/mark_text, метки `child-status` на входе (type<<8|uid),
 `dispatch-io`, `set-power`, `remove-device`.
 
+## 7b. Локальная Windows 7 x86 (VM) как тестовый стенд (2026-12-15)
+
+В окружении появилась VM Windows 7 x86: обмен файлами `<host-share>\...`
+(= <share>) и управление VNC через `<share>/scripts/win_ctl.py`
+(super-r → Run dialog, `cmd /c ...` без Security Warning). Установка пакета,
+`pnputil -a` + `gma900-bind.exe "PCI\VEN_1234&DEV_1111"` проходят,
+DriverEntry и регистрация в dxgkrnl выполняются, но после
+`DxgkDdiAddDevice` dxgkrnl вызывает `DxgkDdiRemoveDevice` **без**
+`DxgkDdiStartDevice` — и для root-перечислимого устройства
+(`gma900-rootdev.exe`), и для QEMU stdvga. Причина в dxgkrnl пока не найдена;
+REA/Ghidra на dxgkrnl.sys падает по памяти (cgroup 1.5 ГБ).
+
+Добавлено для VM: имитация регистров при отсутствии PCI-ресурсов
+(`Gma900Simulated`, 1280x800 LVDS на pipe A), привязка к «чужому» PCI ID
+(симуляция), `gma900-rootdev.exe`, `gma900-bind.exe <hwid>`, метки
+`start-called` (сырые аргументы), `add-device`/`remove-device` со значением
+контекста.
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё

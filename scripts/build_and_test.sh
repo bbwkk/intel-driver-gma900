@@ -359,6 +359,11 @@ mkdir -p "$BUILD/tools"
     -c "$ROOT/tools/gma900_report.c" -o "$BUILD/tools/gma900_report.o"
 "$MINGW32_CC" -o "$BUILD/tools/gma900-report.exe" "$BUILD/tools/gma900_report.o" \
     -lshell32
+"$MINGW32_CC" -std=c11 -Wall -Wextra -Werror -O2 -D_WIN32_WINNT=0x0601 \
+    -c "$ROOT/tools/gma900_rootdev.c" -o "$BUILD/tools/gma900_rootdev.o"
+"$MINGW32_CC" -o "$BUILD/tools/gma900-rootdev.exe" "$BUILD/tools/gma900_rootdev.o" \
+    -lsetupapi
+info "build/tools/gma900-rootdev.exe ($(stat -c '%s' "$BUILD/tools/gma900-rootdev.exe") bytes)"
 info "build/tools/gma900-report.exe ($(stat -c '%s' "$BUILD/tools/gma900-report.exe") bytes)"
 info "build/tools/gma900-diag.exe ($(stat -c '%s' "$BUILD/tools/gma900-diag.exe") bytes)"
 info "build/tools/gma900-bind.exe ($(stat -c '%s' "$BUILD/tools/gma900-bind.exe") bytes)"
@@ -401,11 +406,12 @@ cp "$BUILD/tools/gma900-bind.exe" "$DIST/gma900-bind.exe"
 cp "$BUILD/tools/gma900-pecheck.exe" "$DIST/gma900-pecheck.exe"
 cp "$BUILD/tools/gma900-uninstall.exe" "$DIST/gma900-uninstall.exe"
 cp "$BUILD/tools/gma900-report.exe" "$DIST/gma900-report.exe"
+cp "$BUILD/tools/gma900-rootdev.exe" "$DIST/gma900-rootdev.exe"
 cp "$ROOT"/scripts/windows/*.bat "$DIST/"
 chmod 644 "$DIST/gma900.inf" "$DIST/"*.bat
 chmod 755 "$DIST/gma900.sys" "$DIST/gma900-x64.sys" "$DIST/gma900-diag.exe" \
     "$DIST/gma900-bind.exe" "$DIST/gma900-pecheck.exe" "$DIST/gma900-uninstall.exe" \
-    "$DIST/gma900-report.exe"
+    "$DIST/gma900-report.exe" "$DIST/gma900-rootdev.exe"
 
 cat >"$DIST/PREVIEW.txt" <<EOF
 PREVIEW BUILD - WDDM ABI GATE OPEN
@@ -455,6 +461,7 @@ Contents
   gma900-pecheck.exe checks that every imported symbol exists in ntoskrnl/hal/dxgkrnl
   gma900-uninstall.exe native uninstaller used by the NSIS setup
   gma900-report.exe  one-click report: diag + logs, packed into a zip
+  gma900-rootdev.exe creates a root-enumerated GMA 900 test device (VM testing)
   gma900-setup-$VERSION.exe  graphical installer (recommended)
   install.bat       elevated script installer: testsigning + certificate + pnputil
   uninstall.bat     removes the driver package and the gma900 service
@@ -585,7 +592,8 @@ EOF
 
 ARCHIVE="$DIST/gma900-wddm-$VERSION.tar.gz"
 PACKAGE_FILES=(gma900.sys gma900.inf gma900-diag.exe gma900-bind.exe
-    gma900-pecheck.exe gma900-uninstall.exe gma900-report.exe install.bat uninstall.bat
+    gma900-pecheck.exe gma900-uninstall.exe gma900-report.exe
+    gma900-rootdev.exe install.bat uninstall.bat
     collect-logs.bat diagnostics.bat README-INSTALL.txt PREVIEW.txt
     sha256sums.txt)
 if [ -f "$DIST/gma900.cat" ]; then PACKAGE_FILES+=(gma900.cat); fi

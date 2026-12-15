@@ -53,6 +53,7 @@ typedef struct _GMA900_DEVICE {
     gma900_display_state display;
 
     BOOLEAN HardwareStarted;
+    BOOLEAN Simulated; /* MMIO is a pool buffer (root-enumerated test device) */
 } GMA900_DEVICE;
 
 /* sys/displib_glue.c: randomise the /GS security cookie before any code
