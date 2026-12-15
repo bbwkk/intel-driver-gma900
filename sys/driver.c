@@ -128,6 +128,35 @@ void gma900_mark_stage(const char *stage, ULONG status)
     ZwClose(key);
 }
 
+void gma900_mark_value(const char *name, ULONG value)
+{
+    OBJECT_ATTRIBUTES attributes;
+    UNICODE_STRING value_name;
+    HANDLE key = NULL;
+    WCHAR wide[64];
+    ULONG length = 0;
+
+    if (!gma900_service_key_valid || name == NULL) {
+        return;
+    }
+    while (name[length] != '\0' &&
+           length + 1 < (ULONG)(sizeof(wide) / sizeof(wide[0]))) {
+        wide[length] = (WCHAR)(unsigned char)name[length];
+        length++;
+    }
+    wide[length] = L'\0';
+
+    InitializeObjectAttributes(&attributes, &gma900_service_key_string,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL,
+                               NULL);
+    if (!NT_SUCCESS(ZwOpenKey(&key, KEY_SET_VALUE, &attributes))) {
+        return;
+    }
+    RtlInitUnicodeString(&value_name, wide);
+    ZwSetValueKey(key, &value_name, 0, REG_DWORD, &value, sizeof(value));
+    ZwClose(key);
+}
+
 NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject,
                            PUNICODE_STRING RegistryPath)
 {
