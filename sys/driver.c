@@ -20,6 +20,12 @@
 
 static const char gma900_driver_tag[] = "gma900 WDDM 1.1 skeleton (Win7 x86)";
 
+/* Service key path, remembered so later stages (DDIs called by dxgkrnl) can
+ * record how far initialisation got. */
+static WCHAR gma900_service_key[256];
+static UNICODE_STRING gma900_service_key_string;
+static BOOLEAN gma900_service_key_valid;
+
 /*
  * Record in the service key that DriverEntry actually ran and which build
  * stage it is.  DbgPrint can only be seen in a kernel debugger, and the
@@ -70,6 +76,56 @@ static void gma900_record_entry_marker(PUNICODE_STRING registry_path)
     }
 
     ZwClose(key);
+
+    if (registry_path->Length < sizeof(gma900_service_key) &&
+        registry_path->Length / sizeof(WCHAR) <
+            sizeof(gma900_service_key) / sizeof(WCHAR)) {
+        ULONG chars = registry_path->Length / sizeof(WCHAR);
+        ULONG i;
+        for (i = 0; i < chars; i++) {
+            gma900_service_key[i] = registry_path->Buffer[i];
+        }
+        gma900_service_key[chars] = L'\0';
+        RtlInitUnicodeString(&gma900_service_key_string, gma900_service_key);
+        gma900_service_key_valid = TRUE;
+    }
+}
+
+/*
+ * Record the last stage the driver reached and its NTSTATUS in the service
+ * key.  gma900-diag.exe prints both, which is how DriverEntry/DxgkInitialize
+ * and the first DDI calls are visible without a kernel debugger.
+ */
+void gma900_mark_stage(const char *stage, ULONG status)
+{
+    OBJECT_ATTRIBUTES attributes;
+    UNICODE_STRING value_name;
+    HANDLE key = NULL;
+    WCHAR wide[64];
+    ULONG length = 0;
+
+    if (!gma900_service_key_valid || stage == NULL) {
+        return;
+    }
+    while (stage[length] != '\0' &&
+           length + 1 < (ULONG)(sizeof(wide) / sizeof(wide[0]))) {
+        wide[length] = (WCHAR)(unsigned char)stage[length];
+        length++;
+    }
+    wide[length] = L'\0';
+
+    InitializeObjectAttributes(&attributes, &gma900_service_key_string,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL,
+                               NULL);
+    if (!NT_SUCCESS(ZwOpenKey(&key, KEY_SET_VALUE, &attributes))) {
+        return;
+    }
+    RtlInitUnicodeString(&value_name, L"Gma900Stage");
+    ZwSetValueKey(key, &value_name, 0, REG_SZ, wide,
+                  (ULONG)((length + 1) * sizeof(WCHAR)));
+    RtlInitUnicodeString(&value_name, L"Gma900StageStatus");
+    ZwSetValueKey(key, &value_name, 0, REG_DWORD, &status, sizeof(status));
+    ZwClose(key);
 }
 
 NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject,
@@ -113,10 +169,12 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject,
              (unsigned)initializationData.Version);
     status = DxgkInitialize(DriverObject, RegistryPath, &initializationData);
     if (!NT_SUCCESS(status)) {
+        gma900_mark_stage("dxgk-init-fail", (ULONG)status);
         DbgPrint("gma900: ERROR: DxgkInitialize failed %08lx\n",
                  (unsigned long)status);
         return status;
     }
+    gma900_mark_stage("dxgk-init-ok", 0);
     DbgPrint("gma900: DxgkInitialize succeeded\n");
     return STATUS_SUCCESS;
 #else
@@ -158,6 +216,7 @@ NTSTATUS NTAPI DxgkDdiAddDevice(PDEVICE_OBJECT pPhysicalDeviceObject,
     DbgPrint("gma900: AddDevice pdo=%p context=%p\n", pPhysicalDeviceObject,
              device);
     *ppDeviceContext = device;
+    gma900_mark_stage("add-device", 0);
     return STATUS_SUCCESS;
 }
 
@@ -179,6 +238,7 @@ NTSTATUS NTAPI DxgkDdiStartDevice(PVOID hAdapter,
 
     device->Interface = pDxgkInterface;
     device->DxgkDeviceHandle = pDxgkInterface->DeviceHandle;
+    gma900_mark_stage("start-enter", 0);
 
     DbgPrint("gma900: StartDevice interface version %04x size %lu\n",
              (unsigned)pDxgkInterface->Version,
@@ -186,11 +246,13 @@ NTSTATUS NTAPI DxgkDdiStartDevice(PVOID hAdapter,
 
     status = gma900_hw_start(device);
     if (!NT_SUCCESS(status)) {
+        gma900_mark_stage("start-fail", (ULONG)status);
         DbgPrint("gma900: ERROR: hardware start failed %08lx\n",
                  (unsigned long)status);
         gma900_hw_stop(device);
         return status;
     }
+    gma900_mark_stage("start-ok", 0);
 
     /* One video present source: both LVDS and VGA are driven from pipe A/B
      * through the same overlay/cursor engine on this generation. */

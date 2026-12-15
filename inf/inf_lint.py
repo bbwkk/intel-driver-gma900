@@ -115,24 +115,29 @@ def project_version() -> str | None:
 
 
 def driver_version() -> str | None:
-    """Four-part Windows version derived from VERSION.
+    """Four-part Windows driver version in the required WDDM layout.
 
-    The fourth component makes every preview build a distinct driver version:
-    1.3.0-preview.6 -> 1.3.0.6, 1.3.0-preview -> 1.3.0.0, 1.3.0 -> 1.3.0.0.
-    Without it Windows keeps the previously staged package because the rank
-    (date + version) is identical, which is exactly what happened with the
-    1.3.0-preview.x builds (DriverVer stayed 1.3.0.0).
+    Display drivers must use A.BB.CC.DDDD: A=8 for WDDM 1.1 on Windows 7,
+    BB=15 for the DX10 DDI set; CC and DDDD are free.  dxgkrnl checks the KMD's
+    VERSIONINFO against this and DxgkInitialize fails with
+    STATUS_REVISION_MISMATCH (0xC0000059 -> SCM error 1306) otherwise.
+
+    Mapping from the SemVer VERSION: CC = major*100 + minor,
+    DDDD = patch*100 + preview number (so every preview is distinct and
+    Windows replaces the old package).
     """
     value = project_version()
     if value is None:
         return None
     base, _, prerelease = value.partition("-")
-    fourth = 0
+    parts = base.split(".")
+    major, minor, patch = int(parts[0]), int(parts[1]), int(parts[2])
+    preview = 0
     if prerelease:
         last = prerelease.rsplit(".", 1)[-1]
         if last.isdigit():
-            fourth = int(last)
-    return f"{base}.{fourth}"
+            preview = int(last)
+    return f"8.15.{major * 100 + minor}.{patch * 100 + preview}"
 
 
 def supported_device_ids() -> list[int]:

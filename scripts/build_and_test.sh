@@ -41,6 +41,29 @@ if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)
     exit 1
 fi
 
+# Display drivers must use the WDDM file version layout A.BB.CC.DDDD, where
+# A=8 for WDDM 1.1 on Windows 7 and BB is the DDI version (15 for the DX10 DDI
+# set).  dxgkrnl checks it and DxgkInitialize returns STATUS_REVISION_MISMATCH
+# (0xC0000059, SCM error 1306) for anything else.  The INF DriverVer and the
+# KMD's VERSIONINFO resource must carry exactly these four numbers.
+BASE_VERSION="${VERSION%%-*}"
+IFS=. read -r VER_MAJOR VER_MINOR VER_PATCH <<<"$BASE_VERSION"
+PREVIEW_NUMBER=0
+case "$VERSION" in
+    *-*)
+        PRERELEASE_PART="${VERSION#*-}"
+        LAST_PART="${PRERELEASE_PART##*.}"
+        case "$LAST_PART" in
+            ''|*[!0-9]*) PREVIEW_NUMBER=0 ;;
+            *) PREVIEW_NUMBER="$LAST_PART" ;;
+        esac
+        ;;
+esac
+DRIVER_VERSION_CC=$((VER_MAJOR * 100 + VER_MINOR))
+DRIVER_VERSION_DDDD=$((VER_PATCH * 100 + PREVIEW_NUMBER))
+DRIVER_VERSION_NUM="8.15.$DRIVER_VERSION_CC.$DRIVER_VERSION_DDDD"
+DRIVER_VERSION_COMMA="8,15,$DRIVER_VERSION_CC,$DRIVER_VERSION_DDDD"
+
 STEP_LOG="$BUILD/steps.log"
 
 if [ -t 1 ]; then
@@ -206,6 +229,46 @@ build_driver() { # build_driver <arch> <cc> <dlltool> <entry> <outdir> <gate>
             -o "$objdir/core_$(basename "${src%.c}").o"
     done
 
+    # VERSIONINFO resource: dxgkrnl's driver-version check reads it, and the
+    # numbers must equal the INF DriverVer (WDDM layout, A=8, BB=15).
+    cat >"$objdir/version.rc" <<EOF
+1 VERSIONINFO
+FILEVERSION $DRIVER_VERSION_COMMA
+PRODUCTVERSION $DRIVER_VERSION_COMMA
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "bbwk"
+            VALUE "FileDescription", "gma900 WDDM 1.1 display driver"
+            VALUE "FileVersion", "$DRIVER_VERSION_NUM"
+            VALUE "InternalName", "gma900.sys"
+            VALUE "OriginalFilename", "gma900.sys"
+            VALUE "ProductName", "gma900 WDDM driver"
+            VALUE "ProductVersion", "$DRIVER_VERSION_NUM"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
+EOF
+    local windres
+    if [ "$arch" = "x64" ]; then
+        windres="$TOOLCHAIN/sysroot/usr/bin/x86_64-w64-mingw32-windres"
+    else
+        windres="$TOOLCHAIN/sysroot/usr/bin/i686-w64-mingw32-windres"
+    fi
+    "$windres" -c 1252 -O coff "$objdir/version.rc" \
+        -o "$objdir/version_rc.o" || die "windres failed"
+
     local wdk_libs="${WDK_LIBS:-$ROOT/.toolchain/wdklibs}"
     local link_libs=(-L"$implibdir" -lntoskrnl -lhal)
     if [ "$gate" = "1" ]; then
@@ -237,7 +300,9 @@ build_driver() { # build_driver <arch> <cc> <dlltool> <entry> <outdir> <gate>
     "$cc" -shared -nostdlib -Wl,--subsystem,native \
         -Wl,--entry,"$entry" "${fixup[@]}" -Wl,--kill-at \
         -Wl,--exclude-all-symbols \
-        -o "$outdir/gma900.sys" "$objdir"/*.o "$exports_def" "${link_libs[@]}"
+        -Wl,--major-image-version=8 -Wl,--minor-image-version=15 \
+        -o "$outdir/gma900.sys" "$objdir"/*.o \
+        "$exports_def" "${link_libs[@]}"
 
     # GNU ld places the MSVC .sxdata section below the image base (invalid
     # PE layout) and keeps GCC unwind frames that a driver does not need.
@@ -483,17 +548,6 @@ chmod 644 "$DIST/README-INSTALL.txt"
 
 step "build Windows installer (NSIS)"
 if command -v makensis >/dev/null 2>&1; then
-    DRIVER_VERSION_NUM="$(printf '%s' "$VERSION" | sed 's/-.*//').0"
-    case "$VERSION" in
-        *-*)
-            PRERELEASE="${VERSION#*-}"
-            PRERELEASE_NUM="${PRERELEASE##*.}"
-            case "$PRERELEASE_NUM" in
-                ''|*[!0-9]*) PRERELEASE_NUM=0 ;;
-            esac
-            DRIVER_VERSION_NUM="$(printf '%s' "$VERSION" | sed 's/-.*//').$PRERELEASE_NUM"
-            ;;
-    esac
     makensis -V2 -INPUTCHARSET UTF8 -DDIST="$DIST" \
         -DPRODUCT_VERSION="$VERSION" -DDRIVER_VERSION="$DRIVER_VERSION_NUM" \
         -DOUTFILE="$DIST/gma900-setup-$VERSION.exe" "$ROOT/installer/gma900.nsi" \

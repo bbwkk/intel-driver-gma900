@@ -65,6 +65,7 @@ NTSTATUS NTAPI DxgkDdiQueryChildRelations(
                       D3DKMDT_VOT_HD15);
 
     DbgPrint("gma900: QueryChildRelations -> LVDS(uid 0) + VGA(uid 1)\n");
+    gma900_mark_stage("child-relations", 0);
     return STATUS_SUCCESS;
 }
 
@@ -137,6 +138,7 @@ NTSTATUS NTAPI DxgkDdiEnumVidPnCofuncModality(IN const HANDLE hAdapter,
     } else {
         DbgPrint("gma900: EnumVidPnCofuncModality: no inherited mode\n");
     }
+    gma900_mark_stage("vidpn-enum", 0);
     return STATUS_SUCCESS;
 }
 
@@ -152,5 +154,6 @@ NTSTATUS NTAPI DxgkDdiCommitVidPn(IN const HANDLE hAdapter,
     /* Stage 1 must not reprogram the chip; accepting the commit keeps the
      * BIOS mode and avoids a mode set that the driver cannot undo yet. */
     DbgPrint("gma900: CommitVidPn (no hardware change in Stage 1)\n");
+    gma900_mark_stage("vidpn-commit", 0);
     return STATUS_SUCCESS;
 }
