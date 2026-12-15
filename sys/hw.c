@@ -162,6 +162,7 @@ static bool gma900_hw_read_hardware_id(const DXGK_DEVICE_INFO *deviceInfo,
     status = IoGetDeviceProperty(
         deviceInfo->PhysicalDeviceObject, DevicePropertyHardwareID,
         (ULONG)sizeof(buffer) - (ULONG)sizeof(WCHAR), buffer, &length);
+    gma900_mark_value("Gma900HwidStatus", (ULONG)status);
     if (!NT_SUCCESS(status)) {
         return false;
     }
@@ -187,6 +188,9 @@ static NTSTATUS gma900_hw_query_device_info(GMA900_DEVICE *device,
         return STATUS_INVALID_PARAMETER;
     }
 
+    gma900_mark_value("Gma900IfaceSize", dxgkInterface->Size);
+    gma900_mark_value("Gma900IfaceVersion", dxgkInterface->Version);
+
     RtlZeroMemory(deviceInfo, sizeof(*deviceInfo));
     status = dxgkInterface->DxgkCbGetDeviceInformation(device->DxgkDeviceHandle,
                                                        deviceInfo);
@@ -195,16 +199,28 @@ static NTSTATUS gma900_hw_query_device_info(GMA900_DEVICE *device,
                  (unsigned long)status);
         return status;
     }
+    gma900_mark_value("Gma900DevInfoCtx",
+                      (ULONG)(ULONG_PTR)deviceInfo->MiniportDeviceContext);
+    gma900_mark_value("Gma900DevInfoPdo",
+                      (ULONG)(ULONG_PTR)deviceInfo->PhysicalDeviceObject);
+    gma900_mark_value("Gma900DevInfoResList",
+                      (ULONG)(ULONG_PTR)deviceInfo->TranslatedResourceList);
 
     {
         char hardware_id[256];
         gma900_pci_id_info ids;
 
-        if (!gma900_hw_read_hardware_id(deviceInfo, hardware_id,
-                                        sizeof(hardware_id)) ||
-            !gma900_pci_parse_hardware_id(hardware_id, &ids)) {
-            DbgPrint("gma900: ERROR: cannot read/parse the PCI hardware ID\n");
-            return STATUS_DEVICE_CONFIGURATION_ERROR;
+        {
+            bool hwid_ok =
+                gma900_hw_read_hardware_id(deviceInfo, hardware_id,
+                                           sizeof(hardware_id)) &&
+                gma900_pci_parse_hardware_id(hardware_id, &ids);
+            gma900_mark_value("Gma900HwidOk", hwid_ok ? 1u : 0u);
+            if (!hwid_ok) {
+                DbgPrint("gma900: ERROR: cannot read/parse the PCI hardware "
+                         "ID\n");
+                return STATUS_DEVICE_CONFIGURATION_ERROR;
+            }
         }
 
         DbgPrint("gma900: hardware ID %s\n", hardware_id);

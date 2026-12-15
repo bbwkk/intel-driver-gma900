@@ -535,6 +535,16 @@ QueryAdapterInfo и VidPN-заглушки с `STATUS_NOT_SUPPORTED`, чтобы
 нет; установка произошла после старта системы (boot 10:31, pnputil 10:42),
 поэтому адаптер не был перезапущен с новым драйвером — нужна перезагрузка.
 
+## 6r. `start-fail 0xC0000182` — нет device info (2026-12-15)
+
+После перезагрузки: `stage start-fail`, `stage status 3221225858 = 0xC0000182`
+(STATUS_DEVICE_CONFIGURATION_ERROR), `DriverEntry` и регистрация в порядке.
+`gma900_hw_start` возвращает этот код, когда `DxgkCbGetDeviceInformation`
+не заполнила `DXGK_DEVICE_INFO` (PDO NULL) или не удался
+`IoGetDeviceProperty(DevicePropertyHardwareID)`. Добавлены маркеры:
+`Gma900IfaceSize/Version`, `Gma900DevInfoCtx/Pdo/ResList`, `Gma900HwidStatus`,
+чтобы отличить эти два случая.
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё

@@ -199,6 +199,20 @@ static void dump_entry_marker(void)
                     "pfn result 0x1052");
     print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900PfnChosen",
                     "pfn chosen");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900IfaceSize",
+                    "DXGKRNL_INTERFACE size");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900IfaceVersion",
+                    "DXGKRNL_INTERFACE version");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900DevInfoCtx",
+                    "device info context");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900DevInfoPdo",
+                    "device info PDO");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900DevInfoResList",
+                    "device info resource list");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900HwidStatus",
+                    "IoGetDeviceProperty status");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900HwidOk",
+                    "hardware ID read+parse ok");
     {
         DWORD version = 0;
         DWORD version_size = sizeof(version);
