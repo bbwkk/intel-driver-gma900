@@ -189,7 +189,7 @@ const char *gma900_bar_bit_name(uint32_t bit)
     case GMA900_BAR_ERR_GTT_KIND:
         return "BAR3 (GTT) is not memory space";
     case GMA900_BAR_ERR_GTT_SIZE:
-        return "BAR3 (GTT) is smaller than 512 KiB";
+        return "BAR3 (GTT) is smaller than 256 KiB";
     case GMA900_BAR_ERR_GTT_ALIGN:
         return "BAR3 (GTT) base is not aligned to its size";
     case GMA900_BAR_ERR_OVERLAP:

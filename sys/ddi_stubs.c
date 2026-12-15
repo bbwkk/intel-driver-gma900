@@ -65,8 +65,14 @@ VOID NTAPI DxgkDdiResetDevice(PVOID hAdapter)
 
 NTSTATUS NTAPI DxgkDdiQueryAdapterInfo(PVOID hAdapter, PVOID pQueryAdapterInfo)
 {
+    ULONG type = 0xFFFFFFFFu;
+
     UNREFERENCED_PARAMETER(hAdapter);
-    UNREFERENCED_PARAMETER(pQueryAdapterInfo);
+    if (pQueryAdapterInfo != NULL) {
+        /* DXGKARG_QUERYADAPTERINFO: pDriverData (pointer), then Type (ULONG). */
+        type = *(const ULONG *)((const char *)pQueryAdapterInfo + sizeof(PVOID));
+    }
+    gma900_mark_stage("query-adapter", type);
     return STATUS_NOT_SUPPORTED;
 }
 
@@ -76,6 +82,7 @@ NTSTATUS NTAPI DxgkDdiIsSupportedVidPn(PVOID hAdapter,
     UNREFERENCED_PARAMETER(hAdapter);
     UNREFERENCED_PARAMETER(pIsSupportedVidPn);
     return STATUS_NOT_SUPPORTED;
+    gma900_mark_stage("is-supported-vidpn", 0);
 }
 
 NTSTATUS NTAPI DxgkDdiRecommendFunctionalVidPn(PVOID hAdapter,
@@ -84,6 +91,7 @@ NTSTATUS NTAPI DxgkDdiRecommendFunctionalVidPn(PVOID hAdapter,
     UNREFERENCED_PARAMETER(hAdapter);
     UNREFERENCED_PARAMETER(pRecommendFunctionalVidPn);
     return STATUS_NOT_SUPPORTED;
+    gma900_mark_stage("recommend-vidpn", 0);
 }
 
 NTSTATUS NTAPI DxgkDdiSetVidPnSourceAddress(PVOID hAdapter,
@@ -92,6 +100,7 @@ NTSTATUS NTAPI DxgkDdiSetVidPnSourceAddress(PVOID hAdapter,
     UNREFERENCED_PARAMETER(hAdapter);
     UNREFERENCED_PARAMETER(pSetVidPnSourceAddress);
     return STATUS_NOT_SUPPORTED;
+    gma900_mark_stage("set-source-address", 0);
 }
 
 NTSTATUS NTAPI DxgkDdiSetVidPnSourceVisibility(PVOID hAdapter,
@@ -100,6 +109,7 @@ NTSTATUS NTAPI DxgkDdiSetVidPnSourceVisibility(PVOID hAdapter,
     UNREFERENCED_PARAMETER(hAdapter);
     UNREFERENCED_PARAMETER(pSetVidPnSourceVisibility);
     return STATUS_NOT_SUPPORTED;
+    gma900_mark_stage("set-source-visibility", 0);
 }
 
 NTSTATUS NTAPI DxgkDdiUpdateActiveVidPnPresentPath(
@@ -108,6 +118,7 @@ NTSTATUS NTAPI DxgkDdiUpdateActiveVidPnPresentPath(
     UNREFERENCED_PARAMETER(hAdapter);
     UNREFERENCED_PARAMETER(pUpdateActiveVidPnPresentPath);
     return STATUS_NOT_SUPPORTED;
+    gma900_mark_stage("update-present-path", 0);
 }
 
 NTSTATUS NTAPI DxgkDdiRecommendMonitorModes(PVOID hAdapter,
@@ -116,6 +127,7 @@ NTSTATUS NTAPI DxgkDdiRecommendMonitorModes(PVOID hAdapter,
     UNREFERENCED_PARAMETER(hAdapter);
     UNREFERENCED_PARAMETER(pRecommendMonitorModes);
     return STATUS_NOT_SUPPORTED;
+    gma900_mark_stage("recommend-monitor-modes", 0);
 }
 
 NTSTATUS NTAPI DxgkDdiRecommendVidPnTopology(PVOID hAdapter,
@@ -124,6 +136,7 @@ NTSTATUS NTAPI DxgkDdiRecommendVidPnTopology(PVOID hAdapter,
     UNREFERENCED_PARAMETER(hAdapter);
     UNREFERENCED_PARAMETER(pRecommendVidPnTopology);
     return STATUS_NOT_SUPPORTED;
+    gma900_mark_stage("recommend-topology", 0);
 }
 
 NTSTATUS NTAPI DxgkDdiGetScanLine(PVOID hAdapter, PVOID pGetScanLine)
@@ -131,4 +144,5 @@ NTSTATUS NTAPI DxgkDdiGetScanLine(PVOID hAdapter, PVOID pGetScanLine)
     UNREFERENCED_PARAMETER(hAdapter);
     UNREFERENCED_PARAMETER(pGetScanLine);
     return STATUS_NOT_SUPPORTED;
+    gma900_mark_stage("get-scanline", 0);
 }

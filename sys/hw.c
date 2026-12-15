@@ -289,6 +289,9 @@ NTSTATUS gma900_hw_start(GMA900_DEVICE *device)
     gma900_mark_value("Gma900Bar2Kind", device->bars.bar[2].kind);
     gma900_mark_value("Gma900Bar2Base", (ULONG)device->bars.bar[2].base);
     gma900_mark_value("Gma900Bar2Size", (ULONG)device->bars.bar[2].size);
+    gma900_mark_value("Gma900Bar3Kind", device->bars.bar[3].kind);
+    gma900_mark_value("Gma900Bar3Base", (ULONG)device->bars.bar[3].base);
+    gma900_mark_value("Gma900Bar3Size", (ULONG)device->bars.bar[3].size);
 
     gma900_bar_validate(&device->bars, sizeof(void *) == 8, &barReport);
     gma900_bar_describe(&barReport, text, sizeof(text));

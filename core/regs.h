@@ -19,7 +19,9 @@
  *   BAR0 : MMIO register window, 512 KiB   (this file addresses this window)
  *   BAR1 : legacy I/O ports, 8 bytes
  *   BAR2 : GMADR graphics memory aperture, 256 MiB on 915GM
- *   BAR3 : GTT (graphics translation table), 512 KiB
+ *   BAR3 : GTT (graphics translation table), 256 KiB for the 915 family
+ *          (1 KiB per MiB of GMADR aperture: 256 MiB -> 256 KiB; real 915G
+ *          lspci shows "Region 3: Memory ... [size=256K]").
  *
  * This header is shared by the unit tests (native Linux) and by the Windows
  * kernel driver (MinGW-w64), so it must stay free of OS specific constructs.
@@ -35,7 +37,7 @@
 #define GMA900_MMIO_SIZE (512u * 1024u)      /* BAR0 */
 #define GMA900_IO_SIZE (8u)                  /* BAR1 */
 #define GMA900_GMADR_SIZE (256u * 1024u * 1024u) /* BAR2, GTT aperture */
-#define GMA900_GTT_SIZE (512u * 1024u)       /* BAR3 */
+#define GMA900_GTT_SIZE (256u * 1024u)       /* BAR3 */
 
 /* PCI configuration space offsets (type 0 header) for the BARs. */
 #define GMA900_PCI_BAR0_OFFSET 0x10u

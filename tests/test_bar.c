@@ -135,7 +135,7 @@ TEST_CASE(test_bar_gtt_unaligned)
     gma900_bar_layout layout = valid_layout();
     gma900_bar_report report;
 
-    layout.bar[3].base = 0xE0140000ull; /* 512 KiB region, not 512 KiB aligned */
+    layout.bar[3].base = 0xE0120000ull; /* 256 KiB region, not 256 KiB aligned */
     gma900_bar_validate(&layout, false, &report);
 
     CHECK_EQ_U32(report.errors, GMA900_BAR_ERR_GTT_ALIGN);

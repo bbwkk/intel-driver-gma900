@@ -265,6 +265,16 @@ static void dump_entry_marker(void)
                 _snprintf(label, sizeof(label), "history %02lu",
                           (unsigned long)i);
                 print_reg_string(HKEY_LOCAL_MACHINE, path, name, label);
+                {
+                    wchar_t status_name[32];
+                    char status_label[48];
+                    _snwprintf(status_name, 32, L"Gma900HS%02lu",
+                               (unsigned long)i);
+                    _snprintf(status_label, sizeof(status_label),
+                              "history %02lu status", (unsigned long)i);
+                    print_reg_dword(HKEY_LOCAL_MACHINE, path, status_name,
+                                    status_label);
+                }
             }
         }
     }
@@ -312,6 +322,12 @@ static void dump_entry_marker(void)
                     "BAR2 base low");
     print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900Bar2Size",
                     "BAR2 size");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900Bar3Kind",
+                    "BAR3 kind");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900Bar3Base",
+                    "BAR3 base low");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900Bar3Size",
+                    "BAR3 size");
     print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900BarErrors",
                     "BAR validation errors");
     print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900MmioSize",
