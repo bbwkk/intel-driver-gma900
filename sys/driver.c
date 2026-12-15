@@ -167,7 +167,8 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject,
 #if GMA900_WDDM_ABI_CONFIRMED
     DbgPrint("gma900: calling DxgkInitialize (WDDM 1.1, interface %04x)\n",
              (unsigned)initializationData.Version);
-    status = DxgkInitialize(DriverObject, RegistryPath, &initializationData);
+    status = gma900_dxgk_initialize(DriverObject, RegistryPath,
+                                    &initializationData);
     if (!NT_SUCCESS(status)) {
         gma900_mark_stage("dxgk-init-fail", (ULONG)status);
         DbgPrint("gma900: ERROR: DxgkInitialize failed %08lx\n",

@@ -481,6 +481,17 @@ REVISION_MISMATCH.
   `dxgk-init-ok|fail`, `add-device`, `start-enter`, `start-ok|fail`,
   `child-relations`, `vidpn-enum`, `vidpn-commit`; `gma900-diag.exe` их печатает.
 
+## 6m. Диагностика 0xC0000059 по шагам (2026-12-15)
+
+Лог 09:43: `stage = dxgk-init-fail`, `stage status = 0xC0000059` (3221225561).
+Версия в таблице — 0x2005, ресурс VERSIONINFO 8.15.103.10 совпадает с INF —
+значит, локальная проверка Displib (`Version >= 0x2005`) проходит, а код
+возврата приходит из рукопожатия с dxgkrnl: `\Device\DxgKrnl` →
+IOCTL 0x0023003F → вызов `pfnDxgkInitialize`. Чтобы увидеть, какой именно
+шаг даёт 0xC0000059, Displib-вызов заменён собственной реализацией
+рукопожатия (`sys/dxgk_init.c`) с метками: `open-dxgkrnl-ok|fail`,
+`ioctl-ok|fail`, `pfn-null`, `pfn-ok|fail`.
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё
