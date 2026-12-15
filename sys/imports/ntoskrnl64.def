@@ -12,4 +12,3 @@ ZwSetValueKey
 ZwClose
 RtlInitUnicodeString
 ZwQueryValueKey
-KeGetCurrentIrql

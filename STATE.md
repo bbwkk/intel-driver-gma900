@@ -607,6 +607,25 @@ GTT_SIZE), `BAR describe = "BAR3 (GTT) is smaller than 512 KiB"`.
 метки вызовов DDI (query-adapter с типом, is-supported-vidpn и т.д.),
 история печатает и статусы, guard IRQL=PASSIVE в gma900_mark_stage.
 
+## 6x. preview.20 не загрузился: импорт KeGetCurrentIrql (127 / код 39) — 2026-12-15
+
+pecheck на целевой машине: `MISSING KeGetCurrentIrql` в ntoskrnl.exe, драйвер
+падает с 127 (код устройства 39), `sc start` 127. Охрана IRQL в
+`gma900_mark_stage` добавлена вместе с импортом `KeGetCurrentIrql`, которого
+ntoskrnl x86 не экспортирует. Убраны и охрана, и импорт. Заметно: все метки и
+история, которые показывал diag, были **старыми** (от preview.19), поэтому
+казалось, что BAR3 всё ещё 512 КиБ. В preview.21 исправлено; после загрузки
+должен быть виден новый путь.
+
+## 6y. DebugView 4.90 на Windows 7 (2026-12-15)
+
+`Dbgv.sys` 4.90 подписан SHA-2; Windows 7 без обновлений поддержки SHA-2
+(KB3033929 / KB4474419) не может проверить подпись: без администратора —
+«отказано в доступе», от администратора — «Error loading DebugView driver:
+… digital signature». Для диагностики не нужен: метки в реестре, отчёт
+`gma900-report.exe`. DbgPrint можно снимать старым DebugView или после
+обновления.
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё
