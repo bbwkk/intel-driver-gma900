@@ -71,6 +71,7 @@ LangString MSG_OLDOS         1049 "Для этого драйвера нужна
 LangString MSG_PNP_FAILED    1033 "The driver package could not be staged (pnputil -a). The installer will continue with the binding, but it will likely fail. Run the log collector and check setupapi.dev.log."
 LangString MSG_PNP_FAILED    1049 "Не удалось добавить пакет драйвера (pnputil -a). Установщик всё равно попробует привязать драйвер, но шансов мало. Запустите сбор логов и проверьте setupapi.dev.log."
 LangString MSG_BIND_FAILED   1033 "The driver package was copied, but no GMA 900 adapter could be bound. Open gma900-logs (collect logs) and Device Manager. To remove the driver, use the uninstaller."
+LangString MSG_BIND_REBOOT   1033 "The previous gma900 service is still loaded by Windows and is marked for deletion, so Windows cannot bind the new package in this session. Reboot the computer, then run the installer again."
 LangString MSG_BIND_FAILED   1049 "Файлы драйвера скопированы, но привязать пакет ни к одному адаптеру GMA 900 не удалось. Соберите логи и проверьте Диспетчер устройств. Удалить драйвер можно через деинсталлятор."
 LangString MSG_DONE          1033 "Installation finished. Reboot to apply test signing. After the reboot the device is expected to report code 10 while the WDDM DDIs are still stubs."
 LangString MSG_DONE          1049 "Установка завершена. Перезагрузите компьютер, чтобы применилась тестовая подпись. После перезагрузки устройство, скорее всего, покажет код 10, пока DDIs WDDM остаются заглушками."
@@ -204,8 +205,13 @@ Section "Install"
     Pop $0
   ${EndIf}
 
-  DetailPrint "Removing a previously installed gma900 package..."
-  nsExec::ExecToLog '"$INSTDIR\gma900-uninstall.exe"'
+  ; Do NOT run the uninstaller here any more: it deletes the gma900 service,
+  ; and dxgkrnl keeps that service alive while the driver is registered, so
+  ; the service ends up "marked for deletion" and the new package cannot be
+  ; bound in this session (AddService fails with 1072).  Just stop it; the
+  ; INF below modifies the existing service instead of recreating it.
+  DetailPrint "Stopping a previously started gma900 service..."
+  nsExec::ExecToLog 'sc.exe stop gma900'
   Pop $0
 
   DetailPrint "Staging the driver package (pnputil -a)..."
@@ -220,7 +226,10 @@ Section "Install"
   nsExec::ExecToStack '"$INSTDIR\gma900-bind.exe"'
   Pop $BindResult
   Pop $1
-  ${If} $BindResult != 0
+  ${If} $BindResult == "4"
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(MSG_BIND_REBOOT)"
+    SetRebootFlag true
+  ${ElseIf} $BindResult != 0
     MessageBox MB_OK|MB_ICONEXCLAMATION "$(MSG_BIND_FAILED)"
   ${EndIf}
 

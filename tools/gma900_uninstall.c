@@ -137,6 +137,26 @@ int main(void)
         run_hidden(L"sc.exe", L"delete gma900", &sc_failures);
     }
 
+    {
+        SC_HANDLE manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+        if (manager != NULL) {
+            SC_HANDLE service =
+                OpenServiceW(manager, L"gma900", SERVICE_QUERY_STATUS);
+            DWORD error = GetLastError();
+            if (service != NULL) {
+                printf("note: the gma900 service still exists (it is being\n");
+                printf("      released by dxgkrnl); it will disappear after a\n");
+                printf("      reboot. Reboot before installing a new package.\n");
+                CloseServiceHandle(service);
+            } else if (error == ERROR_SERVICE_MARKED_FOR_DELETE) {
+                printf("note: the gma900 service is marked for deletion; it will\n");
+                printf("      disappear after a reboot. Reboot before installing a\n");
+                printf("      new package.\n");
+            }
+            CloseServiceHandle(manager);
+        }
+    }
+
     printf("\nDone. Reboot to return to the Microsoft Basic Display Adapter.\n");
     printf("To turn test signing off again:  bcdedit /set testsigning off\n");
     return failures == 0 ? 0 : 1;
