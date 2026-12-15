@@ -27,6 +27,10 @@ BUILD="${BUILD_DIR:-$ROOT/build}"
 DIST="$ROOT/dist"
 TOOLCHAIN="$ROOT/.toolchain"
 
+# Project-local helper binaries (python3, makensis, ... wrappers) win over the
+# system ones; these are prepared outside git (see scripts/bootstrap_toolchain.sh).
+[ -d "$TOOLCHAIN/bin" ] && PATH="$TOOLCHAIN/bin:$PATH"
+
 # Single source of truth for the project version (SemVer: MAJOR.MINOR.PATCH).
 # Windows requires a four-part driver version in the INF; inf_lint.py checks
 # that the INF's four-part value is exactly this version plus a trailing .0.
@@ -264,9 +268,13 @@ mkdir -p "$BUILD/tools"
 "$MINGW32_CC" -std=c11 -Wall -Wextra -Werror -O2 -D_WIN32_WINNT=0x0601 \
     -c "$ROOT/tools/gma900_pecheck.c" -o "$BUILD/tools/gma900_pecheck.o"
 "$MINGW32_CC" -o "$BUILD/tools/gma900-pecheck.exe" "$BUILD/tools/gma900_pecheck.o"
+"$MINGW32_CC" -std=c11 -Wall -Wextra -Werror -O2 -D_WIN32_WINNT=0x0601 \
+    -c "$ROOT/tools/gma900_uninstall.c" -o "$BUILD/tools/gma900_uninstall.o"
+"$MINGW32_CC" -o "$BUILD/tools/gma900-uninstall.exe" "$BUILD/tools/gma900_uninstall.o"
 info "build/tools/gma900-diag.exe ($(stat -c '%s' "$BUILD/tools/gma900-diag.exe") bytes)"
 info "build/tools/gma900-bind.exe ($(stat -c '%s' "$BUILD/tools/gma900-bind.exe") bytes)"
 info "build/tools/gma900-pecheck.exe ($(stat -c '%s' "$BUILD/tools/gma900-pecheck.exe") bytes)"
+info "build/tools/gma900-uninstall.exe ($(stat -c '%s' "$BUILD/tools/gma900-uninstall.exe") bytes)"
 
 # ---------------------------------------------------------------------------
 # 3. register map cross-check (core/regs.h against the i915 excerpts)
@@ -302,10 +310,11 @@ cp "$ROOT/inf/gma900.inf" "$DIST/gma900.inf"
 cp "$BUILD/tools/gma900-diag.exe" "$DIST/gma900-diag.exe"
 cp "$BUILD/tools/gma900-bind.exe" "$DIST/gma900-bind.exe"
 cp "$BUILD/tools/gma900-pecheck.exe" "$DIST/gma900-pecheck.exe"
+cp "$BUILD/tools/gma900-uninstall.exe" "$DIST/gma900-uninstall.exe"
 cp "$ROOT"/scripts/windows/*.bat "$DIST/"
 chmod 644 "$DIST/gma900.inf" "$DIST/"*.bat
 chmod 755 "$DIST/gma900.sys" "$DIST/gma900-x64.sys" "$DIST/gma900-diag.exe" \
-    "$DIST/gma900-bind.exe" "$DIST/gma900-pecheck.exe"
+    "$DIST/gma900-bind.exe" "$DIST/gma900-pecheck.exe" "$DIST/gma900-uninstall.exe"
 
 cat >"$DIST/PREVIEW.txt" <<EOF
 PREVIEW BUILD - WDDM ABI GATE OPEN
@@ -353,12 +362,28 @@ Contents
   gma900-diag.exe   user mode diagnostic tool (adapters, driver, mode, service)
   gma900-bind.exe   force-binds gma900.inf to the display adapter (newdev API)
   gma900-pecheck.exe checks that every imported symbol exists in ntoskrnl/hal/dxgkrnl
-  install.bat       elevated installer: testsigning + certificate + pnputil
+  gma900-uninstall.exe native uninstaller used by the NSIS setup
+  gma900-setup-$VERSION.exe  graphical installer (recommended)
+  install.bat       elevated script installer: testsigning + certificate + pnputil
   uninstall.bat     removes the driver package and the gma900 service
   collect-logs.bat  gathers BugCheck events, driver/device state and, if
                     DebugView is next to it, the kernel DbgPrint log
+  diagnostics.bat   runs gma900-diag.exe and keeps the window open
 
-Install on Windows 7 x86 (any Intel GMA 900 machine)
+Install with the graphical installer (recommended)
+  1. Copy gma900-setup-$VERSION.exe to the target machine and run it.
+  2. Leave "Enable test signing" and "Run diagnostics" checked, click Next.
+     The wizard copies the files to "C:\Program Files\gma900", enables test
+     signing, stages the driver (pnputil -a), force-binds it to the GMA 900
+     adapter (gma900-bind.exe), registers an entry in "Programs and Features"
+     and creates Start Menu shortcuts.  Answer "Install this driver software
+     anyway" when Windows asks about the unsigned driver.
+  3. Reboot, then look at the diagnostic window (or Start Menu - gma900 -
+     Diagnostics).  "Uninstall" in the same menu removes the package.
+  Silent mode:  gma900-setup-$VERSION.exe /S     (no pages, defaults)
+                "C:\Program Files\gma900\uninstall.exe" /S
+
+Install on Windows 7 x86 (any Intel GMA 900 machine) with the scripts
   1. Copy this directory to the target machine (for example to C:\gma900).
   2. Right click install.bat - "Run as administrator".
      It enables test signing, trusts gma900-test.crt when present, stages the
@@ -439,19 +464,36 @@ EOF
 
 chmod 644 "$DIST/README-INSTALL.txt"
 
+step "build Windows installer (NSIS)"
+if command -v makensis >/dev/null 2>&1; then
+    DRIVER_VERSION_NUM="$(printf '%s' "$VERSION" | sed 's/-.*//').0"
+    makensis -V2 -INPUTCHARSET UTF8 -DDIST="$DIST" \
+        -DPRODUCT_VERSION="$VERSION" -DDRIVER_VERSION="$DRIVER_VERSION_NUM" \
+        -DOUTFILE="$DIST/gma900-setup-$VERSION.exe" "$ROOT/installer/gma900.nsi" \
+        || die "NSIS installer build failed"
+    info "installer: dist/gma900-setup-$VERSION.exe ($(stat -c '%s' "$DIST/gma900-setup-$VERSION.exe") bytes)"
+else
+    info "makensis not found - installer skipped (apt install nsis)"
+fi
+
 cat >"$DIST/sha256sums.txt" <<EOF
 # sha256 of the package files
 EOF
 (
     cd "$DIST"
     sha256sum gma900.sys gma900-x64.sys gma900.inf gma900-diag.exe \
-        gma900-bind.exe gma900-pecheck.exe *.bat README-INSTALL.txt PREVIEW.txt >>sha256sums.txt
+        gma900-bind.exe gma900-pecheck.exe gma900-uninstall.exe *.bat \
+        README-INSTALL.txt PREVIEW.txt >>sha256sums.txt
+    if [ -f "gma900-setup-$VERSION.exe" ]; then
+        sha256sum "gma900-setup-$VERSION.exe" >>sha256sums.txt
+    fi
 )
 
 ARCHIVE="$DIST/gma900-wddm-$VERSION.tar.gz"
 PACKAGE_FILES=(gma900.sys gma900.inf gma900-diag.exe gma900-bind.exe
-    gma900-pecheck.exe install.bat uninstall.bat collect-logs.bat
-    README-INSTALL.txt PREVIEW.txt sha256sums.txt)
+    gma900-pecheck.exe gma900-uninstall.exe install.bat uninstall.bat
+    collect-logs.bat diagnostics.bat README-INSTALL.txt PREVIEW.txt
+    sha256sums.txt)
 if [ -f "$DIST/gma900.cat" ]; then PACKAGE_FILES+=(gma900.cat); fi
 tar -czf "$ARCHIVE" -C "$DIST" "${PACKAGE_FILES[@]}"
 info "archive: dist/$(basename "$ARCHIVE")"
