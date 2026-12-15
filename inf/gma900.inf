@@ -46,7 +46,7 @@ Provider    = %ProviderString%
 ; Windows requires a four-part version here; the project version is 1.3.0-preview
 ; (SemVer, see VERSION) and the INF adds the mandatory trailing .0.
 ; inf/inf_lint.py enforces the match.
-DriverVer   = 12/15/2026,8.15.103.11
+DriverVer   = 12/15/2026,8.15.103.12
 ; The catalogue is produced by the signing step.  An INF that names a missing
 ; .cat makes driver package validation fail, so it stays commented out for the
 ; unsigned Stage 1 package.  Uncomment together with gma900.cat when signing.

@@ -26,7 +26,10 @@ NTSTATUS gma900_dxgk_initialize(PDRIVER_OBJECT DriverObject,
                                 PDRIVER_INITIALIZATION_DATA initData)
 {
     static const WCHAR device_name[] = L"\\Device\\DxgKrnl";
+    static const WCHAR dxgk_service[] =
+        L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\DXGKrnl";
     UNICODE_STRING name;
+    UNICODE_STRING service_name;
     PFILE_OBJECT file_object = NULL;
     PDEVICE_OBJECT device_object = NULL;
     KEVENT event;
@@ -35,6 +38,20 @@ NTSTATUS gma900_dxgk_initialize(PDRIVER_OBJECT DriverObject,
     PIRP irp;
     NTSTATUS status;
     GMA900_DXGK_INIT_FN function;
+
+    /* Displib starts dxgkrnl first: on Windows 7 the display miniport may be
+     * loaded before win32k brings dxgkrnl.sys in, and the device does not
+     * exist until then. */
+    RtlInitUnicodeString(&service_name, dxgk_service);
+    status = ZwLoadDriver(&service_name);
+    if (!NT_SUCCESS(status) && status != STATUS_IMAGE_ALREADY_LOADED) {
+        gma900_mark_stage("load-dxgkrnl-fail", (ULONG)status);
+        return status;
+    }
+    gma900_mark_stage(status == STATUS_IMAGE_ALREADY_LOADED
+                          ? "load-dxgkrnl-already"
+                          : "load-dxgkrnl-ok",
+                      0);
 
     RtlInitUnicodeString(&name, device_name);
     status = IoGetDeviceObjectPointer(&name, GENERIC_READ | GENERIC_WRITE,
