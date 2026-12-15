@@ -572,6 +572,16 @@ QueryAdapterInfo и VidPN-заглушки с `STATUS_NOT_SUPPORTED`, чтобы
 требуют API-сеты Windows 8 и падают на Windows 7): меток в ключе службы
 достаточно.
 
+## 6u. StartDevice дошёл до железа; метки перезаписываются `sc start` (2026-12-15)
+
+Лог 11:25: `DXGKRNL_INTERFACE size 96`, `version 0x2005`; `device info context`,
+`PDO`, `resource list` — ненулевые; `IoGetDeviceProperty status 0`;
+`hardware ID read+parse ok 1`. Значит, шаг device info прошёл (0xC0000182
+больше нет). Но `stage` = `dxgk-init-ok` и код 43: `collect-logs` вызывает
+`sc start gma900`, драйвер грузится заново, DriverEntry пишет `dxgk-init-ok` и
+**перетирает** метку, оставленную `StartDevice`. Введена история этапов:
+`Gma900StageSeq`, `Gma900H01..`, `Gma900HS01..`; diag печатает `history NN`.
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё
