@@ -29,11 +29,67 @@
 #include <setupapi.h>
 #include <cfgmgr32.h> /* CM_PROB_* constants only; no cfgmgr32 import is used */
 #include <stdio.h>
+#include <stdarg.h>
 #include <string.h>
 
 #define GMA900_VENDOR_DEVICE L"PCI\\VEN_8086&DEV_2592"
 #define GMA900_SERVICE_NAME L"gma900"
 #define GMA900_SYS_NAME L"gma900.sys"
+
+/* Every line goes to the console and to diag.txt next to the executable. */
+static FILE *g_diag_log;
+static wchar_t g_diag_log_path[MAX_PATH];
+
+static int diag_printf(const char *format, ...)
+{
+    va_list args;
+    int written;
+
+    va_start(args, format);
+    written = vprintf(format, args);
+    va_end(args);
+    if (g_diag_log != NULL) {
+        va_start(args, format);
+        vfprintf(g_diag_log, format, args);
+        va_end(args);
+    }
+    return written;
+}
+
+#define printf diag_printf
+
+static void open_diag_log(void)
+{
+    wchar_t module[MAX_PATH];
+    wchar_t path[MAX_PATH];
+    DWORD length = GetModuleFileNameW(NULL, module, MAX_PATH);
+    DWORD i;
+
+    if (length == 0 || length >= MAX_PATH) {
+        return;
+    }
+    for (i = length; i > 0; i--) {
+        if (module[i - 1] == L'\\') {
+            break;
+        }
+    }
+    if (i == 0 || i + 9 >= MAX_PATH) {
+        return;
+    }
+    wcsncpy(path, module, i);
+    path[i] = L'\0';
+    wcscat(path, L"diag.txt");
+    g_diag_log = _wfopen(path, L"w");
+    if (g_diag_log == NULL) {
+        /* not writable (e.g. plain user rights in Program Files) */
+        wcscpy(path, L"diag.txt");
+        g_diag_log = _wfopen(path, L"w");
+    }
+    if (g_diag_log != NULL) {
+        wcsncpy(g_diag_log_path, path, MAX_PATH - 1);
+        g_diag_log_path[MAX_PATH - 1] = L'\0';
+    }
+}
 
 static const char *problem_text(DWORD problem)
 {
@@ -234,6 +290,34 @@ static void dump_entry_marker(void)
                     "IoGetDeviceProperty status");
     print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900HwidOk",
                     "hardware ID read+parse ok");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900ResCount",
+                    "resource list count");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900ResDescs",
+                    "resource descriptors");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900Bar0Kind",
+                    "BAR0 kind");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900Bar0Base",
+                    "BAR0 base low");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900Bar0Size",
+                    "BAR0 size");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900Bar1Kind",
+                    "BAR1 kind");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900Bar1Base",
+                    "BAR1 base low");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900Bar1Size",
+                    "BAR1 size");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900Bar2Kind",
+                    "BAR2 kind");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900Bar2Base",
+                    "BAR2 base low");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900Bar2Size",
+                    "BAR2 size");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900BarErrors",
+                    "BAR validation errors");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900MmioSize",
+                    "MMIO size");
+    print_reg_string(HKEY_LOCAL_MACHINE, path, L"Gma900BarDescribe",
+                     "BAR describe");
     {
         DWORD version = 0;
         DWORD version_size = sizeof(version);
@@ -359,10 +443,15 @@ int main(void)
     OSVERSIONINFOEXW version;
     int found = 0;
 
+    open_diag_log();
     ZeroMemory(&version, sizeof(version));
     version.dwOSVersionInfoSize = sizeof(version);
     printf("gma900 diagnostic tool\n");
     printf("======================\n");
+    if (g_diag_log != NULL) {
+        printf("output file: %ls\n", g_diag_log_path);
+    }
+
     if (GetVersionExW((OSVERSIONINFOW *)&version)) {
         printf("Windows %lu.%lu build %lu, %s\n",
                (unsigned long)version.dwMajorVersion,
@@ -442,9 +531,13 @@ int main(void)
     printf("Reminders:\n");
     printf("  * an unsigned/test build is refused unless TESTSIGNING is on\n");
     printf("    (bcdedit) and the certificate is trusted;\n");
-    printf("  * Stage 1 ships with the WDDM ABI safety gate ON, so the\n");
-    printf("    driver intentionally fails DriverEntry in this build;\n");
-    printf("  * DbgPrint output: DebugView with Capture Kernel, or\n");
-    printf("    collect-logs.bat which stores it next to the machine info.\n");
+    printf("  * test builds open the WDDM ABI gate: DriverEntry registers with\n");
+    printf("    dxgkrnl and the stage markers above show how far it got;\n");
+    printf("  * DbgPrint output: an older DebugView (4.x) that runs on\n");
+    printf("    Windows 7, or collect-logs.bat with a compatible dbgview.exe.\n");
+    if (g_diag_log != NULL) {
+        fclose(g_diag_log);
+        g_diag_log = NULL;
+    }
     return found ? 0 : 2;
 }
