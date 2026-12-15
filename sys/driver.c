@@ -407,6 +407,8 @@ NTSTATUS NTAPI DxgkDdiStopDevice(PVOID hAdapter)
 {
     GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
 
+    gma900_mark_stage("stop-device", 0);
+
     if (device == NULL) {
         return STATUS_INVALID_PARAMETER;
     }
