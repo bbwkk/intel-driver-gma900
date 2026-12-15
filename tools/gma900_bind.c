@@ -132,6 +132,12 @@ int main(void)
                 printf("  elevated rights are required (Run as administrator).\n");
                 return 1;
             }
+            if (last_error == ERROR_SERVICE_MARKED_FOR_DELETE) {
+                printf("  the old gma900 service is still held by dxgkrnl and is\n");
+                printf("  marked for deletion; Windows cannot recreate it in this\n");
+                printf("  session. Reboot, then run the installer again.\n");
+                return 4;
+            }
             if (last_error == 0xE0000247u || last_error == 0xE000020Bu) {
                 printf("  the INF is not a valid package for this device - run\n");
                 printf("  collect-logs.bat and check setupapi.dev.log.\n");
