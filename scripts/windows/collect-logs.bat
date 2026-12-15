@@ -48,15 +48,13 @@ echo Collecting into:
 echo   %OUT%
 echo.
 
-rem DebugView must already be capturing when the driver is started, so start
-rem it first and give it a few seconds to attach to the kernel logger.
+rem DbgPrint capture is optional. DebugView is NOT started automatically any
+rem more: recent Sysinternals builds need Windows 8 API sets and fail on
+rem Windows 7. The driver writes its stage markers to the service key and
+rem gma900-diag.exe prints them; that is enough for the usual diagnostics.
 if exist dbgview.exe (
-  echo   starting DebugView in kernel capture mode ...
-  start "" dbgview.exe /accepteula /k /l "%OUT%\dbgview.log"
-  timeout /t 5 >nul
-) else (
-  echo   dbgview.exe not found: download DebugView from Sysinternals,
-  echo   put it next to this script and run again to capture the driver log.
+  echo   dbgview.exe found: it is NOT started automatically
+  echo   run a Windows 7 compatible build by hand if DbgPrint is needed
 )
 echo.
 
@@ -69,8 +67,8 @@ pnputil -e > "%OUT%\pnputil.txt" 2>&1
 driverquery /v > "%OUT%\driverquery.txt" 2>&1
 sc qc gma900 > "%OUT%\service.txt" 2>&1
 reg query "HKLM\SYSTEM\CurrentControlSet\Services\gma900" /s >> "%OUT%\service.txt" 2>&1
-rem Ask the SCM to start the driver while DebugView is listening: the DbgPrint
-rem line and the SCM error code together prove that DriverEntry ran.
+rem Ask the SCM to start the driver: the stage marker plus the SCM error code
+rem show whether DriverEntry ran.
 sc start gma900 > "%OUT%\sc-start.txt" 2>&1
 sc query gma900 >> "%OUT%\sc-start.txt" 2>&1
 wmic path Win32_PnPEntity get DeviceID,Name,Status,ConfigManagerErrorCode /format:list > "%OUT%\pnp-devices.txt" 2>&1
@@ -87,10 +85,6 @@ if exist gma900-diag.exe (
   echo   gma900-diag.exe not found, skipping
 )
 
-if exist dbgview.exe (
-  timeout /t 5 >nul
-  taskkill /im dbgview.exe /f >nul 2>&1
-)
 echo.
 echo Done. Copy this folder back to the development machine:
 echo   %OUT%
