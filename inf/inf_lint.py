@@ -9,7 +9,8 @@ Linux inside the mandatory build loop:
     key = value syntax, balanced quotes, CRLF/LF normalisation, ASCII only;
   * package identity: Class/ClassGUID of a display adapter, CatalogFile (when
     present) matches the .sys name, DriverVer is a valid date/version pair and
-    its four-part version is the SemVer VERSION file plus a trailing .0;
+    its four-part version is VERSION plus a fourth component equal to the
+    preview number (see driver_version());
   * hardware IDs: every device ID declared in core/pci.h must be listed
     (DEV_2592 mobile, DEV_2582 desktop, DEV_258A E7221) and the package must
     stay vendor neutral (no SUBSYS specific entry unless documented);
@@ -110,7 +111,28 @@ def project_version() -> str | None:
     if not re.fullmatch(r"\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?", value):
         error(f"VERSION must be MAJOR.MINOR.PATCH[-prerelease], got {value!r}")
         return None
-    return value.split("-", 1)[0]
+    return value
+
+
+def driver_version() -> str | None:
+    """Four-part Windows version derived from VERSION.
+
+    The fourth component makes every preview build a distinct driver version:
+    1.3.0-preview.6 -> 1.3.0.6, 1.3.0-preview -> 1.3.0.0, 1.3.0 -> 1.3.0.0.
+    Without it Windows keeps the previously staged package because the rank
+    (date + version) is identical, which is exactly what happened with the
+    1.3.0-preview.x builds (DriverVer stayed 1.3.0.0).
+    """
+    value = project_version()
+    if value is None:
+        return None
+    base, _, prerelease = value.partition("-")
+    fourth = 0
+    if prerelease:
+        last = prerelease.rsplit(".", 1)[-1]
+        if last.isdigit():
+            fourth = int(last)
+    return f"{base}.{fourth}"
 
 
 def supported_device_ids() -> list[int]:
@@ -207,10 +229,11 @@ def main() -> int:
         month, day = int(match.group(1)), int(match.group(2))
         if not (1 <= month <= 12 and 1 <= day <= 31):
             error(f"DriverVer has an impossible date: {driver_ver!r}")
-        semver = project_version()
-        if semver is not None and match.group(4) != semver + ".0":
-            error(f"DriverVer version {match.group(4)} must be {semver}.0 "
-                  f"(VERSION is {semver}; Windows needs four parts)")
+        expected = driver_version()
+        if expected is not None and match.group(4) != expected:
+            error(f"DriverVer version {match.group(4)} must be {expected} "
+                  f"(VERSION is {project_version()}; Windows needs four parts, "
+                  f"the last one is the preview number)")
 
     if find_section(sections, "Manufacturer") is None:
         error("missing [Manufacturer] section")
