@@ -92,15 +92,43 @@ NTSTATUS gma900_dxgk_initialize(PDRIVER_OBJECT DriverObject,
     }
 
     function = (GMA900_DXGK_INIT_FN)(ULONG_PTR)pfn;
-    status = function(DriverObject, RegistryPath, initData);
-    ObDereferenceObject(file_object);
 
-    if (!NT_SUCCESS(status)) {
-        gma900_mark_stage("pfn-fail", (ULONG)status);
-    } else {
+    /*
+     * Probe: dxgkrnl's pfnDxgkInitialize rejected 0x2005 with
+     * STATUS_REVISION_MISMATCH.  Record the result for every WDDM interface
+     * version this system could plausibly support, and continue with the
+     * first one it accepts.
+     */
+    {
+        static const ULONG candidates[] = {0x2005, 0x1053, 0x1052};
+        static const char *const names[] = {"Gma900Pfn2005",
+                                            "Gma900Pfn1053",
+                                            "Gma900Pfn1052"};
+        ULONG i;
+        ULONG chosen = 0;
+
+        for (i = 0; i < 3; i++) {
+            initData->Version = candidates[i];
+            status = function(DriverObject, RegistryPath, initData);
+            gma900_mark_value(names[i], (ULONG)status);
+            if (NT_SUCCESS(status)) {
+                chosen = candidates[i];
+                break;
+            }
+            if ((ULONG)status != 0xC0000059u) {
+                break; /* a different failure: retrying with another version
+                          would not help */
+            }
+        }
+        ObDereferenceObject(file_object);
+        if (chosen == 0) {
+            gma900_mark_stage("pfn-fail", (ULONG)status);
+            return status;
+        }
+        gma900_mark_value("Gma900PfnChosen", chosen);
         gma900_mark_stage("pfn-ok", 0);
+        return STATUS_SUCCESS;
     }
-    return status;
 }
 #else
 NTSTATUS gma900_dxgk_initialize(PDRIVER_OBJECT DriverObject,

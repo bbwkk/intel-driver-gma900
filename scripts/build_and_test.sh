@@ -301,6 +301,8 @@ EOF
         -Wl,--entry,"$entry" "${fixup[@]}" -Wl,--kill-at \
         -Wl,--exclude-all-symbols \
         -Wl,--major-image-version=8 -Wl,--minor-image-version=15 \
+        -Wl,--major-os-version=6 -Wl,--minor-os-version=1 \
+        -Wl,--major-subsystem-version=6 -Wl,--minor-subsystem-version=1 \
         -o "$outdir/gma900.sys" "$objdir"/*.o \
         "$exports_def" "${link_libs[@]}"
 

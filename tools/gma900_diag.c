@@ -191,6 +191,14 @@ static void dump_entry_marker(void)
     print_reg_string(HKEY_LOCAL_MACHINE, path, L"Gma900Stage", "stage");
     print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900StageStatus",
                     "stage status");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900Pfn2005",
+                    "pfn result 0x2005");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900Pfn1053",
+                    "pfn result 0x1053");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900Pfn1052",
+                    "pfn result 0x1052");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900PfnChosen",
+                    "pfn chosen");
     {
         DWORD version = 0;
         DWORD version_size = sizeof(version);

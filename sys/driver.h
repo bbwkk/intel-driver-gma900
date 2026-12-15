@@ -61,6 +61,7 @@ void gma900_security_init_cookie(void);
 
 /* sys/driver.c: record the last init stage + NTSTATUS in the service key. */
 void gma900_mark_stage(const char *stage, ULONG status);
+void gma900_mark_value(const char *name, ULONG value);
 
 /* sys/dxgk_init.c: the Displib DxgkInitialize handshake, with stage markers. */
 NTSTATUS gma900_dxgk_initialize(PDRIVER_OBJECT DriverObject,
