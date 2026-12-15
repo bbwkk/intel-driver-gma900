@@ -527,6 +527,14 @@ SetPowerState, ResetDevice. Добавлены заглушки (`sys/ddi_stubs.
 QueryAdapterInfo и VidPN-заглушки с `STATUS_NOT_SUPPORTED`, чтобы dxgkrnl не
 вызывал NULL.
 
+## 6q. Регистрация в dxgkrnl прошла (2026-12-15, preview.14)
+
+Лог 10:48: `stage dxgk-init-ok`, `pfn result 0x2005 = 0`, `pfn chosen = 8197`,
+служба RUNNING. Правило «обязательных 13 DDI» пройдено, `DxgkInitialize`
+вернула успех. Но устройство — код 43, и меток `add-device` / `start-enter`
+нет; установка произошла после старта системы (boot 10:31, pnputil 10:42),
+поэтому адаптер не был перезапущен с новым драйвером — нужна перезагрузка.
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё
