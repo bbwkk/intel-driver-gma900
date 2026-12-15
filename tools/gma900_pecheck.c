@@ -175,6 +175,100 @@ static void string_from(const unsigned char *buffer, DWORD size, DWORD rva,
     out[i] = '\0';
 }
 
+/* Structural checks a driver image must pass before the loader accepts it:
+ * sections aligned, ordered and contiguous (a gap left by deleting a section
+ * in the middle yields STATUS_INVALID_IMAGE_FORMAT / error 193), and every
+ * export function/name RVA inside the image. */
+static int validate_image(const unsigned char *buffer, DWORD size)
+{
+    const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)buffer;
+    const IMAGE_NT_HEADERS32 *nt;
+    const IMAGE_SECTION_HEADER *section;
+    DWORD prev_end;
+    DWORD alignment;
+    DWORD size_of_headers;
+    unsigned i;
+    int problems = 0;
+
+    if (size < sizeof(*dos) || dos->e_magic != IMAGE_DOS_SIGNATURE ||
+        (DWORD)dos->e_lfanew + sizeof(IMAGE_NT_HEADERS32) > size) {
+        printf("image     : cannot parse\n");
+        return 1;
+    }
+    nt = (const IMAGE_NT_HEADERS32 *)(buffer + dos->e_lfanew);
+    alignment = nt->OptionalHeader.SectionAlignment;
+    size_of_headers = nt->OptionalHeader.SizeOfHeaders;
+    prev_end = size_of_headers;
+    section = IMAGE_FIRST_SECTION(nt);
+
+    printf("\n[image structure]\n");
+    for (i = 0; i < nt->FileHeader.NumberOfSections; i++, section++) {
+        DWORD va = section->VirtualAddress;
+        DWORD vs = section->Misc.VirtualSize;
+        DWORD expected = (prev_end + alignment - 1) / alignment * alignment;
+        if (va != expected || va % alignment != 0) {
+            printf("  PROBLEM  section %.8s at %#lx, expected %#lx (gap or wrong order)\n",
+                   (const char *)section->Name, (unsigned long)va,
+                   (unsigned long)expected);
+            problems++;
+        }
+        prev_end = va + vs;
+    }
+    if (problems == 0) {
+        printf("  sections aligned, ordered and contiguous: ok\n");
+    }
+
+    /* every exported function/name RVA must be inside the image */
+    if (nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT].VirtualAddress) {
+        DWORD rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT].VirtualAddress;
+        DWORD offset = rva_to_offset(buffer, size, rva);
+        if (offset == 0) {
+            printf("  PROBLEM  export directory is not mapped\n");
+            problems++;
+        } else {
+            const IMAGE_EXPORT_DIRECTORY *exports =
+                (const IMAGE_EXPORT_DIRECTORY *)(buffer + offset);
+            DWORD names_offset = rva_to_offset(buffer, size, exports->AddressOfNames);
+            DWORD functions_offset = rva_to_offset(buffer, size, exports->AddressOfFunctions);
+            unsigned j;
+            if (names_offset == 0 || functions_offset == 0) {
+                printf("  PROBLEM  export tables are not mapped\n");
+                problems++;
+            } else {
+                const DWORD *names = (const DWORD *)(buffer + names_offset);
+                const DWORD *functions = (const DWORD *)(buffer + functions_offset);
+                for (j = 0; j < exports->NumberOfNames; j++) {
+                    if (rva_to_offset(buffer, size, names[j]) == 0) {
+                        printf("  PROBLEM  export name RVA %#lx outside image\n",
+                               (unsigned long)names[j]);
+                        problems++;
+                        break;
+                    }
+                }
+                for (j = 0; j < exports->NumberOfFunctions; j++) {
+                    if (functions[j] != 0 &&
+                        rva_to_offset(buffer, size, functions[j]) == 0) {
+                        printf("  PROBLEM  export function RVA %#lx outside image\n",
+                               (unsigned long)functions[j]);
+                        problems++;
+                        break;
+                    }
+                }
+            }
+            if (problems == 0) {
+                printf("  export table (%lu name(s)): ok\n",
+                       (unsigned long)exports->NumberOfNames);
+            }
+        }
+    }
+
+    if (problems) {
+        printf("  result: %d structural problem(s) - the loader rejects this image\n",
+               problems);
+    }
+    return problems;
+}
+
 /* Returns 1 when the driver file was found and scanned, 0 otherwise. */
 static int check_driver_imports(const char *driver_path, const char *system_root)
 {
@@ -199,7 +293,9 @@ static int check_driver_imports(const char *driver_path, const char *system_root
     }
     nt = (const IMAGE_NT_HEADERS32 *)(buffer + dos->e_lfanew);
     import_rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress;
-    printf("\n%s imports from:\n", driver_path);
+    printf("\n%s\n", driver_path);
+    validate_image(buffer, size);
+    printf("\nimports from:\n");
     if (import_rva == 0) {
         printf("  (no import table)\n");
         HeapFree(GetProcessHeap(), 0, buffer);

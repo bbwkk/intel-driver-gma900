@@ -250,8 +250,13 @@ build_driver() { # build_driver <arch> <cc> <dlltool> <entry> <outdir> <gate>
         if [ -n "$candidate" ] && [ -x "$candidate" ]; then objcopy="$candidate"; break; fi
     done
     [ -n "$objcopy" ] || die "objcopy not found for post-link cleanup"
-    "$objcopy" --remove-section=.sxdata --remove-section=.eh_fram \
-        "$outdir/gma900.sys" || die "post-link section cleanup failed"
+    # Only .sxdata must go: ld places it outside the image (VMA 0x8f800000),
+    # and Windows rejects an image with such a section or with unordered
+    # sections.  Do NOT remove .eh_frame: deleting a section in the middle of
+    # the VA range leaves a gap, and the Windows loader requires contiguous
+    # sections (STATUS_INVALID_IMAGE_FORMAT -> error 193).
+    "$objcopy" --remove-section=.sxdata "$outdir/gma900.sys" \
+        || die "post-link section cleanup failed"
 }
 
 step "cross compile kernel driver (x86, Win7, ABI gate OPEN - preview)"
