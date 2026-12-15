@@ -30,6 +30,18 @@
 #define GMA900_PCI_DEVICE_915GM 0x2592u  /* 915GM/915GMS/910GML, function 0 */
 #define GMA900_PCI_DEVICE_915GM_FUNCTION1 0x2792u /* legacy function 1 */
 
+/*
+ * QEMU's pci-testdev (PCI\VEN_1B36&DEV_0005) is not a GMA 900: it is a
+ * generic PCI device with real BARs that exists only to give the driver a
+ * PCI display-class device in a VM, so the WDDM handshake (DxgkInitialize ->
+ * AddDevice -> StartDevice -> child enumeration -> VidPN) can be tested
+ * without the hardware.  The driver recognises it and uses its simulated
+ * register file instead of touching the BARs.  It is never present on a real
+ * GMA 900 machine.
+ */
+#define GMA900_PCI_VENDOR_QEMU 0x1B36u
+#define GMA900_PCI_DEVICE_QEMU_PCI_TESTDEV 0x0005u
+
 /* Decoded PCI identity from a device hardware ID string. */
 typedef struct gma900_pci_id_info {
     uint16_t vendor;
@@ -64,5 +76,8 @@ bool gma900_pci_parse_hardware_id(const char *hardware_id,
 
 /* True for 0x2792: the legacy function 1 that the driver must not bind. */
 bool gma900_pci_is_secondary_function(uint16_t device);
+
+/* True for QEMU's pci-testdev (0x1B36:0x0005), the VM bring-up device. */
+bool gma900_pci_is_test_device(uint16_t vendor, uint16_t device);
 
 #endif /* GMA900_CORE_PCI_H */

@@ -75,6 +75,17 @@ TEST_CASE(test_pci_secondary_function)
     CHECK(!gma900_pci_is_secondary_function(GMA900_PCI_DEVICE_915G));
 }
 
+TEST_CASE(test_pci_test_device)
+{
+    CHECK(gma900_pci_is_test_device(GMA900_PCI_VENDOR_QEMU,
+                                    GMA900_PCI_DEVICE_QEMU_PCI_TESTDEV));
+    CHECK(!gma900_pci_is_test_device(GMA900_PCI_VENDOR_INTEL,
+                                     GMA900_PCI_DEVICE_915GM));
+    CHECK(!gma900_pci_is_test_device(GMA900_PCI_VENDOR_QEMU, 0x0004u));
+    CHECK(!gma900_pci_is_supported(GMA900_PCI_VENDOR_QEMU,
+                                   GMA900_PCI_DEVICE_QEMU_PCI_TESTDEV));
+}
+
 TEST_CASE(test_pci_table_matches_constants)
 {
     size_t count = 0;

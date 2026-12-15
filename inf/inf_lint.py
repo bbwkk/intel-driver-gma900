@@ -148,6 +148,10 @@ def supported_device_ids() -> list[int]:
         error(f"core/pci.h not found at {header}")
         return identifiers
     for line in header.read_text().splitlines():
+        # QEMU's pci-testdev (0x1B36:0x0005) is a VM bring-up device, not an
+        # Intel GMA 900 ID: it must not be required in the models section.
+        if "QEMU" in line:
+            continue
         match = re.match(
             r"^#define\s+GMA900_PCI_DEVICE_(?!915GM_FUNCTION1)\w+\s+"
             r"(0x[0-9A-Fa-f]+)u?\b", line)

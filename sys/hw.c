@@ -230,6 +230,18 @@ static NTSTATUS gma900_hw_query_device_info(GMA900_DEVICE *device,
                  (unsigned)ids.subsystem_vendor, (unsigned)ids.subsystem_device,
                  (unsigned)ids.revision);
 
+        if (gma900_pci_is_test_device(ids.vendor, ids.device)) {
+            /* QEMU pci-testdev: a real PCI device that stands in for the
+             * GMA 900 in the VM.  It has BARs but no i915 registers, so the
+             * simulated register file is used. */
+            DbgPrint("gma900: QEMU pci-testdev (%04x:%04x) - simulated "
+                     "register file\n",
+                     (unsigned)ids.vendor, (unsigned)ids.device);
+            device->Simulated = TRUE;
+            gma900_mark_value("Gma900TestDev", 1);
+            *numberOfChildren = GMA900_CHILD_COUNT;
+            return STATUS_SUCCESS;
+        }
         if (!gma900_pci_is_supported(ids.vendor, ids.device)) {
             /* A foreign display adapter (e.g. the QEMU stdvga of the test VM):
              * there is no GMA 900 hardware, but the WDDM handshake after
