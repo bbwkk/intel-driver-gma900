@@ -141,3 +141,9 @@ bool gma900_pci_is_secondary_function(uint16_t device)
 {
     return device == GMA900_PCI_DEVICE_915GM_FUNCTION1;
 }
+
+bool gma900_pci_is_test_device(uint16_t vendor, uint16_t device)
+{
+    return vendor == GMA900_PCI_VENDOR_QEMU &&
+           device == GMA900_PCI_DEVICE_QEMU_PCI_TESTDEV;
+}

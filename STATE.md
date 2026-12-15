@@ -668,6 +668,17 @@ REA/Ghidra на dxgkrnl.sys падает по памяти (cgroup 1.5 ГБ).
 `start-called` (сырые аргументы), `add-device`/`remove-device` со значением
 контекста.
 
+## 7c. VM: pci-testdev 1B36:0005, KD по COM1, AutoLogger DxgBootTrace (2026-12-16)
+
+VM переустановлена: QEMU `pci-testdev` даёт настоящее PCI-устройство
+`PCI\VEN_1B36&DEV_0005` (без переопределения ID), COM1 проброшен в файл
+com1.log на хосте, включены `bcdedit /debug on` (serial 115200) и фильтры
+DbgPrint, зарегистрирован AutoLogger `DxgBootTrace` для
+`{802EC45A-1E99-4B83-9920-87C98277BA9D}` → `C:\dxg_boot.etl`.
+Драйвер: ID 1B36:0005 добавлен в INF (NTx86/NTamd64), в `gma900_pci_is_test_device`
+и в `gma900_hw_query_device_info` (имитация регистров, метка `Gma900TestDev`),
+в список привязки по умолчанию и в распознавание устройств diag.
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё

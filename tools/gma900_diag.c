@@ -517,7 +517,8 @@ int main(void)
             continue;
         }
 
-        if (wcsstr(instance_id, GMA900_VENDOR_DEVICE) == NULL) {
+        if (wcsstr(instance_id, GMA900_VENDOR_DEVICE) == NULL &&
+            wcsstr(instance_id, L"PCI\\VEN_1B36&DEV_0005") == NULL) {
             continue;
         }
         found = 1;

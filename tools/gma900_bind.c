@@ -34,6 +34,7 @@ static const wchar_t *const gma900_hardware_ids[] = {
     L"PCI\\VEN_8086&DEV_2592", /* 915GM/GMS/910GML - the Acer Aspire 1640 */
     L"PCI\\VEN_8086&DEV_2582", /* 915G/915GV/910GL */
     L"PCI\\VEN_8086&DEV_258A", /* E7221 */
+    L"PCI\\VEN_1B36&DEV_0005", /* QEMU pci-testdev (VM bring-up) */
 };
 #define GMA900_HARDWARE_ID_COUNT \
     (sizeof(gma900_hardware_ids) / sizeof(gma900_hardware_ids[0]))
