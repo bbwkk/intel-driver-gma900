@@ -492,6 +492,17 @@ IOCTL 0x0023003F → вызов `pfnDxgkInitialize`. Чтобы увидеть, 
 рукопожатия (`sys/dxgk_init.c`) с метками: `open-dxgkrnl-ok|fail`,
 `ioctl-ok|fail`, `pfn-null`, `pfn-ok|fail`.
 
+## 6n. `0xC0000034` без ZwLoadDriver и что это дало (2026-12-15)
+
+Релиз preview.11 (собственное рукопожатие, без ZwLoadDriver) вернул
+**0xC0000034** (`STATUS_OBJECT_NAME_NOT_FOUND`, `sc start` → ошибка 2): устройство
+`\Device\DxgKrnl` не создано, потому что dxgkrnl ещё не загружен. Displib перед
+`IoGetDeviceObjectPointer` вызывает `ZwLoadDriver("\\Registry\\Machine\\System\\CurrentControlSet\\Services\\DXGKrnl")`.
+
+В preview.12 шаг ZwLoadDriver восстановлен, с метками
+`load-dxgkrnl-ok|already|fail`; точные метки шагов больше не перетираются
+общей меткой `dxgk-init-fail`.
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё

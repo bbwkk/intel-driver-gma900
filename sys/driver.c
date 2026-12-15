@@ -170,7 +170,8 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject,
     status = gma900_dxgk_initialize(DriverObject, RegistryPath,
                                     &initializationData);
     if (!NT_SUCCESS(status)) {
-        gma900_mark_stage("dxgk-init-fail", (ULONG)status);
+        /* The handshake already left a precise marker (load-dxgkrnl-fail,
+         * open-dxgkrnl-fail, ioctl-fail, pfn-fail, ...); keep it. */
         DbgPrint("gma900: ERROR: DxgkInitialize failed %08lx\n",
                  (unsigned long)status);
         return status;
