@@ -39,6 +39,9 @@ if exist gma900-test.crt (
   echo   no gma900-test.crt here - skipping.
 )
 
+echo [2b/5] removing any previous gma900 driver package ...
+if exist gma900-uninstall.exe gma900-uninstall.exe
+
 echo [3/5] staging the driver package ...
 pnputil -a gma900.inf
 if errorlevel 1 (

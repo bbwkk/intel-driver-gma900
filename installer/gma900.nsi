@@ -204,6 +204,10 @@ Section "Install"
     Pop $0
   ${EndIf}
 
+  DetailPrint "Removing a previously installed gma900 package..."
+  nsExec::ExecToLog '"$INSTDIR\gma900-uninstall.exe"'
+  Pop $0
+
   DetailPrint "Staging the driver package (pnputil -a)..."
   nsExec::ExecToStack 'pnputil.exe -a "$INSTDIR\gma900.inf"'
   Pop $0

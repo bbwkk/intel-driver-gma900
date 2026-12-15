@@ -467,6 +467,16 @@ chmod 644 "$DIST/README-INSTALL.txt"
 step "build Windows installer (NSIS)"
 if command -v makensis >/dev/null 2>&1; then
     DRIVER_VERSION_NUM="$(printf '%s' "$VERSION" | sed 's/-.*//').0"
+    case "$VERSION" in
+        *-*)
+            PRERELEASE="${VERSION#*-}"
+            PRERELEASE_NUM="${PRERELEASE##*.}"
+            case "$PRERELEASE_NUM" in
+                ''|*[!0-9]*) PRERELEASE_NUM=0 ;;
+            esac
+            DRIVER_VERSION_NUM="$(printf '%s' "$VERSION" | sed 's/-.*//').$PRERELEASE_NUM"
+            ;;
+    esac
     makensis -V2 -INPUTCHARSET UTF8 -DDIST="$DIST" \
         -DPRODUCT_VERSION="$VERSION" -DDRIVER_VERSION="$DRIVER_VERSION_NUM" \
         -DOUTFILE="$DIST/gma900-setup-$VERSION.exe" "$ROOT/installer/gma900.nsi" \
