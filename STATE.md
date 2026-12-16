@@ -846,6 +846,22 @@ NOT_SUPPORTED (состояние preview.34, загрузка должна во
 Перед следующим шагом нужно разобрать семантику QUERYSEGMENT по документации
 WDK (Docs.msi в wdk_iso) и что dxgkrnl делает после успеха.
 
+## 7o. QUERYSEGMENT: правильный протокол — два вызова (2026-12-16)
+
+По документации WDK «Initializing Use of Memory Segments» dxgkrnl вызывает
+DxgkDdiQueryAdapterInfo(QUERYSEGMENT) **дважды**:
+1) pSegmentDescriptor == NULL — драйвер заполняет ТОЛЬКО NbSegment (число
+   дескрипторов), сам массив НЕ выделяет;
+2) pSegmentDescriptor — массив из NbSegment дескрипторов, уже выделенный
+   dxgkrnl; драйвер заполняет все дескрипторы + PagingBufferSegmentId /
+   PagingBufferSize / PagingBufferPrivateDataSize.
+Именно это и было ошибкой preview.35 (мы вернули свой указатель в первом же
+вызове) — вероятная причина зависания.  preview.37: два вызова по доке, один
+сегмент Aperture|CpuVisible 256 MiB, paging buffer 64 KiB в сегменте 0.
+
+Старый MEMORY.DMP (15.12 09:10): bugcheck 0x7E, c0000005 по адресу
+0x8b0e6017, x86 7601, 1 CPU — к текущей стадии отношения, видимо, не имеет.
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё

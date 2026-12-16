@@ -89,6 +89,76 @@ NTSTATUS NTAPI DxgkDdiQueryAdapterInfo(PVOID hAdapter, PVOID pQueryAdapterInfo)
     output_size = *(const ULONG *)((const char *)pQueryAdapterInfo + 16);
     gma900_mark_stage("query-adapter", type);
 
+    if (type == 2 /* DXGKQAITYPE_QUERYSEGMENT */) {
+        /*
+         * Documented protocol (WDK "Initializing Use of Memory Segments"):
+         * dxgkrnl calls DxgkDdiQueryAdapterInfo twice.
+         *   1st call: DXGK_QUERYSEGMENTOUT.pSegmentDescriptor == NULL; the
+         *             driver fills ONLY NbSegment with the number of
+         *             DXGK_SEGMENT_DESCRIPTOR entries it needs.
+         *   2nd call: pSegmentDescriptor points to an array of NbSegment
+         *             descriptors allocated by dxgkrnl; the driver fills all
+         *             of them plus PagingBufferSegmentId / PagingBufferSize /
+         *             PagingBufferPrivateDataSize.
+         * The driver must NOT allocate the descriptor array itself: a bogus
+         * pointer there makes the video memory manager proceed with garbage
+         * and the machine hangs at boot.
+         *
+         * WDK 7.1 structures (x86):
+         *   DXGK_QUERYSEGMENTOUT: NbSegment(0), pSegmentDescriptor(4),
+         *     PagingBufferSegmentId(8), PagingBufferSize(C),
+         *     PagingBufferPrivateDataSize(0x10).
+         *   DXGK_SEGMENTDESCRIPTOR (36 bytes): BaseAddress(0, 8),
+         *     CpuTranslatedAddress(8, 8), Size(0x10), NbOfBanks(0x14),
+         *     pBankRangeTable(0x18), CommitLimit(0x1C), Flags(0x20).
+         * DXGK_SEGMENTFLAGS: Aperture 0x1, Agp 0x2, CpuVisible 0x4,
+         *   UseBanking 0x8, CacheCoherent 0x10, PitchAlignment 0x20,
+         *   PopulatedFromSystemMemory 0x40.
+         */
+        typedef struct _GMA900_QUERYSEGMENTOUT {
+            ULONG NbSegment;
+            VOID *pSegmentDescriptor;
+            ULONG PagingBufferSegmentId;
+            ULONG PagingBufferSize;
+            ULONG PagingBufferPrivateDataSize;
+        } GMA900_QUERYSEGMENTOUT;
+        typedef struct _GMA900_SEGMENTDESCRIPTOR {
+            unsigned long long BaseAddress;
+            unsigned long long CpuTranslatedAddress;
+            ULONG Size;
+            ULONG NbOfBanks;
+            VOID *pBankRangeTable;
+            ULONG CommitLimit;
+            ULONG Flags;
+        } GMA900_SEGMENTDESCRIPTOR;
+        GMA900_QUERYSEGMENTOUT *qs;
+        GMA900_SEGMENTDESCRIPTOR *seg;
+
+        if (output == NULL || output_size < sizeof(GMA900_QUERYSEGMENTOUT)) {
+            return STATUS_INVALID_PARAMETER;
+        }
+        qs = (GMA900_QUERYSEGMENTOUT *)output;
+        if (qs->pSegmentDescriptor == NULL) {
+            /* First call: only the count. */
+            qs->NbSegment = 1;
+            return STATUS_SUCCESS;
+        }
+        /* Second call: dxgkrnl-provided descriptor array. */
+        if (qs->NbSegment < 1) {
+            qs->NbSegment = 1;
+        }
+        seg = (GMA900_SEGMENTDESCRIPTOR *)qs->pSegmentDescriptor;
+        RtlZeroMemory(seg, sizeof(*seg));
+        /* The 256 MiB framebuffer aperture (BAR2 / GMADR): aperture with a
+         * CPU-visible mapping, no AGP, no banking. */
+        seg->Size = 256UL * 1024UL * 1024UL;
+        seg->Flags = 0x00000005UL; /* Aperture | CpuVisible */
+        qs->PagingBufferSegmentId = 0;
+        qs->PagingBufferSize = 0x10000;
+        qs->PagingBufferPrivateDataSize = 0;
+        return STATUS_SUCCESS;
+    }
+
     if (type == 1 /* DXGKQAITYPE_DRIVERCAPS */) {
         if (output == NULL || output_size < 8) {
             return STATUS_INVALID_PARAMETER;
