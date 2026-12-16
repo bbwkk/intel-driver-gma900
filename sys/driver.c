@@ -364,6 +364,55 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject,
         DxgkDdiRecommendVidPnTopology;
     initializationData.DxgkDdiGetScanLine = DxgkDdiGetScanLine;
 
+    /* The rest of the DDI table: dxgkrnl requires these to be non-NULL before
+     * it finishes the adapter start (see ddi_stubs.c). */
+    initializationData.DxgkDdiCreateDevice = DxgkDdiCreateDevice;
+    initializationData.DxgkDdiCreateAllocation = DxgkDdiCreateAllocation;
+    initializationData.DxgkDdiDestroyAllocation = DxgkDdiDestroyAllocation;
+    initializationData.DxgkDdiDescribeAllocation = DxgkDdiDescribeAllocation;
+    initializationData.DxgkDdiGetStandardAllocationDriverData =
+        DxgkDdiGetStandardAllocationDriverData;
+    initializationData.DxgkDdiAcquireSwizzlingRange =
+        DxgkDdiAcquireSwizzlingRange;
+    initializationData.DxgkDdiReleaseSwizzlingRange =
+        DxgkDdiReleaseSwizzlingRange;
+    initializationData.DxgkDdiPatch = DxgkDdiPatch;
+    initializationData.DxgkDdiSubmitCommand = DxgkDdiSubmitCommand;
+    initializationData.DxgkDdiPreemptCommand = DxgkDdiPreemptCommand;
+    initializationData.DxgkDdiBuildPagingBuffer = DxgkDdiBuildPagingBuffer;
+    initializationData.DxgkDdiSetPalette = DxgkDdiSetPalette;
+    initializationData.DxgkDdiSetPointerPosition = DxgkDdiSetPointerPosition;
+    initializationData.DxgkDdiSetPointerShape = DxgkDdiSetPointerShape;
+    initializationData.DxgkDdiResetFromTimeout = DxgkDdiResetFromTimeout;
+    initializationData.DxgkDdiRestartFromTimeout = DxgkDdiRestartFromTimeout;
+    initializationData.DxgkDdiEscape = DxgkDdiEscape;
+    initializationData.DxgkDdiCollectDbgInfo = DxgkDdiCollectDbgInfo;
+    initializationData.DxgkDdiQueryCurrentFence = DxgkDdiQueryCurrentFence;
+    initializationData.DxgkDdiStopCapture = DxgkDdiStopCapture;
+    initializationData.DxgkDdiControlInterrupt = DxgkDdiControlInterrupt;
+    initializationData.DxgkDdiCreateOverlay = DxgkDdiCreateOverlay;
+    initializationData.DxgkDdiDestroyDevice = DxgkDdiDestroyDevice;
+    initializationData.DxgkDdiOpenAllocation = DxgkDdiOpenAllocation;
+    initializationData.DxgkDdiCloseAllocation = DxgkDdiCloseAllocation;
+    initializationData.DxgkDdiRender = DxgkDdiRender;
+    initializationData.DxgkDdiPresent = DxgkDdiPresent;
+    initializationData.DxgkDdiUpdateOverlay = DxgkDdiUpdateOverlay;
+    initializationData.DxgkDdiFlipOverlay = DxgkDdiFlipOverlay;
+    initializationData.DxgkDdiDestroyOverlay = DxgkDdiDestroyOverlay;
+    initializationData.DxgkDdiCreateContext = DxgkDdiCreateContext;
+    initializationData.DxgkDdiDestroyContext = DxgkDdiDestroyContext;
+    initializationData.DxgkDdiSetDisplayPrivateDriverFormat =
+        DxgkDdiSetDisplayPrivateDriverFormat;
+    initializationData.DxgkDdiDescribePageTable = DxgkDdiDescribePageTable;
+    initializationData.DxgkDdiUpdatePageTable = DxgkDdiUpdatePageTable;
+    initializationData.DxgkDdiUpdatePageDirectory = DxgkDdiUpdatePageDirectory;
+    initializationData.DxgkDdiMovePageDirectory = DxgkDdiMovePageDirectory;
+    initializationData.DxgkDdiSubmitRender = DxgkDdiSubmitRender;
+    initializationData.DxgkDdiCreateAllocation2 = DxgkDdiCreateAllocation2;
+    initializationData.DxgkDdiRenderKm = DxgkDdiRenderKm;
+    initializationData.DxgkDdiQueryVidPnHWCapability =
+        DxgkDdiQueryVidPnHWCapability;
+
 #if GMA900_WDDM_ABI_CONFIRMED
     DbgPrint("gma900: calling DxgkInitialize (WDDM 1.1, interface %04x)\n",
              (unsigned)initializationData.Version);

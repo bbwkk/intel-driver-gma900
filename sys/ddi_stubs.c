@@ -68,14 +68,36 @@ VOID NTAPI DxgkDdiResetDevice(PVOID hAdapter)
 
 NTSTATUS NTAPI DxgkDdiQueryAdapterInfo(PVOID hAdapter, PVOID pQueryAdapterInfo)
 {
-    ULONG type = 0xFFFFFFFFu;
+    /*
+     * WDK 7.1 DXGKARG_QUERYADAPTERINFO (d3dkmddi.h):
+     *   Type (0), pInputData (4), InputDataSize (8), pOutputData (0xC),
+     *   OutputDataSize (0x10).
+     * dxgkrnl calls this with DXGKQAITYPE_DRIVERCAPS (1) right after
+     * QueryChildRelations (dxgkrnl.sys FUN_00080d36) and fails the adapter
+     * when it returns an error.
+     */
+    ULONG type;
+    VOID *output;
+    ULONG output_size;
 
     UNREFERENCED_PARAMETER(hAdapter);
-    if (pQueryAdapterInfo != NULL) {
-        /* DXGKARG_QUERYADAPTERINFO: pDriverData (pointer), then Type (ULONG). */
-        type = *(const ULONG *)((const char *)pQueryAdapterInfo + sizeof(PVOID));
+    if (pQueryAdapterInfo == NULL) {
+        return STATUS_INVALID_PARAMETER;
     }
+    type = *(const ULONG *)((const char *)pQueryAdapterInfo + 0);
+    output = *(VOID *const *)((const char *)pQueryAdapterInfo + 12);
+    output_size = *(const ULONG *)((const char *)pQueryAdapterInfo + 16);
     gma900_mark_stage("query-adapter", type);
+
+    if (type == 1 /* DXGKQAITYPE_DRIVERCAPS */) {
+        if (output == NULL || output_size < 8) {
+            return STATUS_INVALID_PARAMETER;
+        }
+        RtlZeroMemory(output, output_size);
+        /* HighestAcceptableAddress: every physical address is acceptable. */
+        *(unsigned long long *)output = 0xFFFFFFFFFFFFFFFFULL;
+        return STATUS_SUCCESS;
+    }
     return STATUS_NOT_SUPPORTED;
 }
 
@@ -148,4 +170,96 @@ NTSTATUS NTAPI DxgkDdiGetScanLine(PVOID hAdapter, PVOID pGetScanLine)
     UNREFERENCED_PARAMETER(pGetScanLine);
     gma900_mark_stage("get-scanline", 0);
     return STATUS_NOT_SUPPORTED;
+}
+
+/*
+ * ------------------------------------------------------------------------
+ * DDIs dxgkrnl requires to be non-NULL during adapter initialisation
+ * ------------------------------------------------------------------------
+ *
+ * After DxgkDdiStartDevice and DxgkDdiQueryChildRelations, dxgkrnl.sys 6.1
+ * (FUN_0006bcde, reached via FUN_0006cd38) checks the KMD DDI table copy for
+ * these slots; a NULL in any of them fails the start with
+ * STATUS_REVISION_MISMATCH and the unwind path calls only DxgkDdiStopDevice.
+ * None of these DDIs is called for display-only operation yet, so each is an
+ * honest "not supported" stub; the pointer-shape/position/palette ones
+ * succeed so the display path can use them later.
+ *
+ * Argument counts follow the WDK 7.1 (d3dkmddi.h) prototypes exactly: the
+ * x86 __stdcall callee pops its arguments, so the count matters even when
+ * the stub ignores them.
+ */
+#define GMA900_STUB_2(name)                                                  \
+    NTSTATUS NTAPI name(PVOID a, PVOID b)                                    \
+    {                                                                        \
+        UNREFERENCED_PARAMETER(a);                                           \
+        UNREFERENCED_PARAMETER(b);                                           \
+        return STATUS_NOT_SUPPORTED;                                         \
+    }
+
+#define GMA900_STUB_2_OK(name)                                               \
+    NTSTATUS NTAPI name(PVOID a, PVOID b)                                    \
+    {                                                                        \
+        UNREFERENCED_PARAMETER(a);                                           \
+        UNREFERENCED_PARAMETER(b);                                           \
+        return STATUS_SUCCESS;                                               \
+    }
+
+#define GMA900_STUB_1_OK(name)                                               \
+    NTSTATUS NTAPI name(PVOID a)                                             \
+    {                                                                        \
+        UNREFERENCED_PARAMETER(a);                                           \
+        return STATUS_SUCCESS;                                               \
+    }
+
+GMA900_STUB_2(DxgkDdiCreateDevice)
+GMA900_STUB_2(DxgkDdiCreateAllocation)
+GMA900_STUB_2(DxgkDdiDestroyAllocation)
+GMA900_STUB_2(DxgkDdiDescribeAllocation)
+GMA900_STUB_2(DxgkDdiGetStandardAllocationDriverData)
+GMA900_STUB_2(DxgkDdiAcquireSwizzlingRange)
+GMA900_STUB_2(DxgkDdiReleaseSwizzlingRange)
+GMA900_STUB_2(DxgkDdiPatch)
+GMA900_STUB_2(DxgkDdiSubmitCommand)
+GMA900_STUB_2(DxgkDdiPreemptCommand)
+GMA900_STUB_2(DxgkDdiBuildPagingBuffer)
+GMA900_STUB_2(DxgkDdiEscape)
+GMA900_STUB_2(DxgkDdiStopCapture)
+GMA900_STUB_2(DxgkDdiCreateOverlay)
+GMA900_STUB_2(DxgkDdiOpenAllocation)
+GMA900_STUB_2(DxgkDdiCloseAllocation)
+GMA900_STUB_2(DxgkDdiCreateContext)
+GMA900_STUB_2(DxgkDdiRender)
+GMA900_STUB_2(DxgkDdiPresent)
+GMA900_STUB_2(DxgkDdiUpdateOverlay)
+GMA900_STUB_2(DxgkDdiFlipOverlay)
+GMA900_STUB_2(DxgkDdiSetDisplayPrivateDriverFormat)
+GMA900_STUB_2(DxgkDdiDescribePageTable)
+GMA900_STUB_2(DxgkDdiUpdatePageTable)
+GMA900_STUB_2(DxgkDdiUpdatePageDirectory)
+GMA900_STUB_2(DxgkDdiMovePageDirectory)
+GMA900_STUB_2(DxgkDdiSubmitRender)
+GMA900_STUB_2(DxgkDdiCreateAllocation2)
+GMA900_STUB_2(DxgkDdiRenderKm)
+GMA900_STUB_2(DxgkDdiQueryVidPnHWCapability)
+
+GMA900_STUB_2_OK(DxgkDdiSetPalette)
+GMA900_STUB_2_OK(DxgkDdiSetPointerPosition)
+GMA900_STUB_2_OK(DxgkDdiSetPointerShape)
+GMA900_STUB_2_OK(DxgkDdiCollectDbgInfo)
+GMA900_STUB_2_OK(DxgkDdiQueryCurrentFence)
+
+GMA900_STUB_1_OK(DxgkDdiResetFromTimeout)
+GMA900_STUB_1_OK(DxgkDdiRestartFromTimeout)
+GMA900_STUB_1_OK(DxgkDdiDestroyDevice)
+GMA900_STUB_1_OK(DxgkDdiDestroyContext)
+GMA900_STUB_1_OK(DxgkDdiDestroyOverlay)
+
+NTSTATUS NTAPI DxgkDdiControlInterrupt(PVOID a, ULONG InterruptType,
+                                       BOOLEAN EnableInterrupt)
+{
+    UNREFERENCED_PARAMETER(a);
+    UNREFERENCED_PARAMETER(InterruptType);
+    UNREFERENCED_PARAMETER(EnableInterrupt);
+    return STATUS_SUCCESS;
 }

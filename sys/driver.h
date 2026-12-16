@@ -75,6 +75,51 @@ NTSTATUS gma900_hw_start(GMA900_DEVICE *device);
 VOID gma900_hw_stop(GMA900_DEVICE *device);
 
 /* sys/vidpn.c: Stage 1 VidPN pass-through of the inherited BIOS mode. */
+/* Stubs dxgkrnl requires non-NULL during adapter initialisation. */
+#define GMA900_STUB_DECL(name) NTSTATUS NTAPI name(PVOID, PVOID)
+GMA900_STUB_DECL(DxgkDdiCreateDevice);
+GMA900_STUB_DECL(DxgkDdiCreateAllocation);
+GMA900_STUB_DECL(DxgkDdiDestroyAllocation);
+GMA900_STUB_DECL(DxgkDdiDescribeAllocation);
+GMA900_STUB_DECL(DxgkDdiGetStandardAllocationDriverData);
+GMA900_STUB_DECL(DxgkDdiAcquireSwizzlingRange);
+GMA900_STUB_DECL(DxgkDdiReleaseSwizzlingRange);
+GMA900_STUB_DECL(DxgkDdiPatch);
+GMA900_STUB_DECL(DxgkDdiSubmitCommand);
+GMA900_STUB_DECL(DxgkDdiPreemptCommand);
+GMA900_STUB_DECL(DxgkDdiBuildPagingBuffer);
+GMA900_STUB_DECL(DxgkDdiEscape);
+GMA900_STUB_DECL(DxgkDdiStopCapture);
+GMA900_STUB_DECL(DxgkDdiCreateOverlay);
+GMA900_STUB_DECL(DxgkDdiOpenAllocation);
+GMA900_STUB_DECL(DxgkDdiCloseAllocation);
+GMA900_STUB_DECL(DxgkDdiCreateContext);
+GMA900_STUB_DECL(DxgkDdiRender);
+GMA900_STUB_DECL(DxgkDdiPresent);
+GMA900_STUB_DECL(DxgkDdiUpdateOverlay);
+GMA900_STUB_DECL(DxgkDdiFlipOverlay);
+GMA900_STUB_DECL(DxgkDdiSetDisplayPrivateDriverFormat);
+GMA900_STUB_DECL(DxgkDdiDescribePageTable);
+GMA900_STUB_DECL(DxgkDdiUpdatePageTable);
+GMA900_STUB_DECL(DxgkDdiUpdatePageDirectory);
+GMA900_STUB_DECL(DxgkDdiMovePageDirectory);
+GMA900_STUB_DECL(DxgkDdiSubmitRender);
+GMA900_STUB_DECL(DxgkDdiCreateAllocation2);
+GMA900_STUB_DECL(DxgkDdiRenderKm);
+GMA900_STUB_DECL(DxgkDdiQueryVidPnHWCapability);
+GMA900_STUB_DECL(DxgkDdiSetPalette);
+GMA900_STUB_DECL(DxgkDdiSetPointerPosition);
+GMA900_STUB_DECL(DxgkDdiSetPointerShape);
+GMA900_STUB_DECL(DxgkDdiCollectDbgInfo);
+GMA900_STUB_DECL(DxgkDdiQueryCurrentFence);
+#undef GMA900_STUB_DECL
+NTSTATUS NTAPI DxgkDdiResetFromTimeout(PVOID);
+NTSTATUS NTAPI DxgkDdiRestartFromTimeout(PVOID);
+NTSTATUS NTAPI DxgkDdiDestroyDevice(PVOID);
+NTSTATUS NTAPI DxgkDdiDestroyContext(PVOID);
+NTSTATUS NTAPI DxgkDdiDestroyOverlay(PVOID);
+NTSTATUS NTAPI DxgkDdiControlInterrupt(PVOID, ULONG, BOOLEAN);
+
 NTSTATUS NTAPI DxgkDdiQueryChildRelations(PVOID hAdapter,
                                           DXGK_CHILD_DESCRIPTOR *pChildRelations,
                                           ULONG ChildRelationsSize);
