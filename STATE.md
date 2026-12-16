@@ -928,6 +928,20 @@ preview.41: убрано освобождение после успешного 
 target TotalSize=ActiveSize, частоты/PixelRate = D3DKMDT_FREQUENCY_NOTSPECIFIED,
 Id не трогаем.
 
+## 7t. VM-тест (preview.42): 1234:1111 в INF; VM доходит до problem 43 (2026-12-16)
+
+В gma900.inf добавлен `PCI\VEN_1234&DEV_1111` (QEMU stdvga) в NTx86/NTamd64
+(preview.42).  Установлено в VM: pnputil -a + gma900-bind.exe 1234:1111.
+После двух перезагрузок устройство 1234:1111 = code 43 (failed post start),
+служба gma900 остановлена.  В истории драйвера: add-device -> remove-device
+БЕЗ start-called (dxgkrnl не зовёт StartDevice ни для 1234:1111, ни для
+pci-testdev) — в отличие от ноутбука.  Причина не установлена; нужен
+DbgPrint (COM1) / ETW.  В VM не оказалось ни debug/COM1, ни autologger
+DxgBootTrace — включил их (bcdedit debug on, DxgBootTrace), но ETL получился
+из одного заголовка (событий dxgkrnl нет), а /storage/com1.log из контейнера
+недоступен.  WinRM 5985 из контейнера недоступен (таймаут); доступны 5900
+(VNC, vncdo) и 3389.  Диаг-тул выбирает pci-testdev (вторая gma900-девка).
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё
