@@ -733,6 +733,37 @@ RtlZeroMemory всего буфера (неиспользуемые слоты =
 - DxgkDdiQueryDeviceDescriptor: тип — DXGK_DEVICE_DESCRIPTOR (WDK 7.1), не
   D3DKMDT_MONITOR_DESCRIPTOR.
 
+## 7h. Причина падения после QueryChildRelations найдена (2026-12-16)
+
+По декомпиляции dxgkrnl.sys (дамп пользователя, 2340 функций):
+- `FUN_000737F4` -> `FUN_0006CD38` -> `FUN_0006CD94` -> `FUN_0006BCDE`;
+  в начале `FUN_0006BCDE` (RVA ~0x6BF56) идёт проверка DDI-таблицы KMD:
+  все слоты 0x23c..0x300 (QueryAdapterInfo, CreateDevice, DestroyAllocation,
+  DescribeAllocation, GetStandardAllocationDriverData, SubmitCommand,
+  PreemptCommand, BuildPagingBuffer, SetPalette, SetPointerPosition,
+  SetPointerShape, ResetFromTimeout, RestartFromTimeout, CollectDbgInfo,
+  QueryCurrentFence, VidPN-набор, GetScanLine, ControlInterrupt,
+  DestroyDevice, OpenAllocation, CloseAllocation, Present, а при DDI-версии
+  >= 0x2000 ещё SetDisplayPrivateDriverFormat, DescribePageTable,
+  UpdatePageTable, UpdatePageDirectory, MovePageDirectory, SubmitRender)
+  должны быть **не NULL**.  Если хоть один NULL — возврат 0xC0000059
+  (STATUS_REVISION_MISMATCH) **до** вызова любых KMD DDI, затем unwind ->
+  DxgkDdiStopDevice.  Это ровно наша история: add/start/child-relations/stop.
+  У нас же было заполнено только ~25 из ~60 слотов (render/paging/pointer —
+  NULL).
+- Сразу после проверки dxgkrnl вызывает
+  `DxgkDdiQueryAdapterInfo(DXGKQAITYPE_DRIVERCAPS)` (FUN_00080d36); при
+  ошибке — тоже unwind.  Наш обработчик возвращал STATUS_NOT_SUPPORTED и
+  читал Type не по тому смещению (в WDK 7.1 Type — первое поле
+  DXGKARG_QUERYADAPTERINFO, pOutputData на +0xC, OutputDataSize на +0x10).
+
+preview.31:
+- добавлены заглушки всех недостающих DDI (точные по WDK 7.1 количества
+  аргументов; pointer/palette/QueryCurrentFence/CollectDbgInfo/... — SUCCESS,
+  render/paging/alloc/present — NOT_SUPPORTED) и они зарегистрированы;
+- QueryAdapterInfo разбирает WDK 7.1-аргумент и на DRIVERCAPS отвечает
+  STATUS_SUCCESS (буфер обнуляется, HighestAcceptableAddress = -1).
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё
