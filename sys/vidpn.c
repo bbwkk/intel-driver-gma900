@@ -137,25 +137,246 @@ NTSTATUS NTAPI DxgkDdiQueryDeviceDescriptor(
     return STATUS_GRAPHICS_CHILD_DESCRIPTOR_NOT_SUPPORTED;
 }
 
+/* ------------------------------------------------------------------ */
+/* Stage 2: VidPN mode-set enumeration                               */
+/* ------------------------------------------------------------------ */
+/*
+ * The VidPN manager asks DxgkDdiEnumVidPnCofuncModality to make the source
+ * and target mode sets cofunctional with the constrained VidPN.  A mode set
+ * is reached through the DXGK_VIDPN_INTERFACE that dxgkrnl exposes through
+ * DxgkCbQueryVidPnInterface.  Returning success without actually populating
+ * the mode sets leaves the OS enumerating forever (boot hang with
+ * preview.38), so every path gets a source mode set and a target mode set
+ * containing the inherited BIOS mode.
+ */
+typedef NTSTATUS (NTAPI *GMA900_QUERY_VIDPN_INTERFACE)(PVOID hVidPn, ULONG version,
+                                                       PVOID *ppInterface);
+typedef NTSTATUS (NTAPI *GMA900_VIDPN_GET_TOPOLOGY)(PVOID hVidPn, PVOID *phTopology,
+                                                    PVOID *ppInterface);
+typedef NTSTATUS (NTAPI *GMA900_VIDPN_ACQUIRE_SOURCE_SET)(PVOID hVidPn, ULONG sourceId,
+                                                           PVOID *phSet, PVOID *ppInterface);
+typedef NTSTATUS (NTAPI *GMA900_VIDPN_RELEASE_SOURCE_SET)(PVOID hVidPn, PVOID hSet);
+typedef NTSTATUS (NTAPI *GMA900_VIDPN_ASSIGN_SOURCE_SET)(PVOID hVidPn, ULONG sourceId,
+                                                          PVOID hSet);
+typedef NTSTATUS (NTAPI *GMA900_VIDPN_ACQUIRE_TARGET_SET)(PVOID hVidPn, ULONG targetId,
+                                                           PVOID *phSet, PVOID *ppInterface);
+typedef NTSTATUS (NTAPI *GMA900_VIDPN_RELEASE_TARGET_SET)(PVOID hVidPn, PVOID hSet);
+typedef NTSTATUS (NTAPI *GMA900_VIDPN_ASSIGN_TARGET_SET)(PVOID hVidPn, ULONG targetId,
+                                                          PVOID hSet);
+typedef NTSTATUS (NTAPI *GMA900_SET_GET_NUM_MODES)(PVOID hSet, SIZE_T *pNumModes);
+typedef NTSTATUS (NTAPI *GMA900_SET_ACQUIRE_MODE)(PVOID hSet, PVOID *ppMode);
+typedef NTSTATUS (NTAPI *GMA900_SET_RELEASE_MODE)(PVOID hSet, PVOID pMode);
+typedef NTSTATUS (NTAPI *GMA900_SET_ADD_MODE)(PVOID hSet, PVOID pMode);
+typedef NTSTATUS (NTAPI *GMA900_SET_PIN_MODE)(PVOID hSet, ULONG modeId);
+typedef NTSTATUS (NTAPI *GMA900_TOPOLOGY_ACQUIRE_FIRST_PATH)(PVOID hTopology, PVOID *ppPath);
+typedef NTSTATUS (NTAPI *GMA900_TOPOLOGY_ACQUIRE_NEXT_PATH)(PVOID hTopology, PVOID pPath,
+                                                             PVOID *ppNext);
+typedef NTSTATUS (NTAPI *GMA900_TOPOLOGY_RELEASE_PATH)(PVOID hTopology, PVOID pPath);
+typedef NTSTATUS (NTAPI *GMA900_TOPOLOGY_UPDATE_PATH_SUPPORT)(PVOID hTopology, PVOID pPath);
+
+static bool gma900_mode_active(const GMA900_DEVICE *device, gma900_mode *mode)
+{
+    return gma900_display_bios_mode(&device->display, mode);
+}
+
+static NTSTATUS gma900_enum_source_modes(DXGK_VIDPN_INTERFACE *vi, PVOID hVidPn,
+                                         ULONG source_id, ULONG width, ULONG height)
+{
+    PVOID set = NULL;
+    DXGK_VIDPNSOURCEMODESET_INTERFACE *set_ifc = NULL;
+    NTSTATUS st;
+
+    st = ((GMA900_VIDPN_ACQUIRE_SOURCE_SET)vi->pfnAcquireSourceModeSet)(
+        hVidPn, source_id, &set, (PVOID *)&set_ifc);
+    if (NT_SUCCESS(st) && set != NULL && set_ifc != NULL) {
+        SIZE_T num = 0;
+        PVOID pinned = NULL;
+        st = ((GMA900_SET_GET_NUM_MODES)set_ifc->pfnGetNumModes)(set, &num);
+        if (NT_SUCCESS(st) && num > 0) {
+            ((GMA900_VIDPN_RELEASE_SOURCE_SET)vi->pfnReleaseSourceModeSet)(hVidPn, set);
+            return STATUS_SUCCESS;
+        }
+        st = ((GMA900_SET_ACQUIRE_MODE)set_ifc->pfnAcquirePinnedModeInfo)(set, &pinned);
+        if (NT_SUCCESS(st) && pinned != NULL) {
+            ((GMA900_SET_RELEASE_MODE)set_ifc->pfnReleaseModeInfo)(set, pinned);
+            ((GMA900_VIDPN_RELEASE_SOURCE_SET)vi->pfnReleaseSourceModeSet)(hVidPn, set);
+            return STATUS_SUCCESS;
+        }
+        ((GMA900_VIDPN_RELEASE_SOURCE_SET)vi->pfnReleaseSourceModeSet)(hVidPn, set);
+    }
+
+    set = NULL;
+    set_ifc = NULL;
+    st = ((GMA900_VIDPN_ACQUIRE_SOURCE_SET)vi->pfnCreateNewSourceModeSet)(
+        hVidPn, source_id, &set, (PVOID *)&set_ifc);
+    if (!NT_SUCCESS(st) || set == NULL || set_ifc == NULL) {
+        return st;
+    }
+    {
+        D3DKMDT_VIDPN_SOURCE_MODE *mode = NULL;
+        st = ((GMA900_SET_ACQUIRE_MODE)set_ifc->pfnCreateNewModeInfo)(set, (PVOID *)&mode);
+        if (NT_SUCCESS(st) && mode != NULL) {
+            RtlZeroMemory(mode, sizeof(*mode));
+            mode->Id = 0;
+            mode->Type = D3DKMDT_RMT_GRAPHICS;
+            mode->Format.Graphics.PrimSurfSize.cx = width;
+            mode->Format.Graphics.PrimSurfSize.cy = height;
+            mode->Format.Graphics.VisibleRegionSize.cx = width;
+            mode->Format.Graphics.VisibleRegionSize.cy = height;
+            mode->Format.Graphics.Stride = width * 4;
+            mode->Format.Graphics.PixelFormat = D3DDDIFMT_X8R8G8B8;
+            mode->Format.Graphics.ColorBasis = D3DKMDT_CB_INTENSITY;
+            mode->Format.Graphics.PixelValueAccessMode = D3DKMDT_PVAM_DIRECT;
+            st = ((GMA900_SET_ADD_MODE)set_ifc->pfnAddMode)(set, mode);
+            ((GMA900_SET_RELEASE_MODE)set_ifc->pfnReleaseModeInfo)(set, mode);
+        }
+        if (NT_SUCCESS(st)) {
+            st = ((GMA900_VIDPN_ASSIGN_SOURCE_SET)vi->pfnAssignSourceModeSet)(
+                hVidPn, source_id, set);
+        }
+        if (!NT_SUCCESS(st)) {
+            ((GMA900_VIDPN_RELEASE_SOURCE_SET)vi->pfnReleaseSourceModeSet)(hVidPn, set);
+        }
+    }
+    return st;
+}
+
+static NTSTATUS gma900_enum_target_modes(DXGK_VIDPN_INTERFACE *vi, PVOID hVidPn,
+                                         ULONG target_id, ULONG width, ULONG height)
+{
+    PVOID set = NULL;
+    DXGK_VIDPNTARGETMODESET_INTERFACE *set_ifc = NULL;
+    NTSTATUS st;
+
+    st = ((GMA900_VIDPN_ACQUIRE_TARGET_SET)vi->pfnAcquireTargetModeSet)(
+        hVidPn, target_id, &set, (PVOID *)&set_ifc);
+    if (NT_SUCCESS(st) && set != NULL && set_ifc != NULL) {
+        SIZE_T num = 0;
+        PVOID pinned = NULL;
+        st = ((GMA900_SET_GET_NUM_MODES)set_ifc->pfnGetNumModes)(set, &num);
+        if (NT_SUCCESS(st) && num > 0) {
+            ((GMA900_VIDPN_RELEASE_TARGET_SET)vi->pfnReleaseTargetModeSet)(hVidPn, set);
+            return STATUS_SUCCESS;
+        }
+        st = ((GMA900_SET_ACQUIRE_MODE)set_ifc->pfnAcquirePinnedModeInfo)(set, &pinned);
+        if (NT_SUCCESS(st) && pinned != NULL) {
+            ((GMA900_SET_RELEASE_MODE)set_ifc->pfnReleaseModeInfo)(set, pinned);
+            ((GMA900_VIDPN_RELEASE_TARGET_SET)vi->pfnReleaseTargetModeSet)(hVidPn, set);
+            return STATUS_SUCCESS;
+        }
+        ((GMA900_VIDPN_RELEASE_TARGET_SET)vi->pfnReleaseTargetModeSet)(hVidPn, set);
+    }
+
+    set = NULL;
+    set_ifc = NULL;
+    st = ((GMA900_VIDPN_ACQUIRE_TARGET_SET)vi->pfnCreateNewTargetModeSet)(
+        hVidPn, target_id, &set, (PVOID *)&set_ifc);
+    if (!NT_SUCCESS(st) || set == NULL || set_ifc == NULL) {
+        return st;
+    }
+    {
+        D3DKMDT_VIDPN_TARGET_MODE *mode = NULL;
+        st = ((GMA900_SET_ACQUIRE_MODE)set_ifc->pfnCreateNewModeInfo)(set, (PVOID *)&mode);
+        if (NT_SUCCESS(st) && mode != NULL) {
+            RtlZeroMemory(mode, sizeof(*mode));
+            mode->Id = 0;
+            mode->VideoSignalInfo.VideoStandard = D3DKMDT_VSS_OTHER;
+            mode->VideoSignalInfo.TotalSize.cx = width + 160;
+            mode->VideoSignalInfo.TotalSize.cy = height + 23;
+            mode->VideoSignalInfo.ActiveSize.cx = width;
+            mode->VideoSignalInfo.ActiveSize.cy = height;
+            mode->VideoSignalInfo.VSyncFreq.Numerator = 60;
+            mode->VideoSignalInfo.VSyncFreq.Denominator = 1;
+            mode->VideoSignalInfo.HSyncFreq.Numerator = 49305;
+            mode->VideoSignalInfo.HSyncFreq.Denominator = 1000;
+            mode->VideoSignalInfo.PixelRate = 71000000;
+            mode->VideoSignalInfo.ScanLineOrdering = D3DDDI_VSSLO_PROGRESSIVE;
+            mode->Preference = 1; /* D3DKMDT_MP_PREFERRED */
+            st = ((GMA900_SET_ADD_MODE)set_ifc->pfnAddMode)(set, mode);
+            ((GMA900_SET_RELEASE_MODE)set_ifc->pfnReleaseModeInfo)(set, mode);
+        }
+        if (NT_SUCCESS(st)) {
+            st = ((GMA900_VIDPN_ASSIGN_TARGET_SET)vi->pfnAssignTargetModeSet)(
+                hVidPn, target_id, set);
+        }
+        if (!NT_SUCCESS(st)) {
+            ((GMA900_VIDPN_RELEASE_TARGET_SET)vi->pfnReleaseTargetModeSet)(hVidPn, set);
+        }
+    }
+    return st;
+}
+
 NTSTATUS NTAPI DxgkDdiEnumVidPnCofuncModality(IN const HANDLE hAdapter,
                                               IN const VOID *pEnumCofuncModality)
 {
     GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
+    DXGK_VIDPN_INTERFACE *vi = NULL;
+    DXGK_VIDPNTOPOLOGY_INTERFACE *topo = NULL;
+    GMA900_QUERY_VIDPN_INTERFACE query;
+    NTSTATUS st;
+    PVOID hVidPn;
+    PVOID hTopo = NULL;
+    PVOID path = NULL;
     gma900_mode mode;
+    ULONG width = 1280, height = 800;
 
-    if (device == NULL || pEnumCofuncModality == NULL) {
+    if (device == NULL || pEnumCofuncModality == NULL ||
+        device->Interface == NULL) {
         return STATUS_INVALID_PARAMETER;
     }
-
-    if (gma900_display_bios_mode(&device->display, &mode)) {
-        DbgPrint("gma900: EnumVidPnCofuncModality: keeping %ux%u (BIOS mode, "
-                 "args=%p)\n",
-                 (unsigned)mode.width, (unsigned)mode.height,
-                 pEnumCofuncModality);
-    } else {
-        DbgPrint("gma900: EnumVidPnCofuncModality: no inherited mode\n");
+    query = (GMA900_QUERY_VIDPN_INTERFACE)device->Interface->DxgkCbQueryVidPnInterface;
+    if (query == NULL) {
+        gma900_mark_stage("vidpn-no-interface", 0);
+        return STATUS_NOT_SUPPORTED;
     }
-    gma900_mark_stage("vidpn-enum", 0);
+    hVidPn = *(PVOID *)pEnumCofuncModality; /* pEnumCofuncModality->hConstrainingVidPn */
+    st = query(hVidPn, DXGK_VIDPN_INTERFACE_VERSION_V1, (PVOID *)&vi);
+    if (!NT_SUCCESS(st) || vi == NULL) {
+        gma900_mark_stage("vidpn-query-fail", (ULONG)st);
+        return st;
+    }
+    if (gma900_mode_active(device, &mode) && mode.width != 0 && mode.height != 0) {
+        width = mode.width;
+        height = mode.height;
+    }
+    st = ((GMA900_VIDPN_GET_TOPOLOGY)vi->pfnGetTopology)(hVidPn, &hTopo, (PVOID *)&topo);
+    if (!NT_SUCCESS(st) || topo == NULL) {
+        gma900_mark_stage("vidpn-topology-fail", (ULONG)st);
+        return st;
+    }
+
+    st = ((GMA900_TOPOLOGY_ACQUIRE_FIRST_PATH)topo->pfnAcquireFirstPathInfo)(hTopo, &path);
+    while (NT_SUCCESS(st) && path != NULL) {
+        ULONG source_id = *(ULONG *)path;
+        ULONG target_id = *((ULONG *)path + 1);
+        NTSTATUS s1;
+        NTSTATUS s2;
+        PVOID next = NULL;
+
+        s1 = gma900_enum_source_modes(vi, hVidPn, source_id, width, height);
+        s2 = gma900_enum_target_modes(vi, hVidPn, target_id, width, height);
+        if (!NT_SUCCESS(s1)) {
+            gma900_mark_value("Gma900EnumSourceStatus", (ULONG)s1);
+        }
+        if (!NT_SUCCESS(s2)) {
+            gma900_mark_value("Gma900EnumTargetStatus", (ULONG)s2);
+        }
+        /*
+         * D3DKMDT_VIDPN_PRESENT_PATH: source (0), target (4), importance (8),
+         * ContentTransformation (0xC) = scaling (0xC), scaling support
+         * (0x10), rotation (0x14), rotation support (0x18).  Only identity
+         * scaling and identity rotation are supported on this generation.
+         */
+        *(ULONG *)((char *)path + 0x10) = 1; /* ScalingSupport.Identity */
+        *(ULONG *)((char *)path + 0x18) = 1; /* RotationSupport.Identity */
+        ((GMA900_TOPOLOGY_UPDATE_PATH_SUPPORT)topo->pfnUpdatePathSupportInfo)(
+            hTopo, path);
+        st = ((GMA900_TOPOLOGY_ACQUIRE_NEXT_PATH)topo->pfnAcquireNextPathInfo)(
+            hTopo, path, &next);
+        ((GMA900_TOPOLOGY_RELEASE_PATH)topo->pfnReleasePathInfo)(hTopo, path);
+        path = next;
+    }
+    gma900_mark_stage("vidpn-enum", (ULONG)width << 16 | height);
     return STATUS_SUCCESS;
 }
 

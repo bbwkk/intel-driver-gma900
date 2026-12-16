@@ -877,6 +877,26 @@ IsVidPnSupported=1 (BOOL по смещению 4 в DXGKARG_ISSUPPORTEDVIDPN);
 SetVidPnSourceAddress/SetVidPnSourceVisibility -> SUCCESS (были NOT_SUPPORTED);
 EnumVidPnCofuncModality/CommitVidPn уже SUCCESS (Stage 1, без перепрограммирования).
 
+## 7q. preview.38: цикл перечисления VidPN (2026-12-16)
+
+История: чередование is-supported-vidpn(1) / vidpn-enum(0) — dxgkrnl
+перечисляет кофункциональные режимы, а наш EnumVidPnCofuncModality
+возвращал успех, ничего не добавляя в mode sets -> VidPN-менеджер
+перечисляет бесконечно (зависание загрузки).
+
+preview.39: настоящая реализация через DXGK_VIDPN_INTERFACE
+(DxgkCbQueryVidPnInterface, 0x4C в DXGKRNL_INTERFACE — теперь структура
+расширена до полного WDK 7.1):
+- pfnGetTopology -> pfnAcquireFirstPathInfo/Next/Release;
+- для каждого пути: если у source/target mode set нет режимов и нет
+  pinned — pfnCreateNewSourceModeSet/TargetModeSet, pfnCreateNewModeInfo,
+  заполнение (source: BIOS-режим width×height, X8R8G8B8, stride=w*4,
+  ColorBasis=INTENSITY, PVAM=DIRECT; target: VideoSignalInfo 60Hz/
+  total=w+160×h+23/pixelRate 71MHz/progressive), pfnAddMode,
+  pfnReleaseModeInfo, pfnAssignSourceModeSet/TargetModeSet;
+- pfnUpdatePathSupportInfo: только Identity scaling/rotation.
+В wddm_compat.h добавлены D3DKMDT_* структуры и интерфейсы VidPN.
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё
