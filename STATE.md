@@ -764,6 +764,36 @@ preview.31:
 - QueryAdapterInfo разбирает WDK 7.1-аргумент и на DRIVERCAPS отвечает
   STATUS_SUCCESS (буфер обнуляется, HighestAcceptableAddress = -1).
 
+## 7i. dxgkrnl требует UserModeDriverName в реестре (2026-12-16)
+
+FUN_0006BCDE вызывает FUN_00065bcc, который через RtlQueryRegistryValues
+читает из ключа драйвера (adapter+0x114) значения UserModeDriverName
+(флаги 0x34 = DIRECT|NOEXPAND|**REQUIRED**), UserModeDriverNameWow (0x30),
+OpenGLDriverName / OpenGLDriverNameWow / OpenGLVersion / OpenGLFlags
+(0x20, необязательные).  Возврат RtlQueryRegistryValues — это возврат
+FUN_00065bcc; при отрицательном (нет UserModeDriverName) FUN_0006BCDE
+падает до проверки DDI и до QueryAdapterInfo -> unwind -> StopDevice.
+INF теперь пишет HKR,,UserModeDriverName,%REG_MULTI_SZ%,cdd.dll (CDD
+Windows 7; своего UMD пока нет).  Diag печатает UserModeDriverName.
+
+## 7j. Проверка DDI-таблицы (6BF56) — подтверждено по ассемблеру
+
+Список обязательных слотов (cmp [esi+off],0 -> je 0x6c91a):
+0x28c IsSupportedVidPn, 0x290 RecommendFunctionalVidPn, 0x294
+EnumVidPnCofuncModality, 0x298 SetVidPnSourceAddress, 0x29c
+SetVidPnSourceVisibility, 0x2a0 CommitVidPn, 0x2a4 UpdateActiveVidPnPresentPath,
+0x23c QueryAdapterInfo, 0x240 CreateDevice, 0x248 DestroyAllocation, 0x24c
+DescribeAllocation, 0x2c4 OpenAllocation, 0x2c8 CloseAllocation, 0x250
+GetStandardAllocationDriverData, 0x260 SubmitCommand, 0x264 PreemptCommand,
+0x268 BuildPagingBuffer, 0x26c SetPalette, 0x270 SetPointerPosition, 0x274
+SetPointerShape, 0x278 ResetFromTimeout, 0x27c RestartFromTimeout, 0x288
+QueryCurrentFence, 0x2b0 GetScanLine, 0x2b8 ControlInterrupt, 0x2c0
+DestroyDevice, 0x284 CollectDbgInfo, 0x2d0 Present; при версии >= 0x2000
+ещё 0x2ec SetDisplayPrivateDriverFormat, 0x2f0 DescribePageTable, 0x2f4
+UpdatePageTable, 0x2f8 UpdatePageDirectory, 0x2fc MovePageDirectory, 0x300
+SubmitRender.  Слоты 0x2bc/0x2d4/0x2d8/0x2dc/0x280/0x2b4/0x254/0x258/
+0x2a8/0x2ac/0x2e8 — необязательные (dxgkrnl подставляет свои defaults).
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё

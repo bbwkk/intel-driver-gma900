@@ -406,6 +406,29 @@ static void dump_display_class(DEVINST devinst, HDEVINFO devices,
         }
         print_reg_string(HKEY_LOCAL_MACHINE, class_path, L"DriverDesc",
                          "DriverDesc");
+        {
+            HKEY class_key;
+            if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, class_path, 0, KEY_READ,
+                              &class_key) == ERROR_SUCCESS) {
+                wchar_t value[256];
+                DWORD value_type = 0;
+                DWORD value_size = sizeof(value);
+                if (RegQueryValueExW(class_key, L"UserModeDriverName", NULL,
+                                     &value_type, (LPBYTE)value,
+                                     &value_size) == ERROR_SUCCESS &&
+                    (value_type == REG_MULTI_SZ || value_type == REG_SZ)) {
+                    DWORD chars = value_size / (DWORD)sizeof(wchar_t);
+                    if (chars >= 256) {
+                        chars = 255;
+                    }
+                    value[chars] = L'\0';
+                    printf("  %-22s %ls\n", "UserModeDriverName", value);
+                } else {
+                    printf("  %-22s (missing)\n", "UserModeDriverName");
+                }
+                RegCloseKey(class_key);
+            }
+        }
         print_reg_string(HKEY_LOCAL_MACHINE, class_path, L"ProviderName",
                          "ProviderName");
         print_reg_string(HKEY_LOCAL_MACHINE, class_path, L"DriverVersion",
