@@ -821,6 +821,18 @@ ModeListCaching, FUN_11835, FUN_6c94c.  preview.34: 0x1000.
 Для 0x1000-ветки нужны также CreateAllocation (0x244), Patch (0x25c),
 Render (0x2cc) — они у нас уже есть.
 
+## 7m. preview.34: дошли до QueryAdapterInfo(QUERYSEGMENT) (2026-12-16)
+
+История preview.34: start-ok -> child-relations -> query-adapter(1) ->
+query-adapter(2) -> stop-device.  WDDMVersion=0x1000 прошёл (FUN_6BCDE
+отработал), затем dxgkrnl спросил DXGKQAITYPE_QUERYSEGMENT (2) — мы отвечали
+STATUS_NOT_SUPPORTED.  preview.35 реализует type 2:
+DXGK_QUERYSEGMENTOUT{1 сегмент, pSegmentDescriptor (PagedPool, 36 байт),
+PagingBufferSegmentId=0, PagingBufferSize=0x10000, Priv=0};
+DXGK_SEGMENTDESCRIPTOR{Size=256MB, Flags=0x5 (Aperture|CpuVisible)}.
+При повторном вызове с не-NULL pSegmentDescriptor — ExFreePoolWithTag.
+Тег пула 0x30394147 ('GA90').
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё
