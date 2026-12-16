@@ -704,6 +704,16 @@ start-ok -> child-relations -> stop-device -> remove-device`; HPD-фикс не
 очередь DISPATCH-меток ничего не добавила — значит dxgkrnl не вызывает эти
 DDI, а падает на одной из VidPN-заглушек (станет видно в preview.28).
 
+## 7f. Буфер QueryChildRelations на 3 дескриптора (2026-12-16)
+
+Лог preview.28: `Gma900ChildBytes = 84` — dxgkrnl передаёт 84 байта (3 слота
+по 28) при NumberOfChildren = 2.  Мы заполняли только 2 слота, третий
+оставался с мусором пула (ExAllocatePoolWithTag не обнуляет) — dxgkrnl мог
+увидеть «левого» ребёнка и уронить старт сразу после QueryChildRelations
+(наблюдаемо: stop-device без каких-либо дальнейших DDI).  preview.29:
+RtlZeroMemory всего буфера (неиспользуемые слоты = TypeUninitialized = 0),
+затем заполнение 2 детей.
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё

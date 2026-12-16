@@ -60,6 +60,17 @@ NTSTATUS NTAPI DxgkDdiQueryChildRelations(
         return STATUS_BUFFER_TOO_SMALL;
     }
 
+    /*
+     * dxgkrnl hands us a buffer larger than the child count we reported in
+     * StartDevice (84 bytes in the observed Windows 7 x86 run = three
+     * DXGK_CHILD_DESCRIPTOR slots for two children).  Every slot must have a
+     * defined ChildDeviceType: stale pool contents in an unused slot look
+     * like a bogus child to dxgkrnl.  Mark the whole buffer TypeUninitialized
+     * first (value 0), then fill the children we report.
+     */
+    RtlZeroMemory(pChildRelations,
+                  (size_t)capacity * sizeof(DXGK_CHILD_DESCRIPTOR));
+
     gma900_fill_child(&pChildRelations[GMA900_CHILD_LVDS], GMA900_CHILD_LVDS,
                       D3DKMDT_VOT_LVDS);
     gma900_fill_child(&pChildRelations[GMA900_CHILD_VGA], GMA900_CHILD_VGA,
