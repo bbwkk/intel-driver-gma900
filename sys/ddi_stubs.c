@@ -96,6 +96,18 @@ NTSTATUS NTAPI DxgkDdiQueryAdapterInfo(PVOID hAdapter, PVOID pQueryAdapterInfo)
         RtlZeroMemory(output, output_size);
         /* HighestAcceptableAddress: every physical address is acceptable. */
         *(unsigned long long *)output = 0xFFFFFFFFFFFFFFFFULL;
+        /*
+         * WDDMVersion.  dxgkrnl (FUN_0006bcde) reads the dword at offset
+         * 0x148 of the DXGK_DRIVERCAPS buffer and requires DXGKDDI_WDDMv2
+         * (0x2000, WDDM 1.1) for a DDI version >= 0x2000; a zero value makes
+         * the adapter start fail with STATUS_REVISION_MISMATCH after
+         * QueryAdapterInfo.  (Offsets in this structure are not what a
+         * hand-count of the WDK 7.1 header predicts, so this is the offset
+         * dxgkrnl actually uses.)
+         */
+        if (output_size >= 0x14C) {
+            *(unsigned long *)((char *)output + 0x148) = 0x2000UL;
+        }
         return STATUS_SUCCESS;
     }
     return STATUS_NOT_SUPPORTED;
@@ -194,6 +206,7 @@ NTSTATUS NTAPI DxgkDdiGetScanLine(PVOID hAdapter, PVOID pGetScanLine)
     {                                                                        \
         UNREFERENCED_PARAMETER(a);                                           \
         UNREFERENCED_PARAMETER(b);                                           \
+        gma900_mark_stage("stub-" #name, 0);                                 \
         return STATUS_NOT_SUPPORTED;                                         \
     }
 
@@ -202,6 +215,7 @@ NTSTATUS NTAPI DxgkDdiGetScanLine(PVOID hAdapter, PVOID pGetScanLine)
     {                                                                        \
         UNREFERENCED_PARAMETER(a);                                           \
         UNREFERENCED_PARAMETER(b);                                           \
+        gma900_mark_stage("stub-" #name, 0);                                 \
         return STATUS_SUCCESS;                                               \
     }
 
@@ -209,6 +223,7 @@ NTSTATUS NTAPI DxgkDdiGetScanLine(PVOID hAdapter, PVOID pGetScanLine)
     NTSTATUS NTAPI name(PVOID a)                                             \
     {                                                                        \
         UNREFERENCED_PARAMETER(a);                                           \
+        gma900_mark_stage("stub-" #name, 0);                                 \
         return STATUS_SUCCESS;                                               \
     }
 
@@ -261,5 +276,6 @@ NTSTATUS NTAPI DxgkDdiControlInterrupt(PVOID a, ULONG InterruptType,
     UNREFERENCED_PARAMETER(a);
     UNREFERENCED_PARAMETER(InterruptType);
     UNREFERENCED_PARAMETER(EnableInterrupt);
+    gma900_mark_stage("stub-DxgkDdiControlInterrupt", 0);
     return STATUS_SUCCESS;
 }

@@ -794,6 +794,19 @@ UpdatePageTable, 0x2f8 UpdatePageDirectory, 0x2fc MovePageDirectory, 0x300
 SubmitRender.  Слоты 0x2bc/0x2d4/0x2d8/0x2dc/0x280/0x2b4/0x254/0x258/
 0x2a8/0x2ac/0x2e8 — необязательные (dxgkrnl подставляет свои defaults).
 
+## 7k. preview.32: прогресс — дошли до QueryAdapterInfo (2026-12-16)
+
+История: start-ok -> child-relations -> query-adapter(1) -> stop-device.
+То есть DDI-проверка (6BF56) и запрос UserModeDriverName пройдены.
+Следующая проверка в FUN_0006BCDE после QueryAdapterInfo: читает dword по
+смещению 0x148 буфера DRIVERCAPS (this+0x4c0) и требует 0x2000
+(DXGKDDI_WDDMv2) при DDI-версии >= 0x2000 — иначе log 0x15ea -> отказ.
+Буфер DRIVERCAPS у нас был обнулён (0x208 байт, this+0x378).
+
+preview.33: QueryAdapterInfo(DRIVERCAPS) пишет 0x2000 по смещению 0x148
+(эмпирическое смещение из dxgkrnl, не из ручного подсчёта заголовка WDK);
+заглушки DDI теперь ставят метки stub-<name> (видно, какие вызовутся).
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё
