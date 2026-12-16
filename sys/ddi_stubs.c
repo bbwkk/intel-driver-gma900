@@ -89,63 +89,6 @@ NTSTATUS NTAPI DxgkDdiQueryAdapterInfo(PVOID hAdapter, PVOID pQueryAdapterInfo)
     output_size = *(const ULONG *)((const char *)pQueryAdapterInfo + 16);
     gma900_mark_stage("query-adapter", type);
 
-    if (type == 2 /* DXGKQAITYPE_QUERYSEGMENT */) {
-        /*
-         * WDK 7.1 DXGK_QUERYSEGMENTOUT (20 bytes):
-         *   NbSegment (0), pSegmentDescriptor (4), PagingBufferSegmentId (8),
-         *   PagingBufferSize (0xC), PagingBufferPrivateDataSize (0x10).
-         * DXGK_SEGMENTDESCRIPTOR (36 bytes on x86): BaseAddress (8),
-         * CpuTranslatedAddress (8), Size (4), NbOfBanks (4),
-         * pBankRangeTable (4), CommitLimit (4), Flags (4).
-         * The descriptor array is pool memory owned by the driver: when
-         * pSegmentDescriptor comes back non-NULL it is freed here.
-         */
-        typedef struct _GMA900_QUERYSEGMENTOUT {
-            ULONG NbSegment;
-            VOID *pSegmentDescriptor;
-            ULONG PagingBufferSegmentId;
-            ULONG PagingBufferSize;
-            ULONG PagingBufferPrivateDataSize;
-        } GMA900_QUERYSEGMENTOUT;
-        typedef struct _GMA900_SEGMENTDESCRIPTOR {
-            unsigned long long BaseAddress;
-            unsigned long long CpuTranslatedAddress;
-            ULONG Size;
-            ULONG NbOfBanks;
-            VOID *pBankRangeTable;
-            ULONG CommitLimit;
-            ULONG Flags;
-        } GMA900_SEGMENTDESCRIPTOR;
-        GMA900_QUERYSEGMENTOUT *qs;
-        GMA900_SEGMENTDESCRIPTOR *seg;
-
-        if (output == NULL || output_size < sizeof(GMA900_QUERYSEGMENTOUT)) {
-            return STATUS_INVALID_PARAMETER;
-        }
-        qs = (GMA900_QUERYSEGMENTOUT *)output;
-        if (qs->pSegmentDescriptor != NULL) {
-            ExFreePoolWithTag(qs->pSegmentDescriptor, 0x30394147 /* 'G A 9 0' */);
-            qs->pSegmentDescriptor = NULL;
-        }
-        seg = (GMA900_SEGMENTDESCRIPTOR *)ExAllocatePoolWithTag(
-            PagedPool, sizeof(GMA900_SEGMENTDESCRIPTOR), 0x30394147);
-        if (seg == NULL) {
-            return STATUS_NO_MEMORY;
-        }
-        RtlZeroMemory(seg, sizeof(*seg));
-        /* One aperture segment covering the framebuffer aperture (BAR2 is
-         * 256 MiB on the GMA 900).  CpuVisible so the memory manager may map
-         * it.  No banks, no commit limit. */
-        seg->Size = 256UL * 1024UL * 1024UL;
-        seg->Flags = 0x00000005UL; /* Aperture | CpuVisible */
-        qs->NbSegment = 1;
-        qs->pSegmentDescriptor = seg;
-        qs->PagingBufferSegmentId = 0;
-        qs->PagingBufferSize = 0x10000;
-        qs->PagingBufferPrivateDataSize = 0;
-        return STATUS_SUCCESS;
-    }
-
     if (type == 1 /* DXGKQAITYPE_DRIVERCAPS */) {
         if (output == NULL || output_size < 8) {
             return STATUS_INVALID_PARAMETER;

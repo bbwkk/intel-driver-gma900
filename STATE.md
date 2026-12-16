@@ -833,6 +833,19 @@ DXGK_SEGMENTDESCRIPTOR{Size=256MB, Flags=0x5 (Aperture|CpuVisible)}.
 При повторном вызове с не-NULL pSegmentDescriptor — ExFreePoolWithTag.
 Тег пула 0x30394147 ('GA90').
 
+## 7n. preview.35: система зависает на загрузке (2026-12-16)
+
+С preview.35 (ответ на QUERYSEGMENT: один aperture-сегмент 256 MiB +
+paging buffer 64 KiB в сегменте 0) ноутбук зависает на «Загрузка Windows»
+(пользователь загрузился в безопасном режиме).  Причина не установлена;
+вероятнее всего, после QUERYSEGMENT dxgkrnl/VIDMM начинает работать с
+сегментами/paging-буфером (DxgkDdiBuildPagingBuffer у нас — NOT_SUPPORTED)
+либо цикл на повторном QueryAdapterInfo(QUERYSEGMENT) (наш обработчик
+освобождал и снова выделял дескрипторы).  preview.36: QUERYSEGMENT снова
+NOT_SUPPORTED (состояние preview.34, загрузка должна восстановиться).
+Перед следующим шагом нужно разобрать семантику QUERYSEGMENT по документации
+WDK (Docs.msi в wdk_iso) и что dxgkrnl делает после успеха.
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё
