@@ -807,6 +807,20 @@ preview.33: QueryAdapterInfo(DRIVERCAPS) пишет 0x2000 по смещению
 (эмпирическое смещение из dxgkrnl, не из ручного подсчёта заголовка WDK);
 заглушки DDI теперь ставят метки stub-<name> (видно, какие вызовутся).
 
+## 7l. WDDMVersion = 0x1000, не 0x2000 (2026-12-16)
+
+preview.33 (WDDMVersion=0x2000): история та же (query-adapter -> stop-device),
+заглушек DDI не вызывалось.  По ассемблеру FUN_0006BCDE: при
+WDDMVersion >= 0x2000 dxgkrnl ищет «WDDMv2-интерфейсы» через
+FUN_00012bb1/12b93 с параметром 1 — обе возвращают 0 (Win7 их не
+предоставляет), после чего ветка 0x6C85F кладёт в ESI 0xC0000182 и
+возвращает его как ошибку.  При WDDMVersion = 0x1000 (DXGKDDI_WDDMv1)
+параметр 0 — возвращаются *(obj+4)/*(obj+8) (v1-интерфейсы), и код идёт по
+полному пути: FUN_1a5c0/1a5dd, FUN_6cba4, FUN_69ec4, ObCreateObject,
+ModeListCaching, FUN_11835, FUN_6c94c.  preview.34: 0x1000.
+Для 0x1000-ветки нужны также CreateAllocation (0x244), Patch (0x25c),
+Render (0x2cc) — они у нас уже есть.
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё

@@ -98,15 +98,16 @@ NTSTATUS NTAPI DxgkDdiQueryAdapterInfo(PVOID hAdapter, PVOID pQueryAdapterInfo)
         *(unsigned long long *)output = 0xFFFFFFFFFFFFFFFFULL;
         /*
          * WDDMVersion.  dxgkrnl (FUN_0006bcde) reads the dword at offset
-         * 0x148 of the DXGK_DRIVERCAPS buffer and requires DXGKDDI_WDDMv2
-         * (0x2000, WDDM 1.1) for a DDI version >= 0x2000; a zero value makes
-         * the adapter start fail with STATUS_REVISION_MISMATCH after
-         * QueryAdapterInfo.  (Offsets in this structure are not what a
-         * hand-count of the WDK 7.1 header predicts, so this is the offset
-         * dxgkrnl actually uses.)
+         * 0x148 of the DXGK_DRIVERCAPS buffer (this+0x4c0) and requires it
+         * to be 0x1000 (DXGKDDI_WDDMv1) or 0x2000 (DXGKDDI_WDDMv2); a zero
+         * value fails the adapter start with STATUS_REVISION_MISMATCH right
+         * after QueryAdapterInfo.  0x2000 makes dxgkrnl look up the WDDMv2
+         * adapter interfaces (FUN_00012bb1/12b93), which Windows 7's
+         * dxgkrnl does not expose: both return NULL and the start fails with
+         * 0xC0000182.  A Windows 7 driver therefore reports 0x1000.
          */
         if (output_size >= 0x14C) {
-            *(unsigned long *)((char *)output + 0x148) = 0x2000UL;
+            *(unsigned long *)((char *)output + 0x148) = 0x1000UL;
         }
         return STATUS_SUCCESS;
     }
