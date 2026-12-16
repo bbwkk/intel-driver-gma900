@@ -693,6 +693,17 @@ handle для перенаправлений и NUL), setupapi.dev.log реже�
 start-ok -> child-relations -> stop-device -> remove-device`; HPD-фикс не
 помог — падение всё ещё сразу после QueryChildRelations.
 
+## 7e. Метки VidPN-заглушек были недостижимы (2026-12-16)
+
+В `sys/ddi_stubs.c` метки (`is-supported-vidpn`, `recommend-vidpn`,
+`set-source-address`, `set-source-visibility`, `update-present-path`,
+`recommend-monitor-modes`, `recommend-topology`, `get-scanline`) стояли
+**после** `return STATUS_NOT_SUPPORTED;` — т.е. никогда не писались.  Исправлено
+(метка до return).  Diag печатает `Gma900ChildBytes`.  Лог preview.27:
+`start-ok -> child-relations -> stop-device`, без child-status/descriptor,
+очередь DISPATCH-меток ничего не добавила — значит dxgkrnl не вызывает эти
+DDI, а падает на одной из VidPN-заглушек (станет видно в preview.28).
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё

@@ -302,6 +302,8 @@ static void dump_entry_marker(void)
                     "hardware ID read+parse ok");
     print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900ResCount",
                     "resource list count");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900ChildBytes",
+                    "child buffer bytes");
     print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900ResDescs",
                     "resource descriptors");
     print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900Bar0Kind",
