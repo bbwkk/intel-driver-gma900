@@ -459,10 +459,18 @@ NTSTATUS NTAPI DxgkDdiStartDevice(PVOID hAdapter,
     }
     gma900_mark_stage("start-ok", 0);
 
-    /* One video present source: both LVDS and VGA are driven from pipe A/B
-     * through the same overlay/cursor engine on this generation. */
-    *pNumberOfVideoPresentSources = 1;
+    /*
+     * GMA 900 has two display pipes (A and B): pipe A drives the internal
+     * LVDS panel, pipe B the VGA output.  WDDM video present sources are the
+     * scanout pipes, so two sources match the two video output children
+     * (targets) reported by QueryChildRelations.  Reporting one was wrong:
+     * the adapter init path in dxgkrnl creates one display device object per
+     * source.
+     */
+    *pNumberOfVideoPresentSources = 2;
     *pNumberOfChildren = GMA900_CHILD_COUNT;
+    gma900_mark_value("Gma900NumSources", *pNumberOfVideoPresentSources);
+    gma900_mark_value("Gma900NumChildren", *pNumberOfChildren);
 
     DbgPrint("gma900: StartDevice done (1 source, %u children)\n",
              (unsigned)GMA900_CHILD_COUNT);

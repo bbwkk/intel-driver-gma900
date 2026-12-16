@@ -83,13 +83,13 @@ NTSTATUS NTAPI DxgkDdiQueryChildRelations(
 
 NTSTATUS NTAPI DxgkDdiQueryChildStatus(PVOID hAdapter,
                                        DXGK_CHILD_STATUS *pChildStatus,
-                                       BOOLEAN *pChildStatusChanged)
+                                       BOOLEAN NonDestructiveOnly)
 {
     GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
     BOOLEAN connected;
 
-    if (device == NULL || pChildStatus == NULL ||
-        pChildStatusChanged == NULL) {
+    UNREFERENCED_PARAMETER(NonDestructiveOnly);
+    if (device == NULL || pChildStatus == NULL) {
         return STATUS_INVALID_PARAMETER;
     }
 
@@ -112,18 +112,17 @@ NTSTATUS NTAPI DxgkDdiQueryChildStatus(PVOID hAdapter,
     }
 
     pChildStatus->HotPlug.Connected = connected;
-    *pChildStatusChanged = FALSE;
     gma900_mark_stage("child-status-ok", (ULONG)pChildStatus->ChildUid);
     return STATUS_SUCCESS;
 }
 
 NTSTATUS NTAPI DxgkDdiQueryDeviceDescriptor(
     PVOID hAdapter, ULONG ChildUid,
-    D3DKMDT_MONITOR_DESCRIPTOR *pMonitorDescriptorInfo)
+    DXGK_DEVICE_DESCRIPTOR *pDeviceDescriptor)
 {
     GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
 
-    if (device == NULL || pMonitorDescriptorInfo == NULL) {
+    if (device == NULL || pDeviceDescriptor == NULL) {
         return STATUS_INVALID_PARAMETER;
     }
     gma900_mark_stage("child-descriptor", (ULONG)ChildUid);

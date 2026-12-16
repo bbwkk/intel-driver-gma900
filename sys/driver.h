@@ -80,10 +80,10 @@ NTSTATUS NTAPI DxgkDdiQueryChildRelations(PVOID hAdapter,
                                           ULONG ChildRelationsSize);
 NTSTATUS NTAPI DxgkDdiQueryChildStatus(PVOID hAdapter,
                                        DXGK_CHILD_STATUS *pChildStatus,
-                                       BOOLEAN *pChildStatusChanged);
+                                       BOOLEAN NonDestructiveOnly);
 NTSTATUS NTAPI DxgkDdiQueryDeviceDescriptor(
     PVOID hAdapter, ULONG ChildUid,
-    D3DKMDT_MONITOR_DESCRIPTOR *pMonitorDescriptorInfo);
+    DXGK_DEVICE_DESCRIPTOR *pDeviceDescriptor);
 NTSTATUS NTAPI DxgkDdiEnumVidPnCofuncModality(IN const HANDLE hAdapter,
                                               IN const VOID *pEnumCofuncModality);
 NTSTATUS NTAPI DxgkDdiCommitVidPn(IN const HANDLE hAdapter,

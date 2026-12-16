@@ -304,6 +304,10 @@ static void dump_entry_marker(void)
                     "resource list count");
     print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900ChildBytes",
                     "child buffer bytes");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900NumSources",
+                    "video present sources");
+    print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900NumChildren",
+                    "children reported");
     print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900ResDescs",
                     "resource descriptors");
     print_reg_dword(HKEY_LOCAL_MACHINE, path, L"Gma900Bar0Kind",
