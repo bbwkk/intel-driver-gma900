@@ -79,11 +79,17 @@ static int run_capture(const char *command, const char *output_name, int append)
 
     _snprintf(out_path, sizeof(out_path), "%s\\%s", g_work_dir, output_name);
     out_path[sizeof(out_path) - 1] = '\0';
-    output = CreateFileA(out_path,
-                         append ? FILE_APPEND_DATA : GENERIC_WRITE,
-                         FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-                         append ? OPEN_ALWAYS : CREATE_ALWAYS,
-                         FILE_ATTRIBUTE_NORMAL, NULL);
+    {
+        SECURITY_ATTRIBUTES inheritable;
+        inheritable.nLength = sizeof(inheritable);
+        inheritable.lpSecurityDescriptor = NULL;
+        inheritable.bInheritHandle = TRUE;
+        output = CreateFileA(out_path,
+                             append ? FILE_APPEND_DATA : GENERIC_WRITE,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE, &inheritable,
+                             append ? OPEN_ALWAYS : CREATE_ALWAYS,
+                             FILE_ATTRIBUTE_NORMAL, NULL);
+    }
     if (output == INVALID_HANDLE_VALUE) {
         printf("  cannot write %s\n", output_name);
         return 0;
@@ -124,8 +130,15 @@ static int run_exe_capture(const char *exe_path, const char *arguments,
 
     _snprintf(out_path, sizeof(out_path), "%s\\%s", g_work_dir, output_name);
     out_path[sizeof(out_path) - 1] = '\0';
-    output = CreateFileA(out_path, GENERIC_WRITE, FILE_SHARE_READ,
-                         NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    {
+        SECURITY_ATTRIBUTES inheritable;
+        inheritable.nLength = sizeof(inheritable);
+        inheritable.lpSecurityDescriptor = NULL;
+        inheritable.bInheritHandle = TRUE;
+        output = CreateFileA(out_path, GENERIC_WRITE, FILE_SHARE_READ,
+                             &inheritable, CREATE_ALWAYS,
+                             FILE_ATTRIBUTE_NORMAL, NULL);
+    }
     if (output == INVALID_HANDLE_VALUE) {
         return 0;
     }
@@ -234,7 +247,39 @@ static void copy_setupapi_log(void)
     source[sizeof(source) - 1] = '\0';
     _snprintf(target, sizeof(target), "%s\\setupapi.dev.log", g_work_dir);
     target[sizeof(target) - 1] = '\0';
-    CopyFileA(source, target, FALSE);
+    {
+        /* setupapi.dev.log can be several MiB; the most recent sections are
+         * what matters and a huge archive may not be uploadable.  Keep the
+         * last 400 KiB. */
+        HANDLE in = CreateFileA(source, GENERIC_READ,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (in != INVALID_HANDLE_VALUE) {
+            LARGE_INTEGER size;
+            LARGE_INTEGER position;
+            HANDLE out;
+            char buffer[8192];
+            DWORD read = 0;
+            const DWORD keep = 400 * 1024;
+
+            if (GetFileSizeEx(in, &size) && size.QuadPart > (LONGLONG)keep) {
+                position.QuadPart = size.QuadPart - (LONGLONG)keep;
+                SetFilePointerEx(in, position, NULL, FILE_BEGIN);
+            }
+            out = CreateFileA(target, GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                              CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (out != INVALID_HANDLE_VALUE) {
+                while (ReadFile(in, buffer, sizeof(buffer), &read, NULL) &&
+                       read > 0) {
+                    DWORD written = 0;
+                    WriteFile(out, buffer, read, &written, NULL);
+                }
+                CloseHandle(out);
+            }
+            CloseHandle(in);
+        }
+    }
 }
 
 static void collect(void)
@@ -446,9 +491,15 @@ int main(void)
     printf("=======================\n");
     exe_directory();
     make_work_dir();
-    g_nul = CreateFileA("NUL", GENERIC_READ,
-                        FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
-                        FILE_ATTRIBUTE_NORMAL, NULL);
+    {
+        SECURITY_ATTRIBUTES inheritable;
+        inheritable.nLength = sizeof(inheritable);
+        inheritable.lpSecurityDescriptor = NULL;
+        inheritable.bInheritHandle = TRUE;
+        g_nul = CreateFileA("NUL", GENERIC_READ,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE, &inheritable,
+                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    }
     printf("tools      : %s\n", g_exe_dir);
     printf("working dir: %s\n\n", g_work_dir);
     printf("collecting (this takes about a minute)...\n");

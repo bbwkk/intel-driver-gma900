@@ -679,6 +679,20 @@ DbgPrint, зарегистрирован AutoLogger `DxgBootTrace` для
 и в `gma900_hw_query_device_info` (имитация регистров, метка `Gma900TestDev`),
 в список привязки по умолчанию и в распознавание устройств diag.
 
+## 7d. Отчёт: файлы команд были пустыми (2026-12-16)
+
+gma900-report.exe собирал zip, но `ver.txt`, `systeminfo.txt`, `service.txt` и
+т.п. были 0 байт: `CreateFileA` без `SECURITY_ATTRIBUTES.bInheritHandle=TRUE`,
+поэтому `cmd.exe` не наследовал handle stdout. Исправлено (наследуемые
+handle для перенаправлений и NUL), setupapi.dev.log режется до последних
+400 КиБ (большой zip мог не загружаться). Плюс метка `Gma900ChildBytes`
+(размер буфера QueryChildRelations) и `child-descriptor` на входе; MOA enum
+(WDK 7.1: POLLED=2, INTERRUPTIBLE=3).
+
+Новый лог ноутбука (preview.26): `add-device -> start-called -> start-enter ->
+start-ok -> child-relations -> stop-device -> remove-device`; HPD-фикс не
+помог — падение всё ещё сразу после QueryChildRelations.
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё

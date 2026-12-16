@@ -51,6 +51,7 @@ NTSTATUS NTAPI DxgkDdiQueryChildRelations(
         return STATUS_INVALID_PARAMETER;
     }
 
+    gma900_mark_value("Gma900ChildBytes", ChildRelationsSize);
     capacity = ChildRelationsSize / (ULONG)sizeof(DXGK_CHILD_DESCRIPTOR);
     if (capacity < GMA900_CHILD_COUNT) {
         DbgPrint("gma900: ERROR: QueryChildRelations buffer too small (%lu "
@@ -114,6 +115,7 @@ NTSTATUS NTAPI DxgkDdiQueryDeviceDescriptor(
     if (device == NULL || pMonitorDescriptorInfo == NULL) {
         return STATUS_INVALID_PARAMETER;
     }
+    gma900_mark_stage("child-descriptor", (ULONG)ChildUid);
     if (ChildUid != GMA900_CHILD_LVDS && ChildUid != GMA900_CHILD_VGA) {
         return STATUS_INVALID_PARAMETER;
     }
@@ -122,7 +124,6 @@ NTSTATUS NTAPI DxgkDdiQueryDeviceDescriptor(
      * this child has no descriptor so it falls back to its own defaults. */
     DbgPrint("gma900: QueryDeviceDescriptor(uid=%lu) -> not supported\n",
              (unsigned long)ChildUid);
-    gma900_mark_stage("child-descriptor", (ULONG)ChildUid);
     return STATUS_GRAPHICS_CHILD_DESCRIPTOR_NOT_SUPPORTED;
 }
 
