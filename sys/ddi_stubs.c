@@ -187,10 +187,20 @@ NTSTATUS NTAPI DxgkDdiQueryAdapterInfo(PVOID hAdapter, PVOID pQueryAdapterInfo)
 NTSTATUS NTAPI DxgkDdiIsSupportedVidPn(PVOID hAdapter,
                                        PVOID pIsSupportedVidPn)
 {
+    /*
+     * WDK 7.1 DXGKARG_ISSUPPORTEDVIDPN: hDesiredVidPn (0), then
+     * BOOLEAN IsVidPnSupported (4).  The DDI must return STATUS_SUCCESS and
+     * report through the BOOLEAN; returning STATUS_NOT_SUPPORTED makes
+     * dxgkrnl retry with another candidate VidPN forever (the boot hang
+     * seen with preview.37).  Stage 1 accepts every VidPN: the committed
+     * mode is not reprogrammed yet (DxgkDdiCommitVidPn ignores it).
+     */
     UNREFERENCED_PARAMETER(hAdapter);
-    UNREFERENCED_PARAMETER(pIsSupportedVidPn);
-    gma900_mark_stage("is-supported-vidpn", 0);
-    return STATUS_NOT_SUPPORTED;
+    if (pIsSupportedVidPn != NULL) {
+        *(unsigned char *)((char *)pIsSupportedVidPn + 4) = 1;
+    }
+    gma900_mark_stage("is-supported-vidpn", 1);
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS NTAPI DxgkDdiRecommendFunctionalVidPn(PVOID hAdapter,
@@ -208,7 +218,7 @@ NTSTATUS NTAPI DxgkDdiSetVidPnSourceAddress(PVOID hAdapter,
     UNREFERENCED_PARAMETER(hAdapter);
     UNREFERENCED_PARAMETER(pSetVidPnSourceAddress);
     gma900_mark_stage("set-source-address", 0);
-    return STATUS_NOT_SUPPORTED;
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS NTAPI DxgkDdiSetVidPnSourceVisibility(PVOID hAdapter,
@@ -217,7 +227,7 @@ NTSTATUS NTAPI DxgkDdiSetVidPnSourceVisibility(PVOID hAdapter,
     UNREFERENCED_PARAMETER(hAdapter);
     UNREFERENCED_PARAMETER(pSetVidPnSourceVisibility);
     gma900_mark_stage("set-source-visibility", 0);
-    return STATUS_NOT_SUPPORTED;
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS NTAPI DxgkDdiUpdateActiveVidPnPresentPath(

@@ -862,6 +862,21 @@ DxgkDdiQueryAdapterInfo(QUERYSEGMENT) **дважды**:
 Старый MEMORY.DMP (15.12 09:10): bugcheck 0x7E, c0000005 по адресу
 0x8b0e6017, x86 7601, 1 CPU — к текущей стадии отношения, видимо, не имеет.
 
+## 7p. preview.37: дошли до VidPN (is-supported-vidpn цикл) (2026-12-16)
+
+Safe-mode diag после зависания preview.37: device problem code 0!  История:
+query-adapter(1), query-adapter(2) x2 (протокол сегментов — два вызова),
+child-descriptor x2, recommend-monitor-modes, child-status (257 = Type 1,
+ChildUid 1 = VGA; ok), затем **is-supported-vidpn** повторяется ~40 раз
+(дальше история переполняется).  Наш IsSupportedVidPn возвращал
+STATUS_NOT_SUPPORTED — dxgkrnl перебирает кандидатов VidPN бесконечно ->
+зависание загрузки.
+
+preview.38: DxgkDdiIsSupportedVidPn возвращает STATUS_SUCCESS и пишет
+IsVidPnSupported=1 (BOOL по смещению 4 в DXGKARG_ISSUPPORTEDVIDPN);
+SetVidPnSourceAddress/SetVidPnSourceVisibility -> SUCCESS (были NOT_SUPPORTED);
+EnumVidPnCofuncModality/CommitVidPn уже SUCCESS (Stage 1, без перепрограммирования).
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё
