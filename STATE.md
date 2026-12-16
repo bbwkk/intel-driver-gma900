@@ -897,6 +897,22 @@ preview.39: настоящая реализация через DXGK_VIDPN_INTERF
 - pfnUpdatePathSupportInfo: только Identity scaling/rotation.
 В wddm_compat.h добавлены D3DKMDT_* структуры и интерфейсы VidPN.
 
+## 7r. preview.39: BSOD 0x8E (EIP=2) при перечислении VidPN (2026-12-16)
+
+MEMORY.DMP (107 МБ, 16.12 ~09:58): bugcheck 0x8E, c0000005, EIP=2,
+trap frame 0x8A5E1810.  EIP=2 — вызов через указатель со значением 2.
+Сравнение с эталонным WDDM-драйвером (qxl-dod / KMDOD):
+- полученный pfnAcquireFirstPathInfo путь — **const**, менять его нельзя:
+  образец копирует D3DKMDT_VIDPN_PRESENT_PATH в локальную переменную,
+  меняет её и отдаёт в pfnUpdatePathSupportInfo; в preview.39 мы писали
+  прямо в полученный указатель (смещения 0x10/0x18);
+- образец сначала pfnAcquirePinnedModeInfo: если pinned != NULL — режим
+  уже закреплён и mode set не трогаем; если NULL — release set,
+  CreateNew*, AddMode, Assign* (после Assign не освобождать);
+- учитывать EnumPivotType/EnumPivot (EPT_VIDPNSOURCE/TARGET/SCALING/ROTATION).
+preview.40: переписано по образцу (локальная копия пути, pinned-проверка,
+pivot).  Добавлен D3DKMDT_VIDPN_PRESENT_PATH (0x15C байт) в wddm_compat.h.
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё

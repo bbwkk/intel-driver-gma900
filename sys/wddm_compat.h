@@ -305,6 +305,30 @@ typedef struct _D3DKMDT_VIDPN_SOURCE_MODE {
     } Format;
 } D3DKMDT_VIDPN_SOURCE_MODE;
 
+typedef struct _D3DKMDT_VIDPN_PRESENT_PATH {
+    ULONG VidPnSourceId;
+    ULONG VidPnTargetId;
+    ULONG ImportanceOrdinal;
+    struct {
+        ULONG Scaling;
+        ULONG ScalingSupport;
+        ULONG Rotation;
+        ULONG RotationSupport;
+    } ContentTransformation;
+    ULONG VisibleFromActiveTLOffset[2];
+    ULONG VisibleFromActiveBROffset[2];
+    ULONG VidPnTargetColorBasis;
+    ULONG VidPnTargetColorCoeffDynamicRanges[4];
+    ULONG Content;
+    ULONG CopyProtectionType;
+    ULONG APSTriggerBits;
+    unsigned char OEMCopyProtection[256];
+    ULONG CopyProtectionSupport;
+    ULONG GammaType;
+    ULONG GammaDataSize;
+    ULONG GammaDataPtr;
+} D3DKMDT_VIDPN_PRESENT_PATH;
+
 typedef struct _D3DKMDT_VIDPN_TARGET_MODE {
     ULONG Id;
     D3DKMDT_VIDEO_SIGNAL_INFO VideoSignalInfo;
