@@ -82,11 +82,30 @@ typedef struct _DXGK_DEVICE_INFO {
  * touches the later callbacks, whose offsets differ per WDDM version.
  */
 typedef struct _DXGKRNL_INTERFACE {
-    ULONG Size;
-    ULONG Version;
-    HANDLE DeviceHandle;
-    PVOID DxgkCbEvalAcpiMethod;
-    DXGKCB_GET_DEVICE_INFORMATION DxgkCbGetDeviceInformation;
+    ULONG Size;                                   /* 0x00 */
+    ULONG Version;                                /* 0x04 */
+    HANDLE DeviceHandle;                          /* 0x08 */
+    PVOID DxgkCbEvalAcpiMethod;                   /* 0x0C */
+    DXGKCB_GET_DEVICE_INFORMATION DxgkCbGetDeviceInformation; /* 0x10 */
+    PVOID DxgkCbIndicateChildStatus;              /* 0x14 */
+    PVOID DxgkCbMapMemory;                       /* 0x18 */
+    PVOID DxgkCbQueueDpc;                        /* 0x1C */
+    PVOID DxgkCbQueryServices;                    /* 0x20 */
+    PVOID DxgkCbReadDeviceSpace;                  /* 0x24 */
+    PVOID DxgkCbSynchronizeExecution;             /* 0x28 */
+    PVOID DxgkCbUnmapMemory;                      /* 0x2C */
+    PVOID DxgkCbWriteDeviceSpace;                 /* 0x30 */
+    PVOID DxgkCbIsDevicePresent;                  /* 0x34 */
+    PVOID DxgkCbGetHandleData;                    /* 0x38 */
+    PVOID DxgkCbGetHandleParent;                  /* 0x3C */
+    PVOID DxgkCbEnumHandleChildren;               /* 0x40 */
+    PVOID DxgkCbNotifyInterrupt;                  /* 0x44 */
+    PVOID DxgkCbNotifyDpc;                        /* 0x48 */
+    PVOID DxgkCbQueryVidPnInterface;              /* 0x4C */
+    PVOID DxgkCbQueryMonitorInterface;            /* 0x50 */
+    PVOID DxgkCbGetCaptureAddress;                /* 0x54 */
+    PVOID DxgkCbLogEtwEvent;                      /* 0x58 */
+    PVOID DxgkCbExcludeAdapterAccess;             /* 0x5C */
 } DXGKRNL_INTERFACE, *PDXGKRNL_INTERFACE;
 
 /* ------------------------------------------------------------------ */
@@ -244,6 +263,115 @@ typedef NTSTATUS(NTAPI *PDXGKDDI_COMMITVIDPN)(
     IN const HANDLE hAdapter, IN const VOID *pCommitVidPn);
 
 typedef VOID(NTAPI *PDXGKDDI_UNLOAD)(VOID);
+
+/* ------------------------------------------------------------------ */
+/* Video present network (VidPN) data used by DxgkDdiEnumVidPnCofuncModality */
+/* ------------------------------------------------------------------ */
+typedef struct _D3DDDI_RATIONAL {
+    ULONG Numerator;
+    ULONG Denominator;
+} D3DDDI_RATIONAL;
+
+typedef struct _D3DKMDT_2DREGION {
+    ULONG cx;
+    ULONG cy;
+} D3DKMDT_2DREGION;
+
+typedef struct _D3DKMDT_VIDEO_SIGNAL_INFO {
+    ULONG VideoStandard;           /* D3DKMDT_VIDEO_SIGNAL_STANDARD */
+    D3DKMDT_2DREGION TotalSize;
+    D3DKMDT_2DREGION ActiveSize;
+    D3DDDI_RATIONAL VSyncFreq;     /* Hz */
+    D3DDDI_RATIONAL HSyncFreq;     /* Hz */
+    ULONG PixelRate;               /* Hz */
+    ULONG ScanLineOrdering;        /* D3DDDI_VIDEO_SIGNAL_SCANLINE_ORDERING */
+} D3DKMDT_VIDEO_SIGNAL_INFO;
+
+typedef struct _D3DKMDT_GRAPHICS_RENDERING_FORMAT {
+    D3DKMDT_2DREGION PrimSurfSize;
+    D3DKMDT_2DREGION VisibleRegionSize;
+    ULONG Stride;
+    ULONG PixelFormat;
+    ULONG ColorBasis;
+    ULONG PixelValueAccessMode;
+} D3DKMDT_GRAPHICS_RENDERING_FORMAT;
+
+typedef struct _D3DKMDT_VIDPN_SOURCE_MODE {
+    ULONG Id;
+    ULONG Type;                     /* D3DKMDT_VIDPN_SOURCE_MODE_TYPE */
+    union {
+        D3DKMDT_GRAPHICS_RENDERING_FORMAT Graphics;
+        ULONG ReservedText[8];
+    } Format;
+} D3DKMDT_VIDPN_SOURCE_MODE;
+
+typedef struct _D3DKMDT_VIDPN_TARGET_MODE {
+    ULONG Id;
+    D3DKMDT_VIDEO_SIGNAL_INFO VideoSignalInfo;
+    ULONG Preference;               /* D3DKMDT_MODE_PREFERENCE */
+} D3DKMDT_VIDPN_TARGET_MODE;
+
+/* Interface tables exposed by dxgkrnl; only the function slots the driver
+ * calls are named.  The OS fills these pointers; calling convention is
+ * NTAPI (stdcall) with the argument counts noted at each call site. */
+typedef struct _DXGK_VIDPNTOPOLOGY_INTERFACE {
+    PVOID pfnGetNumPaths;               /* (hTopology, SIZE_T*) */
+    PVOID pfnGetNumPathsFromSource;     /* (hTopology, sourceId, SIZE_T*) */
+    PVOID pfnEnumPathTargetsFromSource; /* (hTopology, sourceId, targetId*, ULONG*) */
+    PVOID pfnGetPathSourceFromTarget;   /* (hTopology, targetId, sourceId*) */
+    PVOID pfnAcquirePathInfo;           /* (hTopology, sourceId, targetId, path**) */
+    PVOID pfnAcquireFirstPathInfo;      /* (hTopology, path**) */
+    PVOID pfnAcquireNextPathInfo;       /* (hTopology, path, path**) */
+    PVOID pfnUpdatePathSupportInfo;     /* (hTopology, path) */
+    PVOID pfnReleasePathInfo;           /* (hTopology, path) */
+    PVOID pfnCreateNewPathInfo;         /* (hTopology, path**) */
+    PVOID pfnAddPath;                   /* (hTopology, path) */
+    PVOID pfnRemovePath;                /* (hTopology, path) */
+} DXGK_VIDPNTOPOLOGY_INTERFACE;
+
+typedef struct _DXGK_VIDPNSOURCEMODESET_INTERFACE {
+    PVOID pfnGetNumModes;           /* (hSet, SIZE_T*) */
+    PVOID pfnAcquireFirstModeInfo;  /* (hSet, mode**) */
+    PVOID pfnAcquireNextModeInfo;   /* (hSet, mode, mode**) */
+    PVOID pfnAcquirePinnedModeInfo; /* (hSet, mode**) */
+    PVOID pfnReleaseModeInfo;       /* (hSet, mode) */
+    PVOID pfnCreateNewModeInfo;     /* (hSet, mode**) */
+    PVOID pfnAddMode;               /* (hSet, mode) */
+    PVOID pfnPinMode;               /* (hSet, modeId) */
+} DXGK_VIDPNSOURCEMODESET_INTERFACE;
+
+typedef struct _DXGK_VIDPNTARGETMODESET_INTERFACE {
+    PVOID pfnGetNumModes;           /* (hSet, SIZE_T*) */
+    PVOID pfnAcquireFirstModeInfo;  /* (hSet, mode**) */
+    PVOID pfnAcquireNextModeInfo;   /* (hSet, mode, mode**) */
+    PVOID pfnAcquirePinnedModeInfo; /* (hSet, mode**) */
+    PVOID pfnReleaseModeInfo;       /* (hSet, mode) */
+    PVOID pfnCreateNewModeInfo;     /* (hSet, mode**) */
+    PVOID pfnAddMode;               /* (hSet, mode) */
+    PVOID pfnPinMode;               /* (hSet, modeId) */
+} DXGK_VIDPNTARGETMODESET_INTERFACE;
+
+typedef struct _DXGK_VIDPN_INTERFACE {
+    ULONG Version;                          /* 0x00 */
+    PVOID pfnGetTopology;                   /* 0x04: (hVidPn, &hTopology, &pIfc) */
+    PVOID pfnAcquireSourceModeSet;          /* 0x08: (hVidPn, src, &hSet, &pIfc) */
+    PVOID pfnReleaseSourceModeSet;          /* 0x0C: (hVidPn, hSet) */
+    PVOID pfnCreateNewSourceModeSet;        /* 0x10: (hVidPn, src, &hSet, &pIfc) */
+    PVOID pfnAssignSourceModeSet;           /* 0x14: (hVidPn, src, hSet) */
+    PVOID pfnAssignMultisamplingMethodSet;  /* 0x18 */
+    PVOID pfnAcquireTargetModeSet;          /* 0x1C: (hVidPn, tgt, &hSet, &pIfc) */
+    PVOID pfnReleaseTargetModeSet;          /* 0x20: (hVidPn, hSet) */
+    PVOID pfnCreateNewTargetModeSet;        /* 0x24: (hVidPn, tgt, &hSet, &pIfc) */
+    PVOID pfnAssignTargetModeSet;           /* 0x28: (hVidPn, tgt, hSet) */
+} DXGK_VIDPN_INTERFACE;
+
+#define DXGK_VIDPN_INTERFACE_VERSION_V1 1UL
+#define D3DKMDT_RMT_GRAPHICS 1UL
+#define D3DKMDT_CB_INTENSITY 1UL
+#define D3DKMDT_PVAM_DIRECT 1UL
+#define D3DDDIFMT_X8R8G8B8 22UL
+#define D3DKMDT_VSS_OTHER 255UL
+#define D3DDDI_VSSLO_PROGRESSIVE 1UL
 
 typedef struct _DRIVER_INITIALIZATION_DATA {
     ULONG Version;
