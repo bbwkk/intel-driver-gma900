@@ -942,6 +942,16 @@ DxgBootTrace — включил их (bcdedit debug on, DxgBootTrace), но ETL 
 недоступен.  WinRM 5985 из контейнера недоступен (таймаут); доступны 5900
 (VNC, vncdo) и 3389.  Диаг-тул выбирает pci-testdev (вторая gma900-девка).
 
+## 7u. preview.43: не обнулять mode info (Id назначает ОС) (2026-12-16)
+
+Дамп preview.41 (17:40, trap 0x8a7d9690): та же картина — последняя метка
+#41 = is-supported-vidpn, stub-* и vidpn-commit нет.  Найден баг: перед
+заполнением mode info мы делали RtlZeroMemory(mode, sizeof(*mode)) и тем
+самым затирали Id режима, который ОС назначает в pfnCreateNewModeInfo
+(WDK: "Mode ID is assigned ... at creation time"; эталонный драйвер
+структуру не обнуляет и Preference не трогает).  preview.43: убрано
+обнуление mode info (source и target) и запись Preference.
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё
