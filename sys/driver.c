@@ -139,7 +139,24 @@ static ULONG gma900_current_irql(void)
     return irql;
 }
 
-void gma900_mark_stage(const char *stage, ULONG status)
+/*
+ * Calls that arrive above PASSIVE_LEVEL (DxgkDdiQueryChildStatus and
+ * DxgkDdiQueryDeviceDescriptor may run at DISPATCH_LEVEL) cannot write to the
+ * registry.  They are queued in non-paged global memory and flushed by the
+ * next PASSIVE_LEVEL marker (StopDevice / RemoveDevice / DriverEntry).
+ */
+#define GMA900_PENDING_STAGES 16
+typedef struct _GMA900_PENDING_STAGE {
+    const char *stage;
+    ULONG status;
+} GMA900_PENDING_STAGE;
+
+static GMA900_PENDING_STAGE gma900_pending_stage[GMA900_PENDING_STAGES];
+static ULONG gma900_pending_stage_count;
+
+void gma900_mark_stage(const char *stage, ULONG status);
+
+static void gma900_write_stage(const char *stage, ULONG status)
 {
     OBJECT_ATTRIBUTES attributes;
     UNICODE_STRING value_name;
@@ -234,6 +251,29 @@ void gma900_mark_text(const char *name, const char *text)
     ZwSetValueKey(key, &value_name, 0, REG_SZ, wide_text,
                   (ULONG)((text_length + 1) * sizeof(WCHAR)));
     ZwClose(key);
+}
+
+void gma900_mark_stage(const char *stage, ULONG status)
+{
+    ULONG i;
+
+    if (!gma900_service_key_valid || stage == NULL) {
+        return;
+    }
+    if (gma900_current_irql() != PASSIVE_LEVEL) {
+        if (gma900_pending_stage_count < GMA900_PENDING_STAGES) {
+            gma900_pending_stage[gma900_pending_stage_count].stage = stage;
+            gma900_pending_stage[gma900_pending_stage_count].status = status;
+            gma900_pending_stage_count++;
+        }
+        return;
+    }
+    for (i = 0; i < gma900_pending_stage_count; i++) {
+        gma900_write_stage(gma900_pending_stage[i].stage,
+                           gma900_pending_stage[i].status);
+    }
+    gma900_pending_stage_count = 0;
+    gma900_write_stage(stage, status);
 }
 
 void gma900_mark_value(const char *name, ULONG value)
