@@ -222,7 +222,9 @@ static NTSTATUS gma900_enum_source_modes(DXGK_VIDPN_INTERFACE *vi, PVOID hVidPn,
         D3DKMDT_VIDPN_SOURCE_MODE *mode = NULL;
         st = ((GMA900_SET_ACQUIRE_MODE)set_ifc->pfnCreateNewModeInfo)(set, (PVOID *)&mode);
         if (NT_SUCCESS(st) && mode != NULL) {
-            RtlZeroMemory(mode, sizeof(*mode));
+            /* Do NOT zero the structure: pfnCreateNewModeInfo already
+             * assigned the mode Id; the reference driver only fills the
+             * fields it owns. */
             mode->Type = D3DKMDT_RMT_GRAPHICS;
             mode->Format.Graphics.PrimSurfSize.cx = width;
             mode->Format.Graphics.PrimSurfSize.cy = height;
@@ -289,7 +291,6 @@ static NTSTATUS gma900_enum_target_modes(DXGK_VIDPN_INTERFACE *vi, PVOID hVidPn,
         D3DKMDT_VIDPN_TARGET_MODE *mode = NULL;
         st = ((GMA900_SET_ACQUIRE_MODE)set_ifc->pfnCreateNewModeInfo)(set, (PVOID *)&mode);
         if (NT_SUCCESS(st) && mode != NULL) {
-            RtlZeroMemory(mode, sizeof(*mode));
             mode->VideoSignalInfo.VideoStandard = D3DKMDT_VSS_OTHER;
             mode->VideoSignalInfo.TotalSize.cx = width;
             mode->VideoSignalInfo.TotalSize.cy = height;
@@ -301,7 +302,6 @@ static NTSTATUS gma900_enum_target_modes(DXGK_VIDPN_INTERFACE *vi, PVOID hVidPn,
             mode->VideoSignalInfo.HSyncFreq.Denominator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
             mode->VideoSignalInfo.PixelRate = D3DKMDT_FREQUENCY_NOTSPECIFIED;
             mode->VideoSignalInfo.ScanLineOrdering = D3DDDI_VSSLO_PROGRESSIVE;
-            mode->Preference = 1; /* D3DKMDT_MP_PREFERRED */
             st = ((GMA900_SET_ADD_MODE)set_ifc->pfnAddMode)(set, mode);
             if (!NT_SUCCESS(st)) {
                 ((GMA900_SET_RELEASE_MODE)set_ifc->pfnReleaseModeInfo)(set, mode);
