@@ -199,6 +199,13 @@ typedef struct _DXGK_CHILD_STATUS {
 typedef struct _D3DKMDT_MONITOR_DESCRIPTOR D3DKMDT_MONITOR_DESCRIPTOR;
 typedef D3DKMDT_MONITOR_DESCRIPTOR *PD3DKMDT_MONITOR_DESCRIPTOR;
 
+/* WDK 7.1 (dispmprt.h) - the buffer the KMD fills for QueryDeviceDescriptor. */
+typedef struct _DXGK_DEVICE_DESCRIPTOR {
+    ULONG DescriptorOffset;
+    ULONG DescriptorLength;
+    PVOID DescriptorBuffer;
+} DXGK_DEVICE_DESCRIPTOR, *PDXGK_DEVICE_DESCRIPTOR;
+
 /* ------------------------------------------------------------------ */
 /* DDI prototypes and the initialisation table                        */
 /* ------------------------------------------------------------------ */
@@ -216,12 +223,17 @@ typedef NTSTATUS(NTAPI *PDXGKDDI_REMOVE_DEVICE)(
 typedef NTSTATUS(NTAPI *PDXGKDDI_QUERY_CHILD_RELATIONS)(
     IN const HANDLE hAdapter, OUT DXGK_CHILD_DESCRIPTOR *pChildRelations,
     IN ULONG ChildRelationsSize);
+/* WDK 7.1 (dispmprt.h): the third parameter is an IN BOOLEAN.  Later WDKs
+ * renamed it; it is not an object the driver writes to. */
 typedef NTSTATUS(NTAPI *PDXGKDDI_QUERY_CHILD_STATUS)(
     IN const HANDLE hAdapter, IN OUT DXGK_CHILD_STATUS *pChildStatus,
-    OUT BOOLEAN *pChildStatusChanged);
+    IN BOOLEAN NonDestructiveOnly);
+/* WDK 7.1 passes DXGK_DEVICE_DESCRIPTOR, not the Windows 8
+ * D3DKMDT_MONITOR_DESCRIPTOR.  Stage 1 answers "not supported" without
+ * touching either. */
 typedef NTSTATUS(NTAPI *PDXGKDDI_QUERY_DEVICE_DESCRIPTOR)(
     IN const HANDLE hAdapter, IN ULONG ChildUid,
-    IN OUT PD3DKMDT_MONITOR_DESCRIPTOR pMonitorDescriptorInfo);
+    IN OUT PDXGK_DEVICE_DESCRIPTOR pDeviceDescriptor);
 
 /* Both take exactly two arguments: the adapter handle and one argument
  * struct (DXGKARG_ENUMVIDPNCOFUNCMODALITY / DXGKARG_COMMITVIDPN).  The

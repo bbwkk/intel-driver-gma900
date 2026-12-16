@@ -714,6 +714,25 @@ DDI, а падает на одной из VidPN-заглушек (станет �
 RtlZeroMemory всего буфера (неиспользуемые слоты = TypeUninitialized = 0),
 затем заполнение 2 детей.
 
+## 7g. preview.30: sources=2, сигнатуры QueryChildStatus/Descriptor (2026-12-16)
+
+По дампу dxgkrnl (2340 функций, от пользователя) подтверждено:
+- буфер QCR = (NumberOfChildren + 1) * 28; цикл копирования в FUN_0006D03F
+  читает ровно NumberOfChildren записей с индекса 0; лишний слот не
+  используется (не «адаптер в [0]»);
+- после QCR до StopDevice идут только внутренние шаги dxgkrnl
+  (FUN_6CD38, FUN_68BC5, FUN_84572, FUN_843A9, IoSetDeviceInterfaceState),
+  ни одного вызова KMD DDI;
+- pDxgkStartInfo (DXGK_START_INFO: RequiredDmaQueueEntry=0x20 + AdapterGuid)
+  драйвер может не трогать — dxgkrnl его после вызова не перечитывает.
+
+Исправлено в preview.30:
+- NumberOfVideoPresentSources = 2 (2 трубы: A — LVDS, B — VGA; раньше 1);
+- DxgkDdiQueryChildStatus: третий параметр — IN BOOLEAN NonDestructiveOnly
+  (WDK 7.1), а не OUT-указатель; раньше драйвер писал по нему;
+- DxgkDdiQueryDeviceDescriptor: тип — DXGK_DEVICE_DESCRIPTOR (WDK 7.1), не
+  D3DKMDT_MONITOR_DESCRIPTOR.
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё
