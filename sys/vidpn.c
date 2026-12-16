@@ -223,18 +223,23 @@ static NTSTATUS gma900_enum_source_modes(DXGK_VIDPN_INTERFACE *vi, PVOID hVidPn,
         st = ((GMA900_SET_ACQUIRE_MODE)set_ifc->pfnCreateNewModeInfo)(set, (PVOID *)&mode);
         if (NT_SUCCESS(st) && mode != NULL) {
             RtlZeroMemory(mode, sizeof(*mode));
-            mode->Id = 0;
             mode->Type = D3DKMDT_RMT_GRAPHICS;
             mode->Format.Graphics.PrimSurfSize.cx = width;
             mode->Format.Graphics.PrimSurfSize.cy = height;
             mode->Format.Graphics.VisibleRegionSize.cx = width;
             mode->Format.Graphics.VisibleRegionSize.cy = height;
             mode->Format.Graphics.Stride = width * 4;
-            mode->Format.Graphics.PixelFormat = D3DDDIFMT_X8R8G8B8;
-            mode->Format.Graphics.ColorBasis = D3DKMDT_CB_INTENSITY;
+            mode->Format.Graphics.PixelFormat = D3DDDIFMT_A8R8G8B8;
+            mode->Format.Graphics.ColorBasis = D3DKMDT_CB_SCRGB;
             mode->Format.Graphics.PixelValueAccessMode = D3DKMDT_PVAM_DIRECT;
             st = ((GMA900_SET_ADD_MODE)set_ifc->pfnAddMode)(set, mode);
-            ((GMA900_SET_RELEASE_MODE)set_ifc->pfnReleaseModeInfo)(set, mode);
+            /*
+             * WDK: pfnAddMode "On success, releases the new mode info,
+             * rendering it inaccessible."  Release it only on failure.
+             */
+            if (!NT_SUCCESS(st)) {
+                ((GMA900_SET_RELEASE_MODE)set_ifc->pfnReleaseModeInfo)(set, mode);
+            }
         }
         if (NT_SUCCESS(st)) {
             st = ((GMA900_VIDPN_ASSIGN_SOURCE_SET)vi->pfnAssignSourceModeSet)(
@@ -285,21 +290,22 @@ static NTSTATUS gma900_enum_target_modes(DXGK_VIDPN_INTERFACE *vi, PVOID hVidPn,
         st = ((GMA900_SET_ACQUIRE_MODE)set_ifc->pfnCreateNewModeInfo)(set, (PVOID *)&mode);
         if (NT_SUCCESS(st) && mode != NULL) {
             RtlZeroMemory(mode, sizeof(*mode));
-            mode->Id = 0;
             mode->VideoSignalInfo.VideoStandard = D3DKMDT_VSS_OTHER;
-            mode->VideoSignalInfo.TotalSize.cx = width + 160;
-            mode->VideoSignalInfo.TotalSize.cy = height + 23;
+            mode->VideoSignalInfo.TotalSize.cx = width;
+            mode->VideoSignalInfo.TotalSize.cy = height;
             mode->VideoSignalInfo.ActiveSize.cx = width;
             mode->VideoSignalInfo.ActiveSize.cy = height;
-            mode->VideoSignalInfo.VSyncFreq.Numerator = 60;
-            mode->VideoSignalInfo.VSyncFreq.Denominator = 1;
-            mode->VideoSignalInfo.HSyncFreq.Numerator = 49305;
-            mode->VideoSignalInfo.HSyncFreq.Denominator = 1000;
-            mode->VideoSignalInfo.PixelRate = 71000000;
+            mode->VideoSignalInfo.VSyncFreq.Numerator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
+            mode->VideoSignalInfo.VSyncFreq.Denominator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
+            mode->VideoSignalInfo.HSyncFreq.Numerator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
+            mode->VideoSignalInfo.HSyncFreq.Denominator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
+            mode->VideoSignalInfo.PixelRate = D3DKMDT_FREQUENCY_NOTSPECIFIED;
             mode->VideoSignalInfo.ScanLineOrdering = D3DDDI_VSSLO_PROGRESSIVE;
             mode->Preference = 1; /* D3DKMDT_MP_PREFERRED */
             st = ((GMA900_SET_ADD_MODE)set_ifc->pfnAddMode)(set, mode);
-            ((GMA900_SET_RELEASE_MODE)set_ifc->pfnReleaseModeInfo)(set, mode);
+            if (!NT_SUCCESS(st)) {
+                ((GMA900_SET_RELEASE_MODE)set_ifc->pfnReleaseModeInfo)(set, mode);
+            }
         }
         if (NT_SUCCESS(st)) {
             st = ((GMA900_VIDPN_ASSIGN_TARGET_SET)vi->pfnAssignTargetModeSet)(

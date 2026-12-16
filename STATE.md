@@ -913,6 +913,21 @@ trap frame 0x8A5E1810.  EIP=2 — вызов через указатель со 
 preview.40: переписано по образцу (локальная копия пути, pinned-проверка,
 pivot).  Добавлен D3DKMDT_VIDPN_PRESENT_PATH (0x15C байт) в wddm_compat.h.
 
+## 7s. preview.40: тот же BSOD 0x8E (EIP=2) — причина: pfnAddMode освобождает mode info (2026-12-16)
+
+preview.40 (локальная копия пути, pinned-check, pivot) — снова BSOD
+0x8E (c0000005, 2, 0x8A5C9690).  Сравнение с эталоном показало настоящую
+ошибку: по WDK-комментарию к DXGKDDI_VIDPNSOURCEMODESET_ADDMODE
+"On success, releases the new mode info, rendering it inaccessible".
+Т.е. после УСПЕШНОГО pfnAddMode mode info уже освобождён, а мы вызывали
+pfnReleaseModeInfo -> use-after-free/двойное освобождение объекта dxgkrnl
+(отсюда порча и вызов по указателю 2).  В эталонном драйвере ReleaseModeInfo
+вызывается только при НЕУСПЕХЕ AddMode.
+preview.41: убрано освобождение после успешного AddMode (source и target);
+значения режимов приведены к эталону: source A8R8G8B8 + CB_SCRGB,
+target TotalSize=ActiveSize, частоты/PixelRate = D3DKMDT_FREQUENCY_NOTSPECIFIED,
+Id не трогаем.
+
 ## 7. Ограничения и риски (честно)
 
 1. **ABI WDDM сверен** (см. §6c), предохранитель открыт в 1.3.0-preview и ещё
