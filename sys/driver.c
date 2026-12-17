@@ -91,6 +91,8 @@ static void gma900_record_entry_marker(PUNICODE_STRING registry_path)
     }
 }
 
+static ULONG gma900_regs_format(char *out, ULONG cap);
+
 /* ------------------------------------------------------------------ */
 /* Trace ring: nonpaged .bss, lock-free, safe at any IRQL.            */
 /* ------------------------------------------------------------------ */
@@ -233,8 +235,8 @@ void gma900_trace_dump_registry(void)
         ZwSetValueKey(key, &value_name, 0, REG_DWORD, &seq, sizeof(seq));
     }
     {
-        char mtext[512];
-        WCHAR mwide[512];
+        static char mtext[512];
+        static WCHAR mwide[512];
         ULONG mlen = gma900_milestone_format(mtext, (ULONG)sizeof(mtext));
         ULONG k;
         for (k = 0; k < mlen && k + 1 < (ULONG)(sizeof(mwide) / sizeof(mwide[0]));
@@ -244,6 +246,34 @@ void gma900_trace_dump_registry(void)
         mwide[k] = L'\0';
         RtlInitUnicodeString(&value_name, L"Gma900Milestones");
         ZwSetValueKey(key, &value_name, 0, REG_SZ, mwide,
+                      (ULONG)((k + 1) * sizeof(WCHAR)));
+    }
+    {
+        static char stext[2048];
+        static WCHAR swide[2048];
+        ULONG slen = gma900_sticky_format(stext, (ULONG)sizeof(stext));
+        ULONG k;
+        for (k = 0; k < slen && k + 1 < (ULONG)(sizeof(swide) / sizeof(swide[0]));
+             k++) {
+            swide[k] = (WCHAR)(unsigned char)stext[k];
+        }
+        swide[k] = L'\0';
+        RtlInitUnicodeString(&value_name, L"Gma900Sticky");
+        ZwSetValueKey(key, &value_name, 0, REG_SZ, swide,
+                      (ULONG)((k + 1) * sizeof(WCHAR)));
+    }
+    {
+        static char rtext[512];
+        static WCHAR rwide[512];
+        ULONG rlen = gma900_regs_format(rtext, (ULONG)sizeof(rtext));
+        ULONG k;
+        for (k = 0; k < rlen && k + 1 < (ULONG)(sizeof(rwide) / sizeof(rwide[0]));
+             k++) {
+            rwide[k] = (WCHAR)(unsigned char)rtext[k];
+        }
+        rwide[k] = L'\0';
+        RtlInitUnicodeString(&value_name, L"Gma900Regs");
+        ZwSetValueKey(key, &value_name, 0, REG_SZ, rwide,
                       (ULONG)((k + 1) * sizeof(WCHAR)));
     }
     ZwClose(key);
@@ -307,6 +337,98 @@ void gma900_trace_thread_stop(void)
                           FALSE, NULL);
     ObDereferenceObject(gma900_trace_thread_obj);
     gma900_trace_thread_obj = NULL;
+}
+
+GMA900_DEVICE *gma900_device;
+
+#define GMA900_STICKY_MAX 48
+static const char *gma900_sticky_names[GMA900_STICKY_MAX];
+static ULONG gma900_sticky_vals[GMA900_STICKY_MAX];
+static ULONG gma900_sticky_count;
+
+void gma900_sticky(const char *name, ULONG value)
+{
+    ULONG i;
+
+    if (name == NULL) {
+        return;
+    }
+    for (i = 0; i < gma900_sticky_count; i++) {
+        if (gma900_sticky_names[i] == name) {
+            return; /* first occurrence wins */
+        }
+    }
+    if (gma900_sticky_count < GMA900_STICKY_MAX) {
+        gma900_sticky_names[gma900_sticky_count] = name;
+        gma900_sticky_vals[gma900_sticky_count] = value;
+        gma900_sticky_count++;
+    }
+}
+
+ULONG gma900_sticky_format(char *out, ULONG cap)
+{
+    ULONG len = 0;
+    ULONG i;
+
+    if (out == NULL || cap == 0) {
+        return 0;
+    }
+    out[0] = 0;
+    for (i = 0; i < gma900_sticky_count; i++) {
+        int n;
+        if (len + 2 >= cap) {
+            break;
+        }
+        n = gma900_snprintf(out + len, (size_t)(cap - len), "%s=0x%x ",
+                            gma900_sticky_names[i],
+                            (unsigned long)gma900_sticky_vals[i]);
+        if (n <= 0) {
+            break;
+        }
+        if ((ULONG)n >= cap - len) {
+            len = cap - 1;
+            break;
+        }
+        len += (ULONG)n;
+    }
+    if (len + 1 < cap) {
+        out[len++] = '\n';
+        out[len] = 0;
+    }
+    return len;
+}
+
+/* Register snapshot for post-mortem: read the display plane / pipe state. */
+static ULONG gma900_regs_format(char *out, ULONG cap)
+{
+    GMA900_DEVICE *d = gma900_device;
+    #define GMA900_RD(reg) (*(volatile ULONG *)((PUCHAR)d->MmioBase + (reg)))
+
+    if (out == NULL || cap == 0) {
+        return 0;
+    }
+    if (d == NULL || d->MmioBase == NULL) {
+        return (ULONG)gma900_snprintf(out, (size_t)cap, "no-mmio\n");
+    }
+    return (ULONG)gma900_snprintf(
+        out, (size_t)cap,
+        "DSPACNTR=%08x DSPAADDR=%08x DSPASTRIDE=%x DSPASIZE=%08x "
+        "DSPBCNTR=%08x DSPBADDR=%08x DSPBSTRIDE=%x DSPBSIZE=%08x "
+        "VGACNTRL=%08x PIPEACONF=%08x PIPEBCONF=%08x "
+        "DPLL_A=%08x DPLL_B=%08x\n",
+        (unsigned long)GMA900_RD(GMA900_DSPACNTR),
+        (unsigned long)GMA900_RD(GMA900_DSPAADDR),
+        (unsigned long)GMA900_RD(GMA900_DSPASTRIDE),
+        (unsigned long)GMA900_RD(GMA900_DSPASIZE),
+        (unsigned long)GMA900_RD(GMA900_DSPBCNTR),
+        (unsigned long)GMA900_RD(GMA900_DSPBADDR),
+        (unsigned long)GMA900_RD(GMA900_DSPBSTRIDE),
+        (unsigned long)GMA900_RD(GMA900_DSPBSIZE),
+        (unsigned long)GMA900_RD(GMA900_VGACNTRL),
+        (unsigned long)GMA900_RD(GMA900_PIPECONF_A),
+        (unsigned long)GMA900_RD(GMA900_PIPECONF_B),
+        (unsigned long)GMA900_RD(GMA900_DPLL_A),
+        (unsigned long)GMA900_RD(GMA900_DPLL_B));
 }
 
 static const char *const gma900_ms_names[GMA900_MS_COUNT] = {
@@ -528,6 +650,8 @@ NTSTATUS NTAPI DxgkDdiStartDevice(PVOID hAdapter,
     GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
     NTSTATUS status;
 
+    gma900_device = device;
+
     UNREFERENCED_PARAMETER(pDxgkStartInfo);
 
     /* First thing a failing start can leave behind: the raw arguments. */
@@ -590,6 +714,9 @@ NTSTATUS NTAPI DxgkDdiStopDevice(PVOID hAdapter)
 
     DbgPrint("gma900: StopDevice\n");
     gma900_trace_dump_registry();
+    if (gma900_device == device) {
+        gma900_device = NULL;
+    }
     gma900_trace_thread_stop();
     gma900_hw_stop(device);
     return STATUS_SUCCESS;

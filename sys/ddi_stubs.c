@@ -512,6 +512,7 @@ NTSTATUS NTAPI DxgkDdiSetVidPnSourceAddress(PVOID hAdapter,
             if (al->Width != 0) w = al->Width;
             if (al->Height != 0) h = al->Height;
         }
+        gma900_sticky("src-cntr-before", cntr);
         /* Disable the legacy VGA plane (VGACNTRL bit 31). */
         if ((vga & 0x80000000u) == 0) {
             gma900_mmio_write(device, GMA900_VGACNTRL, vga | 0x80000000u);
@@ -529,6 +530,16 @@ NTSTATUS NTAPI DxgkDdiSetVidPnSourceAddress(PVOID hAdapter,
         device->PlaneIndex = plane;
         device->PlaneGttAddr = gttaddr;
         device->PlanePitch = pitch;
+        gma900_sticky("disp-plane", plane);
+        gma900_sticky("disp-base", gttaddr);
+        gma900_sticky("disp-cntr", cntr);
+        gma900_sticky("disp-stride", pitch);
+        gma900_sticky("disp-size", ((h - 1) << 16) | ((w - 1) & 0xFFFFu));
+        gma900_sticky("src-arg-addr", a[2]);
+        gma900_sticky("src-arg-seg", a[1]);
+        gma900_sticky("src-arg-alloc", a[4]);
+        gma900_sticky("src-arg-flags", a[0x3C / 4]);
+        gma900_sticky("src-arg-vga", vga);
         gma900_trace_push(1, "disp-plane", plane);
         gma900_trace_push(1, "disp-base", gttaddr);
         gma900_trace_push(1, "disp-cntr", cntr);
@@ -548,6 +559,7 @@ NTSTATUS NTAPI DxgkDdiSetVidPnSourceVisibility(PVOID hAdapter,
         return STATUS_INVALID_PARAMETER;
     }
     /* DXGKARG_SETVIDPNSOURCEVISIBILITY: VidPnSourceId(0), Visible(4). */
+    gma900_sticky("vis-first", a[1]);
     gma900_mark_stage("set-source-visibility", a[1]);
     if (device == NULL || device->MmioBase == NULL) {
         return STATUS_SUCCESS;
@@ -1024,19 +1036,28 @@ static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk
         if ((al->Type == 1 || al->Type == 4) && dst == NULL) {
             dst = al;
             dstAddr = e[2];
+            gma900_sticky("p-dst-type", al->Type);
+            gma900_sticky("p-dst-addr", e[2]);
+            gma900_sticky("p-dst-pitch", al->Pitch);
         } else if ((al->Type == 2 || al->Type == 3) && src == NULL) {
             src = al;
             srcAddr = e[2];
+            gma900_sticky("p-src-type", al->Type);
+            gma900_sticky("p-src-addr", e[2]);
+            gma900_sticky("p-src-pitch", al->Pitch);
         }
+        gma900_sticky("p-al0-type", al->Type);
         if (gma900_present_seen <= 2) {
             gma900_trace_push(1, "p-al-type", al->Type);
             gma900_trace_push(1, "p-al-addr", e[2]);
         }
     }
     if (dst == NULL || dst->Pitch == 0 || dst->Width == 0 || dst->Height == 0) {
+        gma900_sticky("present-nodst", pk->Flags);
         gma900_trace_push(1, "present-nodst", pk->Flags);
         return;
     }
+    gma900_sticky("present-exec-flags", pk->Flags);
     gmadr = (PUCHAR)device->GmadrBase;
     {
         PUCHAR dstPix = gmadr + device->StolenSize + dstAddr;
@@ -1298,6 +1319,9 @@ static void gma900_paging_map(GMA900_DEVICE *device, ULONG *a, ULONG op)
         al->pMdl = (ULONG)(ULONG_PTR)pMdl;
         al->GttPage = gttPage;
         gma900_milestone(GMA900_MS_MAP_APERTURE);
+        gma900_sticky("gtt-map-off", offPages);
+        gma900_sticky("gtt-map-pages", numPages);
+        gma900_sticky("gtt-map-alloc", hAlloc);
         gma900_trace_push(1, "gtt-map", (offPages << 16) | (numPages & 0xFFFFu));
     } else if (op == 6 /* UNMAP_APERTURE_SEGMENT */) {
         ULONG phys = device->ScratchPhys & ~0xFFFu;
@@ -1307,6 +1331,7 @@ static void gma900_paging_map(GMA900_DEVICE *device, ULONG *a, ULONG op)
         (void)gtt[gttPage + numPages - 1];
         al->Mapped = 0;
         gma900_milestone(GMA900_MS_UNMAP_APERTURE);
+        gma900_sticky("gtt-unmap-off", offPages);
         gma900_trace_push(1, "gtt-unmap",
                           (offPages << 16) | (numPages & 0xFFFFu));
     }
@@ -1497,6 +1522,7 @@ NTSTATUS NTAPI DxgkDdiPresent(PVOID hContext, PVOID pArg)
             a[0] = (ULONG)(ULONG_PTR)((PUCHAR)pk + sizeof(*pk));
         }
     }
+    gma900_sticky("present-flags", flags);
     if (gma900_present_seen <= 2) {
         gma900_trace_push(1, "present-flags", flags);
         gma900_trace_push(1, "present-dst",

@@ -13,7 +13,9 @@
 
 - `preview.44 … preview.61` — **закоммичены и запушены** (commit `33d4866`,
   точка отката перед preview.62).
-- **preview.65 — текущая сборка**: Stage 1.5 — реальный вывод пикселей.
+- **preview.66 — текущая сборка**: sticky-диагностика + снимок регистров дисплея
+  (для разбора чёрного экрана после preview.65).
+- **preview.65**: Stage 1.5 — реальный вывод пикселей.
   GTT (BAR3) + stolen-резерв 8 MiB, `BuildPagingBuffer` MAP/UNMAP,
   Present-пакет → `DxgkDdiPatch` (blit через GMADR/WC), программирование
   `DSPxCNTR/STRIDE/SIZE/BASE` + `VGACNTRL.bit31`, милстоуны DDI.
@@ -373,7 +375,8 @@ not supported) → `Patch`/`SubmitCommand` → … → `SetPowerState`,
 | .62 | кольцевой трейс в .bss (без реестра в горячих DDI), CollectDbgInfo копирует трейс в дамп; fence-цепочка SynchronizeExecution→NotifyInterrupt+QueueDpc, DpcRoutine→NotifyDpc; PreemptCommand SUCCESS+preempted; CreateContext/DestroyContext; QueryAdapterInfo (32-бит DMA, MaxAllocationListSlotId=0xFFFF, CpuTranslatedAddress=BAR2, CommitLimit=Size); BuildPagingBuffer/Present пишут MI_NOOP и двигают pDmaBuffer; hal!KeGetCurrentIrql; опциональные overlay-DDI = NULL; лог CmResourceTypeInterrupt | **BSOD 0x116**, но трейс из дампа показал: submitCommand(fence=1, irql=2) и dpc(irql=2) **вызваны**; трейс до `#395`. Причина — сдвиг union в `DXGKARGCB_NOTIFY_INTERRUPT_DATA` (+0x04 вместо +0x08) |
 | .63 | `GMA900_ABI_NOTIFY_DATA` с явным padding (union 0x08) + _Static_assert на offsetof; PreferredSegment.SegmentId0=1; AllocationPriority=0x78000000; `ApertureSegmentCommitLimit`=размер сегмента; Size/CommitLimit сегмента из BAR2 (fallback 0x10000000) | **завис на «Starting Windows»** (сеть подключилась); BSOD 0x116 больше нет. В трейсе из реестра только `#0..#38` (дамп на StartDevice) — runtime-события не сбрасывались |
 | .64 | системный поток (PsCreateSystemThread + KeDelayExecutionThread) раз в 1 с дампит кольцо в `Gma900Trace`; кольцо 256 записей, буфер текста 8192 | **завис на «Starting Windows»**; трейс показал живой цикл `present→patch→submitCommand(fence++)→dpc` (тысячи кадров) — ОС работает, экран не обновляется (Present = MI_NOOP) |
-| .65 | фикс `KeWaitForSingleObject` (объект потока через `ObReferenceObjectByHandle`, не HANDLE); BAR3/GTT маппинг + stolen 8 MiB; `BuildPagingBuffer` MAP/UNMAP GTT; `Present` пишет пакет → `Patch` выполняет blit через GMADR (WC); `SetVidPnSourceAddress/Visibility` программируют плоскость (DSPxCNTR/STRIDE/SIZE/BASE), VGACNTRL бит31; милстоуны DDI | собрано, установлено — результат ожидается |
+| .65 | фикс `KeWaitForSingleObject` (объект потока через `ObReferenceObjectByHandle`, не HANDLE); BAR3/GTT маппинг + stolen 8 MiB; `BuildPagingBuffer` MAP/UNMAP GTT; `Present` пишет пакет → `Patch` выполняет blit через GMADR (WC); `SetVidPnSourceAddress/Visibility` программируют плоскость (DSPxCNTR/STRIDE/SIZE/BASE), VGACNTRL бит31; милстоуны DDI | «Starting Windows» пройден, но **чёрный экран**. Милстоуны: present=796 patch=803 submit=803 dpc=803, map-aperture=3 unmap=2, set-address=3 set-visibility=5; трейс после старта — только patch/submit/dpc (ранние `disp-*`/`present-exec-*` вытеснены кольцом) |
+| .66 | sticky-диагностика первых срабатываний (`Gma900Sticky`: disp-plane/base/cntr/stride/size, src-arg-*, present-flags, present-exec-*, p-al-*, p-dst-*, p-src-*, gtt-map-*), снимок регистров дисплея `Gma900Regs` (DSPA/B, VGACNTRL, PIPECONF, DPLL) раз в 1 с | собрано — результат ожидается |
 
 Дампы: `<share>/general/wdbg59.txt`, `wdbg60.txt` (артефакты cdb по
 minidump'ам `121726-22152-01.dmp`, `121726-22027-01.dmp` на ноутбуке),
@@ -432,3 +435,28 @@ minidump'ам `121726-22152-01.dmp`, `121726-22027-01.dmp` на ноутбуке
 - Коммитить `docs/AGENT_MEMORY.md` вместе с кодом.
 - Факты писать только проверенные (ссылка на источник: маркер, дамп, строка
   WDK-заголовка, i915); сомнительное — помечать как «не проверено».
+
+## 8. Инфраструктура ноутбука (2026-12-17, добавлено при чёрном экране)
+
+- **Служба `DshAgentSvc`** (C:\Windows\dshsvc.exe, исходник
+  `<share>/scripts/svc/dshsvc.c`, Start=Auto, LocalSystem) делает до входа
+  пользователя:
+  - `net use Z: \\192.168.11.100\Storage\agent-workspaces /user:sambauser ...`;
+  - запускает `powershell -NoProfile -ExecutionPolicy Bypass -File Z:\scripts\dsh_agent.ps1`
+    (перезапуск при выходе, раз в 3 с);
+  - слушает TCP **8766**: `status`, `reboot`, `shutdown`, `agent`, `stop`
+    (одна строка; `echo reboot | nc <laptop-ip> 8766`).
+  Лог: `C:\Windows\Temp\dshsvc.log`. В SafeBoot-ключи (Minimal/Network)
+  добавлено разрешение `DshAgentSvc=Service`.
+- Служба в safe mode не стартует без ключа SafeBoot; также в safe mode
+  пользовательский `HKCU\Run\DSHAgent` (8765) конфликтует с сервисным
+  агентом — сервисный агент умирает/перезапускается.
+- `C:\Windows\Firewall` включён на всех профилях: правила для 8766 добавлены
+  netsh; `dsh_agent.ps1` (общий, <share>/scripts) теперь сам добавляет
+  правило для 8765 при старте (нужно, когда агент работает как SYSTEM до входа).
+- `dshsvc.exe` пересобирается: `i686-w64-mingw32-gcc -O2 -s -o dshsvc.exe
+  dshsvc.c -lws2_32 -ladvapi32` (toolchain из intel_gma_900/.toolchain/bin).
+  ВАЖНО: `CreateProcessW` модифицирует строку командной строки — передавать
+  только копируемый буфер (литерал в .rdata → 0xC0000005).
+- Автологона нет; после обычной загрузки (чёрный экран) агент теперь доступен
+  (SYSTEM, сессия 0) и управление/перезагрузка — через 8766.

@@ -121,6 +121,13 @@ enum {
 void gma900_milestone(ULONG id);
 ULONG gma900_milestone_format(char *out, ULONG cap);
 
+/* preview.66: sticky first-occurrence diagnostics ("name=0xvalue") that
+ * survive the trace ring wrap, and a global device pointer for the trace
+ * thread's register snapshot. */
+void gma900_sticky(const char *name, ULONG value);
+ULONG gma900_sticky_format(char *out, ULONG cap);
+extern GMA900_DEVICE *gma900_device;
+
 /* sys/dxgk_init.c: the Displib DxgkInitialize handshake, with stage markers. */
 NTSTATUS gma900_dxgk_initialize(PDRIVER_OBJECT DriverObject,
                                 PUNICODE_STRING RegistryPath,

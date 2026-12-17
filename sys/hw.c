@@ -137,6 +137,7 @@ static NTSTATUS gma900_hw_build_bar_layout(GMA900_DEVICE *device,
 
     gma900_mark_value("Gma900IrqCount", irqCount);
     gma900_mark_value("Gma900IrqVector", irqVector);
+    gma900_sticky("irq-count", irqCount);
     return STATUS_SUCCESS;
 }
 
@@ -540,6 +541,7 @@ NTSTATUS gma900_hw_start(GMA900_DEVICE *device)
         }
     }
     gma900_mark_value("Gma900GttMapped", device->GttBase != NULL);
+    gma900_sticky("gtt-mapped", device->GttBase != NULL);
     gma900_mark_value("Gma900StolenSize", device->StolenSize);
 
     /* scratch page used for UNMAP_APERTURE_SEGMENT (never let the GPU touch
