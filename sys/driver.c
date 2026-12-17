@@ -370,6 +370,28 @@ static const char *gma900_sticky_tnames[GMA900_STICKY_TEXT_MAX];
 static char gma900_sticky_tbufs[GMA900_STICKY_TEXT_MAX][200];
 static ULONG gma900_sticky_tcount;
 
+void gma900_sticky_max(const char *name, ULONG value)
+{
+    ULONG i;
+
+    if (name == NULL) {
+        return;
+    }
+    for (i = 0; i < gma900_sticky_count; i++) {
+        if (gma900_sticky_names[i] == name) {
+            if (value > gma900_sticky_vals[i]) {
+                gma900_sticky_vals[i] = value;
+            }
+            return;
+        }
+    }
+    if (gma900_sticky_count < GMA900_STICKY_MAX) {
+        gma900_sticky_names[gma900_sticky_count] = name;
+        gma900_sticky_vals[gma900_sticky_count] = value;
+        gma900_sticky_count++;
+    }
+}
+
 void gma900_sticky_text(const char *name, const char *text)
 {
     ULONG i;

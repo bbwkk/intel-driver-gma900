@@ -974,25 +974,36 @@ GMA900_STUB_2(DxgkDdiReleaseSwizzlingRange)
 /* Patch where dxgmms1 has finalised the allocation addresses)         */
 /* ------------------------------------------------------------------ */
 #define GMA900_PRESENT_MAGIC 0x53455250u /* 'PRES' */
-#define GMA900_PRESENT_MAX_SUBRECTS 4u
+#define GMA900_PRESENT_MAX_SUBRECTS 512u
+
+/*
+ * preview.72: variable-length PRES packet in the DMA buffer:
+ *   header (0x44) + RECT SubRects[SubRectCnt] (16 bytes each).
+ * SrcAlloc/DstAlloc carry the hDeviceSpecificAllocation pointers taken from
+ * pPresent->pAllocationList (needed for screen-to-screen blits where the
+ * source and destination are the same primary allocation).
+ */
 typedef struct _GMA900_PRESENT_PACKET {
-    ULONG Magic;
-    ULONG Flags;
-    ULONG Color;
-    ULONG DstLeft, DstTop, DstRight, DstBottom;
-    ULONG SrcLeft, SrcTop, SrcRight, SrcBottom;
-    ULONG SubRectCnt;
-    ULONG SubRects[GMA900_PRESENT_MAX_SUBRECTS * 4]; /* l,t,r,b */
-    ULONG SrcPatchSlot; /* 0x70: patched with the source allocation address */
-    ULONG DstPatchSlot; /* 0x74: patched with the destination address */
+    ULONG Magic;         /* 0x00 */
+    ULONG PacketBytes;   /* 0x04: 0x44 + SubRectCnt * 16 */
+    ULONG Flags;         /* 0x08 */
+    ULONG Color;         /* 0x0C */
+    ULONG DstLeft, DstTop, DstRight, DstBottom; /* 0x10 */
+    ULONG SrcLeft, SrcTop, SrcRight, SrcBottom; /* 0x20 */
+    ULONG SrcAlloc;      /* 0x30: GMA900_ALLOC* of the source */
+    ULONG DstAlloc;      /* 0x34: GMA900_ALLOC* of the destination */
+    ULONG SubRectCnt;    /* 0x38 */
+    ULONG SrcPatchSlot;  /* 0x3C: patched with the source address */
+    ULONG DstPatchSlot;  /* 0x40: patched with the destination address */
 } GMA900_PRESENT_PACKET;
+_Static_assert(sizeof(GMA900_PRESENT_PACKET) == 0x44, "PRES packet header size");
+_Static_assert(offsetof(GMA900_PRESENT_PACKET, SrcPatchSlot) == 0x3C, "SrcPatchSlot offset");
+_Static_assert(offsetof(GMA900_PRESENT_PACKET, DstPatchSlot) == 0x40, "DstPatchSlot offset");
 
-_Static_assert(sizeof(GMA900_PRESENT_PACKET) == 0x78, "PRES packet size");
-_Static_assert(offsetof(GMA900_PRESENT_PACKET, SrcPatchSlot) == 0x70, "SrcPatchSlot offset");
-_Static_assert(offsetof(GMA900_PRESENT_PACKET, DstPatchSlot) == 0x74, "DstPatchSlot offset");
-
+#define GMA900_PRESENT_MAX_PENDING 128u
 static ULONG gma900_present_seen;
-static GMA900_PRESENT_PACKET *gma900_last_pkt;
+static GMA900_PRESENT_PACKET *gma900_pending_pkts[GMA900_PRESENT_MAX_PENDING];
+static ULONG gma900_pending_count;
 static ULONG gma900_parg_dumped;
 static ULONG gma900_alist_dumped;
 
@@ -1017,6 +1028,45 @@ static void gma900_copy_rect(PUCHAR dst, ULONG dw, ULONG dh, ULONG dpitch,
     }
 }
 
+/* Screen-to-screen (src == dst): both sides are the same buffer in the
+ * aperture; rows may overlap.  Read a row into a .bss line buffer first and
+ * walk bottom-up when the destination is below the source. */
+static void gma900_copy_rect_same(PUCHAR pix, ULONG w, ULONG h, ULONG pitch,
+                                  int dx, int dy, int sx, int sy, int cw, int ch)
+{
+    static ULONG line[2048];
+    int y, yy, step;
+
+    if (dx < 0) { cw += dx; sx -= dx; dx = 0; }
+    if (dy < 0) { ch += dy; sy -= dy; dy = 0; }
+    if (sx < 0) { cw += sx; dx -= sx; sx = 0; }
+    if (sy < 0) { ch += sy; dy -= sy; sy = 0; }
+    if (dx + cw > (int)w) cw = (int)w - dx;
+    if (dy + ch > (int)h) ch = (int)h - dy;
+    if (sx + cw > (int)w) cw = (int)w - sx;
+    if (sy + ch > (int)h) ch = (int)h - sy;
+    if (cw <= 0 || ch <= 0) return;
+    step = (dy > sy) ? -1 : 1;
+    for (y = 0; y < ch; y++) {
+        ULONG off = 0;
+        ULONG bytes = (ULONG)cw * 4;
+        volatile ULONG *sline;
+        volatile ULONG *dline;
+        yy = (step < 0) ? (ch - 1 - y) : y;
+        sline = (volatile ULONG *)(pix + (ULONG)(sy + yy) * pitch + (ULONG)sx * 4);
+        dline = (volatile ULONG *)(pix + (ULONG)(dy + yy) * pitch + (ULONG)dx * 4);
+        while (off < bytes) {
+            ULONG chunk = bytes - off;
+            ULONG k, n;
+            if (chunk > sizeof(line)) chunk = (ULONG)sizeof(line);
+            n = chunk / 4;
+            for (k = 0; k < n; k++) line[k] = sline[off / 4 + k];
+            for (k = 0; k < n; k++) dline[off / 4 + k] = line[k];
+            off += chunk;
+        }
+    }
+}
+
 static void gma900_fill_rect(PUCHAR dst, ULONG dw, ULONG dh, ULONG dpitch,
                              int x0, int y0, int x1, int y1, ULONG color)
 {
@@ -1027,11 +1077,40 @@ static void gma900_fill_rect(PUCHAR dst, ULONG dw, ULONG dh, ULONG dpitch,
     if (y1 > (int)dh) y1 = (int)dh;
     if (x0 >= x1 || y0 >= y1) return;
     for (y = y0; y < y1; y++) {
-        PULONG line = (PULONG)(dst + (ULONG)y * dpitch);
+        volatile PULONG line = (volatile PULONG)(dst + (ULONG)y * dpitch);
         for (x = x0; x < x1; x++) {
             line[x] = color;
         }
     }
+}
+
+static GMA900_ALLOC *gma900_as_alloc(ULONG h)
+{
+    GMA900_ALLOC *al = (GMA900_ALLOC *)(ULONG_PTR)h;
+    if (al != NULL && al->Magic == GMA900_ALLOC_MAGIC) {
+        return al;
+    }
+    return NULL;
+}
+
+static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk);
+
+static void gma900_run_pending(GMA900_DEVICE *device)
+{
+    ULONG i;
+    if (device == NULL) {
+        gma900_pending_count = 0;
+        return;
+    }
+    for (i = 0; i < gma900_pending_count; i++) {
+        GMA900_PRESENT_PACKET *pk = gma900_pending_pkts[i];
+        if (pk != NULL && pk->Magic == GMA900_PRESENT_MAGIC) {
+            gma900_exec_present(device, pk);
+            pk->Magic = 0;
+        }
+        gma900_pending_pkts[i] = NULL;
+    }
+    gma900_pending_count = 0;
 }
 
 static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk)
@@ -1040,34 +1119,43 @@ static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk
     GMA900_ALLOC *dst = NULL;
     ULONG srcAddr = 0, dstAddr = 0;
     ULONG i;
+    ULONG *subrects;
     PUCHAR gmadr;
 
     if (device == NULL || device->GmadrBase == NULL) {
         return;
     }
-    /* preview.71: DxgkDdiPatch is no longer called for present submissions
-     * once the patch-location list is filled (preview.70 trace: present ->
-     * submitCommand -> dpc).  The blit now runs in SubmitCommand; the
-     * allocations come from our own tracked list (shadow and primary are both
-     * mapped in the GTT since preview.70). */
-    for (i = 0; i < gma900_alloc_count; i++) {
-        GMA900_ALLOC *al = gma900_allocs[i];
-        if (al == NULL || al->Magic != GMA900_ALLOC_MAGIC || !al->Mapped) {
-            continue;
-        }
-        if (al->Type == 1 || al->Type == 4) {
-            dst = al; /* latest one wins */
-        } else if (al->Type == 2 || al->Type == 3) {
-            src = al;
+    src = gma900_as_alloc(pk->SrcAlloc);
+    dst = gma900_as_alloc(pk->DstAlloc);
+    if (src != NULL && !src->Mapped) {
+        src = NULL;
+    }
+    if (dst == NULL || !dst->Mapped) {
+        /* fallback: latest mapped allocation of each type */
+        src = NULL;
+        dst = NULL;
+        for (i = 0; i < gma900_alloc_count; i++) {
+            GMA900_ALLOC *al = gma900_allocs[i];
+            if (al == NULL || al->Magic != GMA900_ALLOC_MAGIC || !al->Mapped) {
+                continue;
+            }
+            if (al->Type == 1 || al->Type == 4) {
+                dst = al;
+            } else if (al->Type == 2 || al->Type == 3) {
+                src = al;
+            }
         }
     }
-    if (dst != NULL) {
-        dstAddr = dst->OffsetInPages << 12;
-        gma900_sticky("p-dst-type", dst->Type);
-        gma900_sticky("p-dst-addr", dstAddr);
-        gma900_sticky("p-dst-mapped", dst->Mapped);
-        gma900_sticky("p-dst-pitch", dst->Pitch);
+    if (dst == NULL || dst->Pitch == 0 || dst->Width == 0 || dst->Height == 0) {
+        gma900_sticky("present-nodst", pk->Flags);
+        gma900_trace_push(1, "present-nodst", pk->Flags);
+        return;
     }
+    dstAddr = dst->OffsetInPages << 12;
+    gma900_sticky("p-dst-type", dst->Type);
+    gma900_sticky("p-dst-addr", dstAddr);
+    gma900_sticky("p-dst-mapped", dst->Mapped);
+    gma900_sticky("p-dst-pitch", dst->Pitch);
     if (src != NULL) {
         srcAddr = src->OffsetInPages << 12;
         gma900_sticky("p-src-type", src->Type);
@@ -1078,82 +1166,79 @@ static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk
     if (gma900_alist_dumped == 0 && gma900_alloc_count != 0) {
         gma900_alist_dumped = 1;
     }
-    if (dst == NULL || dst->Pitch == 0 || dst->Width == 0 || dst->Height == 0) {
-        gma900_sticky("present-nodst", pk->Flags);
-        gma900_trace_push(1, "present-nodst", pk->Flags);
-        return;
-    }
-    if (!dst->Mapped) {
-        gma900_sticky("present-dst-unmapped", dst->OffsetInPages);
-        return;
-    }
-    if (src != NULL && !src->Mapped) {
-        gma900_sticky("present-src-unmapped", src->OffsetInPages);
-    }
-    {
-        static char atext[190];
-        ULONG k;
-        int al = 0;
-        for (k = 0; k < gma900_alloc_count && al < 170; k++) {
-            GMA900_ALLOC *a2 = gma900_allocs[k];
-            int n = gma900_snprintf(atext + al, sizeof(atext) - al,
-                                    "%x:t%x:m%x:o%x:p%x:sz%x ",
-                                    (unsigned long)(ULONG_PTR)a2,
-                                    (unsigned long)a2->Type,
-                                    (unsigned long)a2->Mapped,
-                                    (unsigned long)a2->OffsetInPages,
-                                    (unsigned long)a2->Pitch,
-                                    (unsigned long)a2->Size);
-            if (n <= 0) break;
-            al += n;
-        }
-        gma900_sticky_text("allocs", atext);
-    }
-    gma900_sticky("present-exec-flags", pk->Flags);
     if ((ULONG64)device->StolenSize + dstAddr + dst->Size > device->GmadrSize) {
         gma900_sticky("exec-oob", dstAddr);
         return;
     }
+    gma900_sticky("present-exec-flags", pk->Flags);
+    subrects = (ULONG *)((PUCHAR)pk + sizeof(GMA900_PRESENT_PACKET));
     gmadr = (PUCHAR)device->GmadrBase;
     {
         PUCHAR dstPix = gmadr + device->StolenSize + dstAddr;
         ULONG dstPitch = dst->Pitch;
+        ULONG n = pk->SubRectCnt;
+        if (n > GMA900_PRESENT_MAX_SUBRECTS) {
+            n = GMA900_PRESENT_MAX_SUBRECTS;
+        }
         if (pk->Flags & 2 /* ColorFill */) {
-            gma900_fill_rect(dstPix, dst->Width, dst->Height, dstPitch,
-                             (int)pk->DstLeft, (int)pk->DstTop,
-                             (int)pk->DstRight, (int)pk->DstBottom, pk->Color);
+            if (n != 0) {
+                for (i = 0; i < n; i++) {
+                    ULONG *r = subrects + i * 4;
+                    int x0 = (int)(r[0] > pk->DstLeft ? r[0] : pk->DstLeft);
+                    int y0 = (int)(r[1] > pk->DstTop ? r[1] : pk->DstTop);
+                    int x1 = (int)(r[2] < pk->DstRight ? r[2] : pk->DstRight);
+                    int y1 = (int)(r[3] < pk->DstBottom ? r[3] : pk->DstBottom);
+                    gma900_fill_rect(dstPix, dst->Width, dst->Height, dstPitch,
+                                     x0, y0, x1, y1, pk->Color);
+                }
+            } else {
+                gma900_fill_rect(dstPix, dst->Width, dst->Height, dstPitch,
+                                 (int)pk->DstLeft, (int)pk->DstTop,
+                                 (int)pk->DstRight, (int)pk->DstBottom,
+                                 pk->Color);
+            }
         } else if ((pk->Flags & 1 /* Blt */) && src != NULL && src->Pitch != 0) {
-            /* Source (shadow) is normal RAM: read through the MDL mapping
-             * (CPU-cache coherent with what cdd/win32k wrote), fall back to
-             * the GTT/GMADR window only if there is no MDL. */
+            ULONG same = (src == dst);
             PUCHAR srcPix = gmadr + device->StolenSize + srcAddr;
-            if (src->VaValid && src->Va != 0) {
+            if (!same && src->VaValid && src->Va != 0) {
+                /* shadow in normal RAM: read through the CPU-coherent MDL VA */
                 srcPix = (PUCHAR)(ULONG_PTR)src->Va +
                          ((ULONG)src->MdlOffset << 12);
-                gma900_sticky("src-mdl-ok", src->MdlOffset);
+                gma900_sticky("src-mdl-ok", 0x10000 | src->MdlOffset);
             }
-            if (pk->SubRectCnt != 0) {
-                ULONG n = pk->SubRectCnt;
-                if (n > GMA900_PRESENT_MAX_SUBRECTS) {
-                    n = GMA900_PRESENT_MAX_SUBRECTS;
-                }
+            if (n != 0) {
                 for (i = 0; i < n; i++) {
-                    ULONG *r = pk->SubRects + i * 4;
+                    ULONG *r = subrects + i * 4;
                     int dx = (int)r[0], dy = (int)r[1];
                     int w = (int)r[2] - dx, h = (int)r[3] - dy;
                     int sx = (int)pk->SrcLeft + (dx - (int)pk->DstLeft);
                     int sy = (int)pk->SrcTop + (dy - (int)pk->DstTop);
-                    gma900_copy_rect(dstPix, dst->Width, dst->Height, dstPitch,
-                                     srcPix, src->Width, src->Height, src->Pitch,
-                                     dx, dy, sx, sy, w, h);
+                    if (same) {
+                        gma900_copy_rect_same(dstPix, dst->Width, dst->Height,
+                                              dstPitch, dx, dy, sx, sy, w, h);
+                    } else {
+                        gma900_copy_rect(dstPix, dst->Width, dst->Height,
+                                         dstPitch, srcPix, src->Width,
+                                         src->Height, src->Pitch, dx, dy, sx, sy,
+                                         w, h);
+                    }
                 }
             } else {
-                gma900_copy_rect(dstPix, dst->Width, dst->Height, dstPitch,
-                                 srcPix, src->Width, src->Height, src->Pitch,
-                                 (int)pk->DstLeft, (int)pk->DstTop,
-                                 (int)pk->SrcLeft, (int)pk->SrcTop,
-                                 (int)(pk->DstRight - pk->DstLeft),
-                                 (int)(pk->DstBottom - pk->DstTop));
+                if (same) {
+                    gma900_copy_rect_same(dstPix, dst->Width, dst->Height,
+                                          dstPitch, (int)pk->DstLeft,
+                                          (int)pk->DstTop, (int)pk->SrcLeft,
+                                          (int)pk->SrcTop,
+                                          (int)(pk->DstRight - pk->DstLeft),
+                                          (int)(pk->DstBottom - pk->DstTop));
+                } else {
+                    gma900_copy_rect(dstPix, dst->Width, dst->Height, dstPitch,
+                                     srcPix, src->Width, src->Height, src->Pitch,
+                                     (int)pk->DstLeft, (int)pk->DstTop,
+                                     (int)pk->SrcLeft, (int)pk->SrcTop,
+                                     (int)(pk->DstRight - pk->DstLeft),
+                                     (int)(pk->DstBottom - pk->DstTop));
+                }
             }
         }
         /* posting readback: flushes the write-combining buffer to memory */
@@ -1195,18 +1280,8 @@ NTSTATUS NTAPI DxgkDdiPatch(PVOID hAdapter, PVOID pArg)
      * The Present DDI wrote our packet at the submission start; all final
      * allocation addresses are available here.
      */
-    if (device != NULL && a[0x10 / 4] != 0) {
-        PUCHAR dma = (PUCHAR)(ULONG_PTR)a[0x10 / 4];
-        GMA900_PRESENT_PACKET *pk =
-            (GMA900_PRESENT_PACKET *)(dma + a[0x18 / 4]);
-        if (pk->Magic != GMA900_PRESENT_MAGIC &&
-            a[0x18 / 4] != 0) {
-            pk = (GMA900_PRESENT_PACKET *)dma;
-        }
-        if (pk->Magic == GMA900_PRESENT_MAGIC) {
-            gma900_exec_present(device, pk);
-            pk->Magic = 0;
-        }
+    if (device != NULL) {
+        gma900_run_pending(device);
     }
     return STATUS_SUCCESS;
 }
@@ -1297,15 +1372,11 @@ NTSTATUS NTAPI DxgkDdiSubmitCommand(PVOID hAdapter, PVOID pArg)
     fence = a[0x2C / 4];
     gma900_last_fence = fence;
     gma900_trace_push(1, "submitCommand", fence);
-    /* preview.71: the present blit runs here (DxgkDdiPatch is not called for
-     * present submissions any more once the patch-location list is filled). */
-    if (device != NULL && gma900_last_pkt != NULL) {
-        GMA900_PRESENT_PACKET *pk = gma900_last_pkt;
-        gma900_last_pkt = NULL;
-        if (pk->Magic == GMA900_PRESENT_MAGIC) {
-            gma900_exec_present(device, pk);
-            pk->Magic = 0;
-        }
+    /* preview.71/72: all pending present packets (in FIFO order) are
+     * executed here; DxgkDdiPatch is not called for present submissions any
+     * more once the patch-location list is filled. */
+    if (device != NULL) {
+        gma900_run_pending(device);
     }
     RtlZeroMemory(&notify, sizeof(notify));
     notify.InterruptType = 1; /* DXGK_INTERRUPT_DMA_COMPLETED */
@@ -1601,20 +1672,12 @@ NTSTATUS NTAPI DxgkDdiPresent(PVOID hContext, PVOID pArg)
         return STATUS_INVALID_PARAMETER;
     }
     /*
-     * DXGKARG_PRESENT x86: pDmaBuffer(0), DmaSize(4), pDmaBufferPrivateData(8),
-     * size(0xC), pAllocationList(0x10), pPatchLocationListOut(0x14),
-     * size(0x18), MultipassOffset(0x1C), Color(0x20), DstRect(0x24),
-     * SrcRect(0x34), SubRectCnt(0x44), pDstSubRects(0x48), FlipInterval(0x4C),
-     * Flags(0x50), DmaBufferSegmentId(0x54), DmaBufferPhysicalAddress(0x58).
-     * We record the request in the DMA buffer; the real copy happens in
-     * DxgkDdiPatch (final allocation addresses only exist there).
-     */
-    /*
-     * The x86 DXGKARG_PRESENT layout is disputed (WDK 7.1 header: Color 0x20,
-     * DstRect 0x24, SrcRect 0x34, SubRectCnt 0x44, pDstSubRects 0x48,
-     * FlipInterval 0x4C, Flags 0x50; the 2026-12 audit claims +4:
-     * Color 0x24, SubRectCnt 0x48, pDstSubRects 0x4C, Flags 0x54).
-     * Dump the raw words once into Gma900Sticky ("parg") to settle it.
+     * DXGKARG_PRESENT x86 (verified by the raw parg dump, preview.67):
+     * pDmaBuffer(0), DmaSize(4), pDmaBufferPrivateData(8), size(0xC),
+     * pAllocationList(0x10), pPatchLocationListOut(0x14), size(0x18),
+     * MultipassOffset(0x1C), Color(0x20), DstRect(0x24), SrcRect(0x34),
+     * SubRectCnt(0x44), pDstSubRects(0x48), FlipInterval(0x4C), Flags(0x50),
+     * DmaBufferSegmentId(0x54), DmaBufferPhysicalAddress(0x58).
      */
     if (gma900_parg_dumped == 0) {
         char buf[180];
@@ -1632,79 +1695,109 @@ NTSTATUS NTAPI DxgkDdiPresent(PVOID hContext, PVOID pArg)
     {
         GMA900_PRESENT_PACKET *pk = (GMA900_PRESENT_PACKET *)(ULONG_PTR)a[0];
         ULONG dmasize = a[1];
-        flags = a[0x50 / 4];
-        if (pk != NULL && dmasize >= sizeof(*pk)) {
-            ULONG i;
-            RtlZeroMemory(pk, sizeof(*pk));
-            pk->Magic = GMA900_PRESENT_MAGIC;
-            pk->Flags = flags;
-            pk->Color = a[0x20 / 4];
-            pk->DstLeft = a[0x24 / 4];
-            pk->DstTop = a[0x28 / 4];
-            pk->DstRight = a[0x2C / 4];
-            pk->DstBottom = a[0x30 / 4];
-            pk->SrcLeft = a[0x34 / 4];
-            pk->SrcTop = a[0x38 / 4];
-            pk->SrcRight = a[0x3C / 4];
-            pk->SrcBottom = a[0x40 / 4];
-            pk->SubRectCnt = a[0x44 / 4];
-            /* never dereference something that is not a kernel pointer
-             * (a mislaid SubRectCnt used to become pDstSubRects = 1) */
-            if (a[0x48 / 4] >= 0x80000000u && pk->SubRectCnt != 0 &&
-                pk->SubRectCnt <= 16) {
-                ULONG *sr = (ULONG *)(ULONG_PTR)a[0x48 / 4];
-                ULONG n = pk->SubRectCnt;
-                if (n > GMA900_PRESENT_MAX_SUBRECTS) {
-                    n = GMA900_PRESENT_MAX_SUBRECTS;
-                }
-                for (i = 0; i < n * 4; i++) {
-                    pk->SubRects[i] = sr[i];
-                }
-            }
-            a[0] = (ULONG)(ULONG_PTR)((PUCHAR)pk + sizeof(*pk));
-            gma900_last_pkt = pk;
-        }
-    }
-    /*
-     * preview.70: dxgmms1 decides which allocations of pAllocationList must be
-     * mapped through BuildPagingBuffer(MAP_APERTURE_SEGMENT) before Patch from
-     * the *output* patch-location list.  Without entries the shadow (index 1)
-     * was never mapped (SegmentId 0, no MAP in preview.68/69).  Emit one
-     * D3DDDI_PATCHLOCATIONLIST (0x18 bytes on x86) per referenced allocation
-     * and advance pPatchLocationListOut.
-     */
-    {
+        ULONG subcnt = a[0x44 / 4];
+        ULONG *subrects = (ULONG *)(ULONG_PTR)a[0x48 / 4];
+        ULONG *alist = (ULONG *)(ULONG_PTR)a[0x10 / 4];
         ULONG *plist = (ULONG *)(ULONG_PTR)a[0x14 / 4];
         ULONG psize = a[0x18 / 4];
-        ULONG *alist = (ULONG *)(ULONG_PTR)a[0x10 / 4];
-        ULONG n = 0;
+        ULONG src_h = 0, dst_h = 0;
+        ULONG total, need = 0;
+        ULONG *subdst;
 
-        if (plist != NULL && psize >= 2 * 0x18) {
-            if ((flags & 1 /* Blt */) && alist != NULL && alist[4] != 0) {
+        flags = a[0x50 / 4];
+        if (subcnt > GMA900_PRESENT_MAX_SUBRECTS) {
+            subcnt = GMA900_PRESENT_MAX_SUBRECTS;
+        }
+        if ((ULONG)(ULONG_PTR)subrects < 0x80000000u) {
+            /* not a kernel pointer: no valid subrect list */
+            subcnt = 0;
+        }
+        total = sizeof(GMA900_PRESENT_PACKET) + subcnt * 16;
+        if (alist != NULL) {
+            src_h = alist[4]; /* DXGK_ALLOCATIONLIST stride 0x10: index 1 */
+            dst_h = alist[8]; /* index 2 */
+            if (gma900_as_alloc(src_h) == NULL && gma900_as_alloc(dst_h) == NULL) {
+                /* Win7 union may point at DXGK_PRESENTALLOCATIONINFO (0x20) */
+                if (gma900_as_alloc(alist[8]) != NULL ||
+                    gma900_as_alloc(alist[16]) != NULL) {
+                    src_h = alist[8];
+                    dst_h = alist[16];
+                }
+            }
+        }
+        if (plist != NULL) {
+            if ((flags & 1 /* Blt */) && src_h != 0) need++;
+            if (dst_h != 0) need++;
+        }
+        if (pk == NULL || total > dmasize ||
+            (plist != NULL && psize < need * 0x18)) {
+            /* dxgkrnl flushes the current DMA buffer and calls us again */
+            gma900_sticky("present-dma-full", total);
+            return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
+        }
+        RtlZeroMemory(pk, sizeof(*pk));
+        pk->Magic = GMA900_PRESENT_MAGIC;
+        pk->PacketBytes = total;
+        pk->Flags = flags;
+        pk->Color = a[0x20 / 4];
+        pk->DstLeft = a[0x24 / 4];
+        pk->DstTop = a[0x28 / 4];
+        pk->DstRight = a[0x2C / 4];
+        pk->DstBottom = a[0x30 / 4];
+        pk->SrcLeft = a[0x34 / 4];
+        pk->SrcTop = a[0x38 / 4];
+        pk->SrcRight = a[0x3C / 4];
+        pk->SrcBottom = a[0x40 / 4];
+        pk->SrcAlloc = src_h;
+        pk->DstAlloc = dst_h;
+        pk->SubRectCnt = subcnt;
+        subdst = (ULONG *)((PUCHAR)pk + sizeof(GMA900_PRESENT_PACKET));
+        if (subcnt != 0) {
+            ULONG i;
+            for (i = 0; i < subcnt * 4; i++) {
+                subdst[i] = subrects[i];
+            }
+        }
+        a[0] = (ULONG)(ULONG_PTR)((PUCHAR)pk + total);
+        if (gma900_pending_count >= GMA900_PRESENT_MAX_PENDING) {
+            gma900_run_pending(gma900_device);
+        }
+        if (gma900_pending_count < GMA900_PRESENT_MAX_PENDING) {
+            gma900_pending_pkts[gma900_pending_count++] = pk;
+        }
+        gma900_sticky_max("max-pending-pkts", gma900_pending_count);
+        gma900_sticky_max("max-subrects", subcnt);
+        /*
+         * preview.70: dxgmms1 maps the allocations referenced by the output
+         * patch-location list through BuildPagingBuffer(MAP_APERTURE_SEGMENT).
+         */
+        if (plist != NULL && need != 0) {
+            ULONG n = 0;
+            if ((flags & 1 /* Blt */) && src_h != 0) {
                 ULONG *pe = plist + n * 6;
-                pe[0] = 1;   /* AllocationIndex: DXGK_PRESENT_SOURCE_INDEX */
-                pe[1] = 1;   /* SlotId */
-                pe[2] = 1;   /* DriverId */
-                pe[3] = 0;   /* AllocationOffset */
-                pe[4] = 0x70; /* PatchOffset: SrcPatchSlot */
-                pe[5] = 0;   /* SplitOffset */
+                pe[0] = 1;    /* AllocationIndex: DXGK_PRESENT_SOURCE_INDEX */
+                pe[1] = 1;    /* SlotId */
+                pe[2] = 1;    /* DriverId */
+                pe[3] = 0;    /* AllocationOffset */
+                pe[4] = 0x3C; /* PatchOffset: SrcPatchSlot */
+                pe[5] = 0;
                 n++;
             }
-            if (alist != NULL && alist[8] != 0) {
+            if (dst_h != 0) {
                 ULONG *pe = plist + n * 6;
-                pe[0] = 2;   /* DXGK_PRESENT_DESTINATION_INDEX */
+                pe[0] = 2;    /* DXGK_PRESENT_DESTINATION_INDEX */
                 pe[1] = 2;
                 pe[2] = 2;
                 pe[3] = 0;
-                pe[4] = 0x74; /* DstPatchSlot */
+                pe[4] = 0x40; /* DstPatchSlot */
                 pe[5] = 0;
                 n++;
             }
             if (n != 0) {
                 a[0x14 / 4] = (ULONG)(ULONG_PTR)(plist + n * 6);
             }
+            gma900_sticky("patchlist-n", n);
         }
-        gma900_sticky("patchlist-n", n);
         gma900_sticky("patchlist-size", psize);
     }
     gma900_sticky("present-flags", flags);
