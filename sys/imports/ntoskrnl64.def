@@ -12,6 +12,8 @@ ZwSetValueKey
 ZwClose
 MmGetPhysicalAddress
 MmMapLockedPagesSpecifyCache
+MmFreeContiguousMemory
+MmAllocateContiguousMemory
 
 ObReferenceObjectByHandle
 ObfDereferenceObject

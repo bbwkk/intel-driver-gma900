@@ -66,6 +66,10 @@ typedef struct _GMA900_DEVICE {
     ULONG PlaneIndex;
     ULONG PlaneGttAddr;
     ULONG PlanePitch;
+    ULONG PipeIndex;     /* pipe selected by the active plane (bit 24) */
+    /* preview.73: hardware cursor 64x64 ARGB buffer (16 KiB contiguous) */
+    PVOID CursorBuf;
+    ULONG CursorPhys;
 
     gma900_hal hal;
     gma900_bar_layout bars;

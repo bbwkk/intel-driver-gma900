@@ -563,6 +563,23 @@ NTSTATUS gma900_hw_start(GMA900_DEVICE *device)
     }
     gma900_mark_value("Gma900ScratchPhys", device->ScratchPhys);
 
+    /*
+     * preview.73: hardware cursor buffer - 64x64 ARGB = 16 KiB, physically
+     * contiguous (the 915GM cursor engine reads the physical address
+     * directly: cursor_needs_physical on Gen3).
+     */
+    {
+        PHYSICAL_ADDRESS highest;
+        highest.QuadPart = 0xFFFFFFFFLL;
+        device->CursorBuf = MmAllocateContiguousMemory(0x4000u, highest);
+        if (device->CursorBuf != NULL) {
+            PHYSICAL_ADDRESS pa = MmGetPhysicalAddress(device->CursorBuf);
+            device->CursorPhys = (ULONG)pa.QuadPart;
+            RtlZeroMemory(device->CursorBuf, 0x4000u);
+        }
+        gma900_sticky("cursor-buf", device->CursorPhys);
+    }
+
     return gma900_hw_finish(device);
 }
 
@@ -587,6 +604,10 @@ VOID gma900_hw_stop(GMA900_DEVICE *device)
     if (device->ScratchPage != NULL) {
         ExFreePoolWithTag(device->ScratchPage, GMA900_POOL_TAG);
         device->ScratchPage = NULL;
+    }
+    if (device->CursorBuf != NULL) {
+        MmFreeContiguousMemory(device->CursorBuf);
+        device->CursorBuf = NULL;
     }
     device->Simulated = FALSE;
     device->HardwareStarted = FALSE;

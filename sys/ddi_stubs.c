@@ -201,6 +201,12 @@ _Static_assert(offsetof(GMA900_ABI_DRIVERCAPS, ApertureSegmentCommitLimit) == 0x
                "DriverCaps.ApertureSegmentCommitLimit must be at +0x0C");
 _Static_assert(offsetof(GMA900_ABI_DRIVERCAPS, MaxOverlays) == 0x24,
                "DriverCaps.MaxOverlays must be at +0x24");
+_Static_assert(offsetof(GMA900_ABI_DRIVERCAPS, MaxPointerWidth) == 0x10,
+               "DriverCaps.MaxPointerWidth must be at +0x10");
+_Static_assert(offsetof(GMA900_ABI_DRIVERCAPS, MaxPointerHeight) == 0x14,
+               "DriverCaps.MaxPointerHeight must be at +0x14");
+_Static_assert(offsetof(GMA900_ABI_DRIVERCAPS, PointerCaps) == 0x18,
+               "DriverCaps.PointerCaps must be at +0x18");
 #endif /* __i386__ (the offsets above are x86-specific) */
 
 /* --- required at DxgkInitialize time ----------------------------------- */
@@ -390,6 +396,14 @@ NTSTATUS NTAPI DxgkDdiQueryAdapterInfo(PVOID hAdapter, PVOID pQueryAdapterInfo)
         if (output_size >= 0x0C) {
             *(unsigned long *)((char *)output + 0x08) = 0xFFFFUL;
         }
+        /* pointer caps: hardware cursor 64x64 (preview.73) - offsets from
+         * DXGK_DRIVERCAPS: MaxPointerWidth 0x10, MaxPointerHeight 0x14,
+         * PointerCaps 0x18 (Monochrome 1, Color 2). */
+        if (output_size >= 0x1C) {
+            *(unsigned long *)((char *)output + 0x10) = 64UL;
+            *(unsigned long *)((char *)output + 0x14) = 64UL;
+            *(unsigned long *)((char *)output + 0x18) = 3UL;
+        }
         /* ApertureSegmentCommitLimit (+0x0C): must be non-zero when an
          * aperture segment is reported - the size of that segment. */
         if (output_size >= 0x10) {
@@ -534,6 +548,7 @@ NTSTATUS NTAPI DxgkDdiSetVidPnSourceAddress(PVOID hAdapter,
         gma900_mmio_write(device, r[1], gttaddr);
 
         device->PlaneIndex = plane;
+        device->PipeIndex = (cntr & 0x01000000u) ? 1u : 0u;
         device->PlaneGttAddr = gttaddr;
         device->PlanePitch = pitch;
         gma900_sticky("disp-plane", plane);
@@ -1007,6 +1022,44 @@ static ULONG gma900_pending_count;
 static ULONG gma900_parg_dumped;
 static ULONG gma900_alist_dumped;
 
+static void gma900_fast_copy32(void *dst, const void *src, ULONG dwords)
+{
+#if defined(__i386__)
+    ULONG *d = (ULONG *)dst;
+    const ULONG *s = (const ULONG *)src;
+    ULONG c = dwords;
+    __asm__ __volatile__("cld\n\t"
+                         "rep movsl"
+                         : "+S"(s), "+D"(d), "+c"(c)
+                         :
+                         : "memory");
+#else
+    ULONG *d = (ULONG *)dst;
+    const ULONG *s = (const ULONG *)src;
+    while (dwords-- != 0u) {
+        *d++ = *s++;
+    }
+#endif
+}
+
+static void gma900_fast_fill32(ULONG *dst, ULONG dwords, ULONG value)
+{
+#if defined(__i386__)
+    ULONG *d = dst;
+    ULONG c = dwords;
+    ULONG v = value;
+    __asm__ __volatile__("cld\n\t"
+                         "rep stosl"
+                         : "+D"(d), "+c"(c)
+                         : "a"(v)
+                         : "memory");
+#else
+    while (dwords-- != 0u) {
+        *dst++ = value;
+    }
+#endif
+}
+
 static void gma900_copy_rect(PUCHAR dst, ULONG dw, ULONG dh, ULONG dpitch,
                              PUCHAR src, ULONG sw, ULONG sh, ULONG spitch,
                              int dx, int dy, int sx, int sy, int w, int h)
@@ -1057,11 +1110,11 @@ static void gma900_copy_rect_same(PUCHAR pix, ULONG w, ULONG h, ULONG pitch,
         dline = (volatile ULONG *)(pix + (ULONG)(dy + yy) * pitch + (ULONG)dx * 4);
         while (off < bytes) {
             ULONG chunk = bytes - off;
-            ULONG k, n;
+            ULONG n;
             if (chunk > sizeof(line)) chunk = (ULONG)sizeof(line);
             n = chunk / 4;
-            for (k = 0; k < n; k++) line[k] = sline[off / 4 + k];
-            for (k = 0; k < n; k++) dline[off / 4 + k] = line[k];
+            gma900_fast_copy32(line, (const void *)&sline[off / 4], n);
+            gma900_fast_copy32((void *)&dline[off / 4], line, n);
             off += chunk;
         }
     }
@@ -1076,11 +1129,10 @@ static void gma900_fill_rect(PUCHAR dst, ULONG dw, ULONG dh, ULONG dpitch,
     if (x1 > (int)dw) x1 = (int)dw;
     if (y1 > (int)dh) y1 = (int)dh;
     if (x0 >= x1 || y0 >= y1) return;
+    (void)x;
     for (y = y0; y < y1; y++) {
-        volatile PULONG line = (volatile PULONG)(dst + (ULONG)y * dpitch);
-        for (x = x0; x < x1; x++) {
-            line[x] = color;
-        }
+        gma900_fast_fill32((ULONG *)(dst + (ULONG)y * dpitch + (ULONG)x0 * 4),
+                           (ULONG)(x1 - x0), color);
     }
 }
 
@@ -1207,8 +1259,17 @@ static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk
                 gma900_sticky("src-mdl-ok", 0x10000 | src->MdlOffset);
             }
             if (n != 0) {
+                int reverse = 0;
+                if (same) {
+                    int ddy = (int)pk->DstTop - (int)pk->SrcTop;
+                    int ddx = (int)pk->DstLeft - (int)pk->SrcLeft;
+                    if (ddy > 0 || (ddy == 0 && ddx > 0)) {
+                        reverse = 1;
+                    }
+                }
                 for (i = 0; i < n; i++) {
-                    ULONG *r = subrects + i * 4;
+                    ULONG idx = reverse ? (n - 1 - i) : i;
+                    ULONG *r = subrects + idx * 4;
                     int dx = (int)r[0], dy = (int)r[1];
                     int w = (int)r[2] - dx, h = (int)r[3] - dy;
                     int sx = (int)pk->SrcLeft + (dx - (int)pk->DstLeft);
@@ -1823,8 +1884,157 @@ GMA900_STUB_2(DxgkDdiRenderKm)
 GMA900_STUB_2(DxgkDdiQueryVidPnHWCapability)
 
 GMA900_STUB_2_OK(DxgkDdiSetPalette)
-GMA900_STUB_2_OK(DxgkDdiSetPointerPosition)
-GMA900_STUB_2_OK(DxgkDdiSetPointerShape)
+/* ------------------------------------------------------------------ */
+/* preview.73: hardware cursor (Gen3, 64x64 ARGB, physical address)   */
+/* ------------------------------------------------------------------ */
+#define GMA900_CURACNTR 0x70080u
+#define GMA900_CURABASE 0x70084u
+#define GMA900_CURAPOS  0x70088u
+#define GMA900_CURBCNTR 0x700C0u
+#define GMA900_CURBBASE 0x700C4u
+#define GMA900_CURBPOS  0x700C8u
+#define GMA900_CURSOR_MODE_64_ARGB_AX 0x27u
+#define GMA900_CURSOR_PIPE_B (1u << 28)
+
+static void gma900_cursor_regs(GMA900_DEVICE *device, ULONG *cntr, ULONG *base,
+                               ULONG *pos)
+{
+    if (device->PipeIndex == 1u) {
+        *cntr = GMA900_CURBCNTR;
+        *base = GMA900_CURBBASE;
+        *pos = GMA900_CURBPOS;
+    } else {
+        *cntr = GMA900_CURACNTR;
+        *base = GMA900_CURABASE;
+        *pos = GMA900_CURAPOS;
+    }
+}
+
+static void gma900_cursor_flush(PVOID buf, ULONG bytes)
+{
+#if defined(__i386__)
+    PUCHAR p = (PUCHAR)buf;
+    ULONG i;
+    for (i = 0; i < bytes; i += 64u) {
+        __asm__ __volatile__("clflush (%0)" :: "r"(p + i) : "memory");
+    }
+#else
+    (void)buf;
+    (void)bytes;
+#endif
+}
+
+static ULONG gma900_cursor_mode(GMA900_DEVICE *device)
+{
+    return GMA900_CURSOR_MODE_64_ARGB_AX |
+           ((device->PipeIndex == 1u) ? GMA900_CURSOR_PIPE_B : 0u);
+}
+
+NTSTATUS NTAPI DxgkDdiSetPointerShape(PVOID hAdapter, PVOID pArg)
+{
+    GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
+    ULONG *a = (ULONG *)pArg;
+    ULONG flags, width, height, pitch, pixels;
+
+    if (a == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    /* DXGKARG_SETPOINTERSHAPE x86: Flags(0), Width(4), Height(8), Pitch(0xC),
+     * VidPnSourceId(0x10), pPixels(0x14), XHot(0x18), YHot(0x1C). */
+    flags = a[0];
+    width = a[1];
+    height = a[2];
+    pitch = a[3];
+    pixels = a[5];
+    gma900_sticky("ptr-shape-flags", flags);
+    gma900_sticky("ptr-shape-wh", (width << 16) | (height & 0xFFFFu));
+    if (device == NULL || device->CursorBuf == NULL) {
+        return STATUS_SUCCESS;
+    }
+    {
+        PUCHAR buf = (PUCHAR)device->CursorBuf;
+        ULONG y;
+        ULONG w = width, h = height;
+
+        RtlZeroMemory(buf, 0x4000u);
+        if (w > 64u) w = 64u;
+        if (h > 64u) h = 64u;
+        if ((flags & 2u /* Color */) && pixels != 0 && pitch != 0) {
+            PUCHAR src = (PUCHAR)(ULONG_PTR)pixels;
+            for (y = 0; y < h; y++) {
+                RtlCopyMemory(buf + y * 256u, src + y * pitch, w * 4u);
+            }
+        } else if ((flags & 1u /* Monochrome */) && pixels != 0 && pitch != 0) {
+            PUCHAR src = (PUCHAR)(ULONG_PTR)pixels;
+            ULONG andBytes = pitch * height;
+            for (y = 0; y < h; y++) {
+                ULONG x;
+                for (x = 0; x < w; x++) {
+                    int ab = (src[y * pitch + (x >> 3)] >> (7 - (x & 7))) & 1;
+                    int xb = (src[andBytes + y * pitch + (x >> 3)] >> (7 - (x & 7))) & 1;
+                    ULONG px = 0;
+                    if (ab) {
+                        px = xb ? 0xFFFFFFFFu : 0xFF000000u;
+                    }
+                    *(ULONG *)(buf + y * 256u + x * 4u) = px;
+                }
+            }
+        } else if ((flags & 4u /* MaskedColor */) && pixels != 0 && pitch != 0) {
+            PUCHAR src = (PUCHAR)(ULONG_PTR)pixels;
+            for (y = 0; y < h; y++) {
+                RtlCopyMemory(buf + y * 256u, src + y * pitch, w * 4u);
+            }
+        }
+        gma900_cursor_flush(buf, 0x4000u);
+        {
+            ULONG cntr, base, pos;
+            gma900_cursor_regs(device, &cntr, &base, &pos);
+            gma900_mmio_write(device, cntr, gma900_cursor_mode(device));
+            gma900_mmio_write(device, base, device->CursorPhys); /* arming */
+        }
+    }
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS NTAPI DxgkDdiSetPointerPosition(PVOID hAdapter, PVOID pArg)
+{
+    GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
+    ULONG *a = (ULONG *)pArg;
+    INT x, y;
+    ULONG flags;
+
+    if (a == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    /* DXGKARG_SETPOINTERPOSITION x86: VidPnSourceId(0), X(4), Y(8),
+     * Flags(0xC) - Visible bit 0. */
+    x = (INT)a[1];
+    y = (INT)a[2];
+    flags = a[3];
+    gma900_sticky("ptr-pos-flags", flags);
+    if (device == NULL || device->MmioBase == NULL) {
+        return STATUS_SUCCESS;
+    }
+    {
+        ULONG cntr, base, pos;
+
+        gma900_cursor_regs(device, &cntr, &base, &pos);
+        if (flags & 1u /* Visible */) {
+            ULONG ax = (x < 0) ? (ULONG)(-x) : (ULONG)x;
+            ULONG ay = (y < 0) ? (ULONG)(-y) : (ULONG)y;
+            ULONG posval = (ax & 0xFFFu) | ((x < 0) ? 0x8000u : 0u) |
+                           ((ay & 0xFFFu) << 16) |
+                           ((y < 0) ? 0x80000000u : 0u);
+            gma900_mmio_write(device, pos, posval);
+            gma900_mmio_write(device, cntr, gma900_cursor_mode(device));
+            gma900_mmio_write(device, base, device->CursorPhys);
+            gma900_sticky("ptr-pos-seen", posval);
+        } else {
+            gma900_mmio_write(device, cntr, 0u);
+        }
+    }
+    return STATUS_SUCCESS;
+}
 NTSTATUS NTAPI DxgkDdiCollectDbgInfo(PVOID hAdapter, PVOID pArg)
 {
     ULONG *a = (ULONG *)pArg;

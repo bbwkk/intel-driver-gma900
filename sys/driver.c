@@ -263,8 +263,8 @@ void gma900_trace_dump_registry(void)
                       (ULONG)((k + 1) * sizeof(WCHAR)));
     }
     {
-        static char rtext[512];
-        static WCHAR rwide[512];
+        static char rtext[1024];
+        static WCHAR rwide[1024];
         ULONG rlen = gma900_regs_format(rtext, (ULONG)sizeof(rtext));
         ULONG k;
         for (k = 0; k < rlen && k + 1 < (ULONG)(sizeof(rwide) / sizeof(rwide[0]));
@@ -487,7 +487,9 @@ static ULONG gma900_regs_format(char *out, ULONG cap)
         "DSPACNTR=%08x DSPAADDR=%08x DSPASTRIDE=%x DSPASIZE=%08x "
         "DSPBCNTR=%08x DSPBADDR=%08x DSPBSTRIDE=%x DSPBSIZE=%08x "
         "VGACNTRL=%08x PIPEACONF=%08x PIPEBCONF=%08x "
-        "DPLL_A=%08x DPLL_B=%08x\n",
+        "DPLL_A=%08x DPLL_B=%08x "
+        "HTOTAL_B=%08x HBLANK_B=%08x VTOTAL_B=%08x PIPESRC_B=%08x "
+        "PFIT_CTL=%08x PFIT_RATIO=%08x LVDS=%08x\n",
         (unsigned long)GMA900_RD(GMA900_DSPACNTR),
         (unsigned long)GMA900_RD(GMA900_DSPAADDR),
         (unsigned long)GMA900_RD(GMA900_DSPASTRIDE),
@@ -500,7 +502,14 @@ static ULONG gma900_regs_format(char *out, ULONG cap)
         (unsigned long)GMA900_RD(GMA900_PIPECONF_A),
         (unsigned long)GMA900_RD(GMA900_PIPECONF_B),
         (unsigned long)GMA900_RD(GMA900_DPLL_A),
-        (unsigned long)GMA900_RD(GMA900_DPLL_B));
+        (unsigned long)GMA900_RD(GMA900_DPLL_B),
+        (unsigned long)GMA900_RD(GMA900_HTOTAL_B),
+        (unsigned long)GMA900_RD(GMA900_HBLANK_B),
+        (unsigned long)GMA900_RD(GMA900_VTOTAL_B),
+        (unsigned long)GMA900_RD(GMA900_PIPESRC_B),
+        (unsigned long)GMA900_RD(GMA900_PFIT_CONTROL),
+        (unsigned long)GMA900_RD(0x61234u),
+        (unsigned long)GMA900_RD(GMA900_LVDS));
 }
 
 static const char *const gma900_ms_names[GMA900_MS_COUNT] = {
