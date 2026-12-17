@@ -13,13 +13,12 @@
 
 - `preview.44 … preview.61` — **закоммичены и запушены** (commit `33d4866`,
   точка отката перед preview.62).
-- **preview.64 — текущая сборка**: с preview.63 (правильный offset union в
-  `DXGKARGCB_NOTIFY_INTERRUPT_DATA`) BSOD 0x116 ушёл, но загрузка **зависает
-  на «Starting Windows»** (сеть при этом поднимается). Добавлен системный
-  поток, раз в 1 с пишущий кольцо трейса в `Gma900Trace` (REG_SZ), чтобы
-  читать трейс после зависания из безопасного режима:
-  `reg query HKLM\SYSTEM\CurrentControlSet\Services\gma900 /v Gma900Trace`.
-  Также трейс копируется в минидамп через `DxgkDdiCollectDbgInfo`
+- **preview.65 — текущая сборка**: Stage 1.5 — реальный вывод пикселей.
+  GTT (BAR3) + stolen-резерв 8 MiB, `BuildPagingBuffer` MAP/UNMAP,
+  Present-пакет → `DxgkDdiPatch` (blit через GMADR/WC), программирование
+  `DSPxCNTR/STRIDE/SIZE/BASE` + `VGACNTRL.bit31`, милстоуны DDI.
+  Трейс: `Gma900Trace` + `Gma900Milestones` (REG_SZ в ключе gma900, поток
+  раз в 1 с) и минидамп через `DxgkDdiCollectDbgInfo`
   (текст `#N S/V name=0x... irql=...`). Маркеры Gma900Stage/Gma900Hxx в hot
   DDI больше не обновляются.
 - Предыдущий результат (preview.61): BSOD `0x116`, Arg2 = gma900+0x3810 =
@@ -109,6 +108,29 @@ GetCaptureAddress 0x54, LogEtwEvent 0x58, ExcludeAdapterAccess 0x5C`.
   FlipInterval 0x4C, Flags 0x50, DmaBufferSegmentId 0x54,
   DmaBufferPhysicalAddress 0x58. Возврат NOT_SUPPORTED → бесконечная петля
   `Present` и зависание на «Starting Windows».
+- `DXGKARG_PATCH` (x86): hDevice/hContext 0x00, DmaBufferSegmentId 0x04,
+  DmaBufferPhysicalAddress 0x08 (8), pDmaBuffer 0x10, DmaBufferSize 0x14,
+  SubmissionStartOffset 0x18, SubmissionEndOffset 0x1C,
+  pDmaBufferPrivateData 0x20, PrivateDataSize 0x24, PrivStart 0x28, PrivEnd 0x2C,
+  pAllocationList 0x30, AllocationListSize 0x34, pPatchLocationList 0x38,
+  PatchLocationListSize 0x3C, PatchLocationListSubmissionStart 0x40,
+  PatchLocationListSubmissionLength 0x44, SubmissionFenceId 0x48, Flags 0x4C,
+  EngineOrdinal 0x50.  Первый аргумент DDI — hAdapter (device), у Present —
+  hContext (наш контекст).
+- `DXGK_ALLOCATIONLIST` (0x10): hDeviceSpecificAllocation 0x00 (наш
+  GMA900_ALLOC*), flags|SegmentId 0x04 (SegmentId — биты 1..5), PhysicalAddress
+  0x08 (8) — смещение в aperture-сегменте.  В Present на Win7 это поле —
+  union с `DXGK_PRESENTALLOCATIONINFO` (hDevAlloc, VA, PA, SegmentId; в нашем
+  Present используется только pDmaBuffer, так что форма не важна).
+- `DXGKARG_BUILDPAGINGBUFFER` union с 0x18: MapApertureSegment —
+  hDevice 0x18, hAllocation 0x1C (наш GMA900_ALLOC*), SegmentId 0x20,
+  OffsetInPages 0x24, NumberOfPages 0x28, pMdl 0x2C, Flags 0x30,
+  MdlOffset 0x34.  UnmapApertureSegment — hDevice 0x18, hAllocation 0x1C,
+  SegmentId 0x20, OffsetInPages 0x24, NumberOfPages 0x28, DummyPage 0x30 (8).
+- `DXGKARG_SETVIDPNSOURCEADDRESS` (x86): VidPnSourceId 0x00,
+  PrimarySegment 0x04, PrimaryAddress 0x08 (8), hAllocation 0x10,
+  ContextCount 0x14, Context[9] 0x18..0x3B, Flags 0x3C.
+  `DXGKARG_SETVIDPNSOURCEVISIBILITY`: VidPnSourceId 0, Visible 4.
 - `DXGKARG_SUBMITCOMMAND`: hDevice/hContext 0x00, DmaBufferSegmentId 0x04,
   DmaBufferPhysicalAddress 0x08, DmaBufferSize 0x10, …,
   **SubmissionFenceId 0x2C**, VidPnSourceId 0x30, FlipInterval 0x34, Flags 0x38,
@@ -302,7 +324,27 @@ not supported) → `Patch`/`SubmitCommand` → … → `SetPowerState`,
     defined(__i386__)`).
 25. Кольцо трейса на 128 записей мало: к моменту TDR ранние события
     (`Gma900IrqCount`, start-ok) уже вытеснены — в дампе был только хвост
-    #268..#395. Увеличить до 512 (или логировать milestones отдельно).
+    #268..#395. Сделано 256 + отдельные милстоуны (`Gma900Milestones`).
+26. **`KeWaitForSingleObject` ждёт объект (PKTHREAD/PVOID), НЕ HANDLE** из
+    `PsCreateSystemThread`. Передача handle → BSOD 0x7E/0x0A при StopDevice.
+    Канон: `ObReferenceObjectByHandle(h, THREAD_ALL_ACCESS, NULL, KernelMode,
+    &obj, NULL)` → `ZwClose(h)` → `KeWaitForSingleObject(obj, ...)` →
+    `ObDereferenceObject(obj)`.
+27. **Пиксели нельзя копировать в `DxgkDdiPresent`**: адреса аллокаций
+    финальные только в `DxgkDdiPatch`; память аллокаций даёт
+    `BuildPagingBuffer(MAP_APERTURE_SEGMENT=5)` (PMDL).
+28. **Display Engine Gen3 не снупит кэш CPU**: писать в primary через WC-окно
+    BAR2/GMADR (или clflush после WB-записи).
+29. **Gen3 GTT PTE**: `(pfn << 12) | 0x1`, биты 1..2 = 0 (uncached); после
+    записи — posting read DWORD из BAR3.
+30. **Aperture: первые 8 MiB — BIOS stolen / текущий фреймбуфер**; dxgmms1
+    отдаём остаток (`bar2.size - 0x800000`) с `CpuTranslatedAddress =
+    bar2.base + 0x800000`; при MAP/UNMAP/SetVidPnSourceAddress прибавлять
+    stolen (`stolen_pages`).
+31. **Плоскость LVDS на 915GM — Pipe B**; писать регистры активной плоскости
+    (DSPxCNTR/ADDR/STRIDE/SIZE, бит 24 = выбор трубы), `DSPxADDR` — последним
+    (arming write), `VGACNTRL` бит 31 = VGA_DISP_DISABLE; LVDS/ADPA/DPLL не
+    трогать (erratum #28).
 
 ---
 
@@ -330,7 +372,8 @@ not supported) → `Patch`/`SubmitCommand` → … → `SetPowerState`,
 | .61 | ZwFlushKey после каждого маркера | **BSOD 0x116** (медленно + маркеры всё равно не сохранялись) |
 | .62 | кольцевой трейс в .bss (без реестра в горячих DDI), CollectDbgInfo копирует трейс в дамп; fence-цепочка SynchronizeExecution→NotifyInterrupt+QueueDpc, DpcRoutine→NotifyDpc; PreemptCommand SUCCESS+preempted; CreateContext/DestroyContext; QueryAdapterInfo (32-бит DMA, MaxAllocationListSlotId=0xFFFF, CpuTranslatedAddress=BAR2, CommitLimit=Size); BuildPagingBuffer/Present пишут MI_NOOP и двигают pDmaBuffer; hal!KeGetCurrentIrql; опциональные overlay-DDI = NULL; лог CmResourceTypeInterrupt | **BSOD 0x116**, но трейс из дампа показал: submitCommand(fence=1, irql=2) и dpc(irql=2) **вызваны**; трейс до `#395`. Причина — сдвиг union в `DXGKARGCB_NOTIFY_INTERRUPT_DATA` (+0x04 вместо +0x08) |
 | .63 | `GMA900_ABI_NOTIFY_DATA` с явным padding (union 0x08) + _Static_assert на offsetof; PreferredSegment.SegmentId0=1; AllocationPriority=0x78000000; `ApertureSegmentCommitLimit`=размер сегмента; Size/CommitLimit сегмента из BAR2 (fallback 0x10000000) | **завис на «Starting Windows»** (сеть подключилась); BSOD 0x116 больше нет. В трейсе из реестра только `#0..#38` (дамп на StartDevice) — runtime-события не сбрасывались |
-| .64 | системный поток (PsCreateSystemThread + KeDelayExecutionThread) раз в 1 с дампит кольцо в `Gma900Trace`; кольцо 256 записей, буфер текста 8192 | собрано, установлено — результат ожидается |
+| .64 | системный поток (PsCreateSystemThread + KeDelayExecutionThread) раз в 1 с дампит кольцо в `Gma900Trace`; кольцо 256 записей, буфер текста 8192 | **завис на «Starting Windows»**; трейс показал живой цикл `present→patch→submitCommand(fence++)→dpc` (тысячи кадров) — ОС работает, экран не обновляется (Present = MI_NOOP) |
+| .65 | фикс `KeWaitForSingleObject` (объект потока через `ObReferenceObjectByHandle`, не HANDLE); BAR3/GTT маппинг + stolen 8 MiB; `BuildPagingBuffer` MAP/UNMAP GTT; `Present` пишет пакет → `Patch` выполняет blit через GMADR (WC); `SetVidPnSourceAddress/Visibility` программируют плоскость (DSPxCNTR/STRIDE/SIZE/BASE), VGACNTRL бит31; милстоуны DDI | собрано, установлено — результат ожидается |
 
 Дампы: `<share>/general/wdbg59.txt`, `wdbg60.txt` (артефакты cdb по
 minidump'ам `121726-22152-01.dmp`, `121726-22027-01.dmp` на ноутбуке),
