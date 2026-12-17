@@ -22,6 +22,133 @@
  * pointer.
  */
 #include "driver.h"
+#include <stddef.h>
+
+/* ------------------------------------------------------------------ */
+/* WDDM 1.1 x86 ABI mirrors + compile-time checks (preview.63)        */
+/* ------------------------------------------------------------------ */
+/*
+ * DXGKARGCB_NOTIFY_INTERRUPT_DATA contains CrtcVsync.PhysicalAddress
+ * (PHYSICAL_ADDRESS = LARGE_INTEGER, 8-byte aligned) in its union, so on
+ * x86 the union is 8-byte aligned: after InterruptType (+0x00) there are
+ * 4 bytes of padding and the union starts at +0x08.  preview.62 wrote
+ * SubmissionFenceId to +0x04; dxgkrnl then read fence 0 from +0x08 and
+ * timed out anyway (0x116).  dmp62.dmp trace: submitCommand fence=1 then
+ * dpc, then TDR.
+ */
+typedef struct _GMA900_ABI_NOTIFY_DATA {
+    ULONG InterruptType; /* 0x00 */
+    ULONG Pad0;          /* 0x04 */
+    union {
+        struct {
+            ULONG SubmissionFenceId; /* 0x08 */
+            ULONG NodeOrdinal;       /* 0x0C */
+            ULONG EngineOrdinal;     /* 0x10 */
+        } DmaCompleted;
+        struct {
+            ULONG PreemptionFenceId;    /* 0x08 */
+            ULONG LastCompletedFenceId; /* 0x0C */
+            ULONG NodeOrdinal;          /* 0x10 */
+            ULONG EngineOrdinal;        /* 0x14 */
+        } DmaPreempted;
+        struct {
+            ULONG FaultedFenceId; /* 0x08 */
+            ULONG Status;         /* 0x0C */
+            ULONG NodeOrdinal;    /* 0x10 */
+            ULONG EngineOrdinal;  /* 0x14 */
+        } DmaFaulted;
+        struct {
+            ULONG Reserved[16];
+        } Reserved;
+    } u;          /* 0x08 */
+    ULONG Flags;  /* 0x48 */
+} GMA900_ABI_NOTIFY_DATA;
+
+typedef struct _GMA900_ABI_SUBMITCOMMAND {
+    ULONG hDevice;                               /* 0x00 */
+    ULONG DmaBufferSegmentId;                    /* 0x04 */
+    unsigned long long DmaBufferPhysicalAddress; /* 0x08 */
+    ULONG DmaBufferSize;                         /* 0x10 */
+    ULONG SubmissionStartOffset;                 /* 0x14 */
+    ULONG EndOffset;                             /* 0x18 */
+    ULONG pDmaBufferPrivateData;                 /* 0x1C */
+    ULONG DmaBufferPrivateDataSize;              /* 0x20 */
+    ULONG PrivDataSubStart;                      /* 0x24 */
+    ULONG PrivDataSubEnd;                        /* 0x28 */
+    ULONG SubmissionFenceId;                     /* 0x2C */
+    ULONG VidPnSourceId;                         /* 0x30 */
+    ULONG FlipInterval;                          /* 0x34 */
+    ULONG Flags;                                 /* 0x38 */
+    ULONG EngineOrdinal;                         /* 0x3C */
+    ULONG DmaBufferVirtualAddress;               /* 0x40 */
+} GMA900_ABI_SUBMITCOMMAND;
+
+typedef struct _GMA900_ABI_SEGMENTDESCRIPTOR {
+    unsigned long long BaseAddress;          /* 0x00 */
+    unsigned long long CpuTranslatedAddress; /* 0x08 */
+    ULONG Size;                              /* 0x10 */
+    ULONG NbOfBanks;                         /* 0x14 */
+    void *pBankRangeTable;                   /* 0x18 */
+    ULONG CommitLimit;                       /* 0x1C */
+    ULONG Flags;                             /* 0x20 */
+} GMA900_ABI_SEGMENTDESCRIPTOR;
+
+typedef struct _GMA900_ABI_DRIVERCAPS {
+    unsigned long long HighestAcceptableAddress; /* 0x00 */
+    ULONG MaxAllocationListSlotId;               /* 0x08 */
+    ULONG ApertureSegmentCommitLimit;            /* 0x0C */
+    ULONG MaxPointerWidth;                       /* 0x10 */
+    ULONG MaxPointerHeight;                      /* 0x14 */
+    ULONG PointerCaps;                           /* 0x18 */
+    ULONG InterruptMessageNumber;                /* 0x1C */
+    ULONG NumberOfSwizzlingRanges;               /* 0x20 */
+    ULONG MaxOverlays;                           /* 0x24 */
+    ULONG GammaRampCaps;                         /* 0x28 */
+    ULONG PresentationCaps;                      /* 0x2C */
+    ULONG MaxQueuedFlipOnVSync;                  /* 0x30 */
+    ULONG FlipCaps;                              /* 0x34 */
+    ULONG SchedulingCaps;                        /* 0x38 */
+    ULONG MemoryManagementCaps;                  /* 0x3C */
+    ULONG GpuEngineTopology;                     /* 0x40 */
+    ULONG WDDMVersionHeader;                     /* 0x44 (WDK 7.1 header) */
+    ULONG VirtualAddressCaps[7];                 /* 0x48..0x63 */
+    ULONG DmaBufferCaps[40];                     /* 0x64..0x103 */
+} GMA900_ABI_DRIVERCAPS;
+
+#if defined(__i386__)
+_Static_assert(offsetof(GMA900_ABI_NOTIFY_DATA, u.DmaCompleted.SubmissionFenceId) == 0x08,
+               "DmaCompleted.SubmissionFenceId must be at +0x08");
+_Static_assert(offsetof(GMA900_ABI_NOTIFY_DATA, u.DmaCompleted.NodeOrdinal) == 0x0C,
+               "DmaCompleted.NodeOrdinal must be at +0x0C");
+_Static_assert(offsetof(GMA900_ABI_NOTIFY_DATA, u.DmaCompleted.EngineOrdinal) == 0x10,
+               "DmaCompleted.EngineOrdinal must be at +0x10");
+_Static_assert(offsetof(GMA900_ABI_NOTIFY_DATA, u.DmaPreempted.PreemptionFenceId) == 0x08,
+               "DmaPreempted.PreemptionFenceId must be at +0x08");
+_Static_assert(offsetof(GMA900_ABI_NOTIFY_DATA, u.DmaPreempted.LastCompletedFenceId) == 0x0C,
+               "DmaPreempted.LastCompletedFenceId must be at +0x0C");
+_Static_assert(offsetof(GMA900_ABI_NOTIFY_DATA, u.DmaPreempted.NodeOrdinal) == 0x10,
+               "DmaPreempted.NodeOrdinal must be at +0x10");
+_Static_assert(offsetof(GMA900_ABI_NOTIFY_DATA, u.DmaPreempted.EngineOrdinal) == 0x14,
+               "DmaPreempted.EngineOrdinal must be at +0x14");
+_Static_assert(offsetof(GMA900_ABI_SUBMITCOMMAND, DmaBufferPhysicalAddress) == 0x08,
+               "SubmitCommand.DmaBufferPhysicalAddress must be at +0x08");
+_Static_assert(offsetof(GMA900_ABI_SUBMITCOMMAND, SubmissionFenceId) == 0x2C,
+               "SubmitCommand.SubmissionFenceId must be at +0x2C");
+_Static_assert(offsetof(GMA900_ABI_SEGMENTDESCRIPTOR, CpuTranslatedAddress) == 0x08,
+               "SegmentDescriptor.CpuTranslatedAddress must be at +0x08");
+_Static_assert(offsetof(GMA900_ABI_SEGMENTDESCRIPTOR, Size) == 0x10,
+               "SegmentDescriptor.Size must be at +0x10");
+_Static_assert(offsetof(GMA900_ABI_SEGMENTDESCRIPTOR, CommitLimit) == 0x1C,
+               "SegmentDescriptor.CommitLimit must be at +0x1C");
+_Static_assert(offsetof(GMA900_ABI_SEGMENTDESCRIPTOR, Flags) == 0x20,
+               "SegmentDescriptor.Flags must be at +0x20");
+_Static_assert(offsetof(GMA900_ABI_DRIVERCAPS, MaxAllocationListSlotId) == 0x08,
+               "DriverCaps.MaxAllocationListSlotId must be at +0x08");
+_Static_assert(offsetof(GMA900_ABI_DRIVERCAPS, ApertureSegmentCommitLimit) == 0x0C,
+               "DriverCaps.ApertureSegmentCommitLimit must be at +0x0C");
+_Static_assert(offsetof(GMA900_ABI_DRIVERCAPS, MaxOverlays) == 0x24,
+               "DriverCaps.MaxOverlays must be at +0x24");
+#endif /* __i386__ (the offsets above are x86-specific) */
 
 /* --- required at DxgkInitialize time ----------------------------------- */
 
@@ -163,8 +290,13 @@ NTSTATUS NTAPI DxgkDdiQueryAdapterInfo(PVOID hAdapter, PVOID pQueryAdapterInfo)
         {
             GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
             unsigned long long bar2_base = 0;
+            unsigned long long bar2_size = 0;
             if (device != NULL) {
                 bar2_base = device->bars.bar[2].base;
+                bar2_size = device->bars.bar[2].size;
+            }
+            if (bar2_size == 0) {
+                bar2_size = 0x10000000ULL; /* fallback: 256 MiB */
             }
             seg = (GMA900_SEGMENTDESCRIPTOR *)qs->pSegmentDescriptor;
             RtlZeroMemory(seg, sizeof(*seg));
@@ -176,7 +308,7 @@ NTSTATUS NTAPI DxgkDdiQueryAdapterInfo(PVOID hAdapter, PVOID pQueryAdapterInfo)
              * manager needs both (audit 2026-12-17). */
             seg->BaseAddress = 0;
             seg->CpuTranslatedAddress = bar2_base;
-            seg->Size = 256UL * 1024UL * 1024UL;
+            seg->Size = (ULONG)bar2_size;
             seg->CommitLimit = seg->Size;
             seg->Flags = 0x00000005UL; /* Aperture | CpuVisible */
             gma900_mark_value("Gma900SegBaseHi", (ULONG)(bar2_base >> 32));
@@ -203,6 +335,19 @@ NTSTATUS NTAPI DxgkDdiQueryAdapterInfo(PVOID hAdapter, PVOID pQueryAdapterInfo)
          * Offsets from DXGK_DRIVERCAPS (WDK 7.1 x86): 0x08. */
         if (output_size >= 0x0C) {
             *(unsigned long *)((char *)output + 0x08) = 0xFFFFUL;
+        }
+        /* ApertureSegmentCommitLimit (+0x0C): must be non-zero when an
+         * aperture segment is reported - the size of that segment. */
+        if (output_size >= 0x10) {
+            GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
+            unsigned long long segsize = 0;
+            if (device != NULL) {
+                segsize = device->bars.bar[2].size;
+            }
+            if (segsize == 0) {
+                segsize = 0x10000000ULL; /* fallback: 256 MiB */
+            }
+            *(unsigned long *)((char *)output + 0x0C) = (ULONG)segsize;
         }
         /*
          * WDDMVersion.  dxgkrnl (FUN_0006bcde) reads the dword at offset
@@ -504,13 +649,16 @@ NTSTATUS NTAPI DxgkDdiCreateAllocation(PVOID hAdapter, PVOID pArg)
 
         info[0x0C / 4] = size; /* Size */
         info[0x10 / 4] = size; /* PitchAlignedSize */
-        info[0x18 / 4] = 0;    /* PreferredSegment: segment 0 */
-        info[0x1C / 4] = 1;    /* SupportedReadSegmentSet: segment 0 */
-        info[0x20 / 4] = 1;    /* SupportedWriteSegmentSet: segment 0 */
-        info[0x24 / 4] = 1;    /* EvictionSegmentSet: segment 0 */
+        /* Segment ids are 1-based: our only segment is segment 1, so
+         * PreferredSegment.SegmentId0 = 1 and bit 0 of the segment-set
+         * masks is set (1 << (1 - 1)). */
+        info[0x18 / 4] = 1;    /* PreferredSegment.SegmentId0 = 1 */
+        info[0x1C / 4] = 1;    /* SupportedReadSegmentSet: segment 1 */
+        info[0x20 / 4] = 1;    /* SupportedWriteSegmentSet: segment 1 */
+        info[0x24 / 4] = 1;    /* EvictionSegmentSet: segment 1 */
         info[0x2C / 4] = (ULONG)(ULONG_PTR)al; /* hAllocation */
         info[0x30 / 4] = 1;    /* Flags.CpuVisible */
-        info[0x38 / 4] = 0;    /* AllocationPriority */
+        info[0x38 / 4] = 0x78000000UL; /* D3DDDI_ALLOCATIONPRIORITY_NORMAL */
     }
     return STATUS_SUCCESS;
 }
@@ -677,7 +825,7 @@ static ULONG gma900_last_fence;
 
 typedef struct _GMA900_SYNC_NOTIFY {
     GMA900_DEVICE *device;
-    ULONG notify[18]; /* DXGKARGCB_NOTIFY_INTERRUPT_DATA, 72 bytes */
+    GMA900_ABI_NOTIFY_DATA notify; /* 8-byte aligned union, 0x50 bytes */
 } GMA900_SYNC_NOTIFY;
 
 /* Runs at DIRQL inside DxgkCbSynchronizeExecution. */
@@ -688,7 +836,7 @@ static BOOLEAN NTAPI gma900_sync_notify_cb(PVOID ctx)
     if (s->device->Interface.DxgkCbNotifyInterrupt != NULL) {
         ((GMA900_CB_NOTIFY_INTERRUPT)
              s->device->Interface.DxgkCbNotifyInterrupt)(
-            s->device->DxgkDeviceHandle, s->notify);
+            s->device->DxgkDeviceHandle, &s->notify);
     }
     if (s->device->Interface.DxgkCbQueueDpc != NULL) {
         ((GMA900_CB_QUEUE_DPC)s->device->Interface.DxgkCbQueueDpc)(
@@ -707,7 +855,8 @@ static BOOLEAN NTAPI gma900_sync_notify_cb(PVOID ctx)
  * If the adapter has no interrupt object (e.g. a VM without an IRQ line),
  * DxgkCbSynchronizeExecution fails; fall back to the direct calls.
  */
-static void gma900_notify_device(GMA900_DEVICE *device, ULONG *notify)
+static void gma900_notify_device(GMA900_DEVICE *device,
+                                 GMA900_ABI_NOTIFY_DATA *notify)
 {
     if (device == NULL) {
         return;
@@ -717,7 +866,7 @@ static void gma900_notify_device(GMA900_DEVICE *device, ULONG *notify)
         GMA900_SYNC_NOTIFY s;
         BOOLEAN retv = FALSE;
         s.device = device;
-        RtlCopyMemory(s.notify, notify, sizeof(s.notify));
+        RtlCopyMemory(&s.notify, notify, sizeof(s.notify));
         if (NT_SUCCESS(((GMA900_CB_SYNC_EXEC)
                 device->Interface.DxgkCbSynchronizeExecution)(
                 device->DxgkDeviceHandle, gma900_sync_notify_cb, &s, 0,
@@ -740,7 +889,7 @@ NTSTATUS NTAPI DxgkDdiSubmitCommand(PVOID hAdapter, PVOID pArg)
     GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
     ULONG *a = (ULONG *)pArg;
     ULONG fence;
-    ULONG notify[18];
+    GMA900_ABI_NOTIFY_DATA notify;
 
     if (a == NULL) {
         return STATUS_INVALID_PARAMETER;
@@ -751,12 +900,12 @@ NTSTATUS NTAPI DxgkDdiSubmitCommand(PVOID hAdapter, PVOID pArg)
     fence = a[0x2C / 4];
     gma900_last_fence = fence;
     gma900_trace_push(1, "submitCommand", fence);
-    RtlZeroMemory(notify, sizeof(notify));
-    notify[0] = 1;     /* DXGK_INTERRUPT_DMA_COMPLETED */
-    notify[1] = fence; /* DmaCompleted.SubmissionFenceId */
-    notify[2] = 0;     /* NodeOrdinal */
-    notify[3] = 0;     /* EngineOrdinal */
-    gma900_notify_device(device, notify);
+    RtlZeroMemory(&notify, sizeof(notify));
+    notify.InterruptType = 1; /* DXGK_INTERRUPT_DMA_COMPLETED */
+    notify.u.DmaCompleted.SubmissionFenceId = fence; /* +0x08, not +0x04! */
+    notify.u.DmaCompleted.NodeOrdinal = 0;           /* +0x0C */
+    notify.u.DmaCompleted.EngineOrdinal = 0;         /* +0x10 */
+    gma900_notify_device(device, &notify);
     return STATUS_SUCCESS;
 }
 
@@ -764,7 +913,7 @@ NTSTATUS NTAPI DxgkDdiPreemptCommand(PVOID hAdapter, PVOID pArg)
 {
     GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
     ULONG *a = (ULONG *)pArg;
-    ULONG notify[18];
+    GMA900_ABI_NOTIFY_DATA notify;
 
     if (a == NULL) {
         return STATUS_INVALID_PARAMETER;
@@ -774,13 +923,13 @@ NTSTATUS NTAPI DxgkDdiPreemptCommand(PVOID hAdapter, PVOID pArg)
      * DXGK_INTERRUPT_DMA_PREEMPTED (audit; returning NOT_SUPPORTED gives
      * 0x119 VIDEO_SCHEDULER_INTERNAL_ERROR). */
     gma900_trace_push(1, "preemptCommand", a[0]);
-    RtlZeroMemory(notify, sizeof(notify));
-    notify[0] = 2;                    /* DXGK_INTERRUPT_DMA_PREEMPTED */
-    notify[1] = a[0];                 /* PreemptionFenceId */
-    notify[2] = gma900_last_fence;    /* LastCompletedFenceId */
-    notify[3] = a[1];                 /* NodeOrdinal */
-    notify[4] = a[2];                 /* EngineOrdinal */
-    gma900_notify_device(device, notify);
+    RtlZeroMemory(&notify, sizeof(notify));
+    notify.InterruptType = 2; /* DXGK_INTERRUPT_DMA_PREEMPTED */
+    notify.u.DmaPreempted.PreemptionFenceId = a[0];     /* +0x08 */
+    notify.u.DmaPreempted.LastCompletedFenceId = gma900_last_fence; /* +0x0C */
+    notify.u.DmaPreempted.NodeOrdinal = a[1];           /* +0x10 */
+    notify.u.DmaPreempted.EngineOrdinal = a[2];         /* +0x14 */
+    gma900_notify_device(device, &notify);
     return STATUS_SUCCESS;
 }
 NTSTATUS NTAPI DxgkDdiBuildPagingBuffer(PVOID hAdapter, PVOID pArg)

@@ -13,11 +13,13 @@
 
 - `preview.44 … preview.61` — **закоммичены и запушены** (commit `33d4866`,
   точка отката перед preview.62).
-- **preview.62 — текущая сборка**: исправления по аудиту 2026-12-17 (см. §5,
-  таблицу §4). Тесты: читать трейс из `Gma900Trace` (REG_SZ в служебном ключе
-  gma900; пишется на холодных путях SetPowerState/StopDevice) и из минидампа
-  через `DxgkDdiCollectDbgInfo`. Маркеры Gma900Stage/Gma900Hxx больше НЕ
-  обновляются в hot DDI.
+- **preview.63 — текущая сборка**: исправлен сдвиг union в
+  `DXGKARGCB_NOTIFY_INTERRUPT_DATA` (fence-цепочка теперь читается dxgkrnl
+  правильно) + PreferredSegment=1, ApertureSegmentCommitLimit, сегмент из
+  BAR2, `_Static_assert` ABI. Тесты: трейс — `Gma900Trace` (REG_SZ в служебном
+  ключе gma900, холодные пути SetPowerState/StopDevice) и в минидампе через
+  `DxgkDdiCollectDbgInfo` (текст `#N S/V name=0x... irql=...`). Маркеры
+  Gma900Stage/Gma900Hxx в hot DDI больше не обновляются.
 - Предыдущий результат (preview.61): BSOD `0x116`, Arg2 = gma900+0x3810 =
   DxgkDdiCollectDbgInfo; причина — незавершённые fence (см. §3).
 - Последний «живой» прогресс (preview.58): дошли до **`DxgkDdiPresent`** —
@@ -111,11 +113,17 @@ GetCaptureAddress 0x54, LogEtwEvent 0x58, ExcludeAdapterAccess 0x5C`.
   EngineOrdinal 0x3C, DmaBufferVirtualAddress 0x40. IRQL = DISPATCH_LEVEL.
 - `DXGKARG_QUERYCURRENTFENCE`: CurrentFence 0x00, NodeOrdinal 0x04,
   EngineOrdinal 0x08.
-- `DXGKARGCB_NOTIFY_INTERRUPT_DATA` (72 байта): InterruptType 0x00
-  (1=DMA_COMPLETED, 2=DMA_PREEMPTED, 3=CRTC_VSYNC, 4=DMA_FAULTED), union 0x04,
-  Flags в конце. DmaCompleted {SubmissionFenceId, NodeOrdinal, EngineOrdinal};
-  DmaPreempted {PreemptionFenceId, LastCompletedFenceId, NodeOrdinal,
-  EngineOrdinal}.
+- `DXGKARGCB_NOTIFY_INTERRUPT_DATA` (0x4C байт на x86; union **8-байтово
+  выровнен** из-за `CrtcVsync.PhysicalAddress` = PHYSICAL_ADDRESS/LARGE_INTEGER
+  → после InterruptType идёт 4 байта padding!): InterruptType 0x00
+  (1=DMA_COMPLETED, 2=DMA_PREEMPTED, 3=CRTC_VSYNC, 4=DMA_FAULTED),
+  **union 0x08**, Flags 0x48.
+  DmaCompleted {SubmissionFenceId 0x08, NodeOrdinal 0x0C, EngineOrdinal 0x10};
+  DmaPreempted {PreemptionFenceId 0x08, LastCompletedFenceId 0x0C,
+  NodeOrdinal 0x10, EngineOrdinal 0x14}.
+  **Не собирать это как плоский массив `ULONG notify[18]` со смещением 4** —
+  preview.62 записал fence в +0x04, dxgkrnl читал 0 из +0x08 → TDR (0x116)
+  сохранялся (см. §3, п.24).
 - `DXGKARG_COLLECTDBGINFO`: Reason 0x00, pBuffer 0x04, BufferSize 0x08,
   pExtension 0x0C.
 - `DXGKARG_CREATECONTEXT`: hContext 0x00, NodeOrdinal 0x04, EngineAffinity 0x08,
@@ -282,6 +290,17 @@ not supported) → `Patch`/`SubmitCommand` → … → `SetPowerState`,
     `CommitLimit` = Size (и `ApertureSegmentCommitLimit` в DRIVERCAPS).
 23. **`MmMapIoSpace(BAR2)` на 256 MiB** на x86 может съесть System PTE —
     маппить рабочее окно (8–16 MiB).
+24. **`DXGKARGCB_NOTIFY_INTERRUPT_DATA` — union на +0x08, не +0x04** (x86):
+    в union есть `CrtcVsync.PhysicalAddress` (PHYSICAL_ADDRESS — 8-байтовое
+    выравнивание), поэтому после InterruptType — 4 байта padding. Плоский
+    `ULONG notify[18]` с fence по +0x04 → dxgkrnl видит SubmissionFenceId=0
+    из +0x08 → TDR/0x116, даже когда NotifyInterrupt+QueueDpc+NotifyDpc
+    работают. Проверять все ручные структуры через `_Static_assert(offsetof)`
+    (x86-only — для x64 размеры указателей другие, оборачивать `#if
+    defined(__i386__)`).
+25. Кольцо трейса на 128 записей мало: к моменту TDR ранние события
+    (`Gma900IrqCount`, start-ok) уже вытеснены — в дампе был только хвост
+    #268..#395. Увеличить до 512 (или логировать milestones отдельно).
 
 ---
 
@@ -307,7 +326,8 @@ not supported) → `Patch`/`SubmitCommand` → … → `SetPowerState`,
 | .59 | Present/Patch/SubmitCommand=SUCCESS (без fence) | **BSOD 0x116** (TDR) |
 | .60 | NotifyInterrupt + QueryCurrentFence | **BSOD 0x116** (та же сигнатура: нет QueueDpc/NotifyDpc) |
 | .61 | ZwFlushKey после каждого маркера | **BSOD 0x116** (медленно + маркеры всё равно не сохранялись) |
-| .62 | кольцевой трейс в .bss (без реестра в горячих DDI), CollectDbgInfo копирует трейс в дамп; fence-цепочка SynchronizeExecution→NotifyInterrupt+QueueDpc, DpcRoutine→NotifyDpc; PreemptCommand SUCCESS+preempted; CreateContext/DestroyContext; QueryAdapterInfo (32-бит DMA, MaxAllocationListSlotId=0xFFFF, CpuTranslatedAddress=BAR2, CommitLimit=Size); BuildPagingBuffer/Present пишут MI_NOOP и двигают pDmaBuffer; hal!KeGetCurrentIrql; опциональные overlay-DDI = NULL; лог CmResourceTypeInterrupt | собрано, установлено — результат ожидается |
+| .62 | кольцевой трейс в .bss (без реестра в горячих DDI), CollectDbgInfo копирует трейс в дамп; fence-цепочка SynchronizeExecution→NotifyInterrupt+QueueDpc, DpcRoutine→NotifyDpc; PreemptCommand SUCCESS+preempted; CreateContext/DestroyContext; QueryAdapterInfo (32-бит DMA, MaxAllocationListSlotId=0xFFFF, CpuTranslatedAddress=BAR2, CommitLimit=Size); BuildPagingBuffer/Present пишут MI_NOOP и двигают pDmaBuffer; hal!KeGetCurrentIrql; опциональные overlay-DDI = NULL; лог CmResourceTypeInterrupt | **BSOD 0x116**, но трейс из дампа показал: submitCommand(fence=1, irql=2) и dpc(irql=2) **вызваны**; трейс до `#395`. Причина — сдвиг union в `DXGKARGCB_NOTIFY_INTERRUPT_DATA` (+0x04 вместо +0x08) |
+| .63 | `GMA900_ABI_NOTIFY_DATA` с явным padding (union 0x08) + _Static_assert на offsetof; PreferredSegment.SegmentId0=1; AllocationPriority=0x78000000; `ApertureSegmentCommitLimit`=размер сегмента; Size/CommitLimit сегмента из BAR2 (fallback 0x10000000) | собрано, установлено — результат ожидается |
 
 Дампы: `<share>/general/wdbg59.txt`, `wdbg60.txt` (артефакты cdb по
 minidump'ам `121726-22152-01.dmp`, `121726-22027-01.dmp` на ноутбуке),
