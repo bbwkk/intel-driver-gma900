@@ -218,6 +218,8 @@ _Static_assert(offsetof(GMA900_ABI_DRIVERCAPS, MaxPointerHeight) == 0x14,
                "DriverCaps.MaxPointerHeight must be at +0x14");
 _Static_assert(offsetof(GMA900_ABI_DRIVERCAPS, PointerCaps) == 0x18,
                "DriverCaps.PointerCaps must be at +0x18");
+_Static_assert(offsetof(GMA900_ABI_DRIVERCAPS, FlipCaps) == 0x34,
+               "DriverCaps.FlipCaps must be at +0x34");
 #endif /* __i386__ (the offsets above are x86-specific) */
 
 /* --- required at DxgkInitialize time ----------------------------------- */
@@ -253,12 +255,17 @@ BOOLEAN NTAPI DxgkDdiInterruptRoutine(PVOID hAdapter, ULONG MessageNumber)
             return FALSE; /* not ours: shared IRQ line */
         }
         ps = mmio[pipestat_reg / 4];
-        if ((ps & 0x2u) == 0u) { /* PIPE_VBLANK_INTERRUPT_STATUS */
-            return FALSE;
-        }
-        /* write-1-to-clear the status bit, keep the enable bits */
-        mmio[pipestat_reg / 4] = ps | 0x2u;
+        /* preview.77: even if the VBlank bit is not the one that fired (FIFO
+         * underrun or another pipe status), clear ALL status bits and the
+         * IIR bit - a level-triggered PCI line would otherwise re-enter the
+         * ISR forever.  Writing the value back is W1C for [15:0]; the enable
+         * bits in [31:16] are preserved. */
+        mmio[pipestat_reg / 4] = ps;
         mmio[0x020A4u / 4] = event_bit; /* IIR W1C */
+        (void)mmio[0x020A4u / 4];       /* posting readback */
+        if ((ps & 0x2u) == 0u) {
+            return TRUE; /* acknowledged, no vblank event */
+        }
     }
     device->VsyncCount++;
     RtlZeroMemory(&notify, sizeof(notify));
@@ -452,6 +459,10 @@ NTSTATUS NTAPI DxgkDdiQueryAdapterInfo(PVOID hAdapter, PVOID pQueryAdapterInfo)
             *(unsigned long *)((char *)output + 0x10) = 64UL;
             *(unsigned long *)((char *)output + 0x14) = 64UL;
             *(unsigned long *)((char *)output + 0x18) = 3UL;
+        }
+        /* preview.77: FlipCaps (0x34): FlipOnVSyncMmIo = bit 1 */
+        if (output_size >= 0x38) {
+            *(unsigned long *)((char *)output + 0x34) = 2UL;
         }
         /* ApertureSegmentCommitLimit (+0x0C): must be non-zero when an
          * aperture segment is reported - the size of that segment. */
@@ -819,6 +830,19 @@ typedef struct _GMA900_STD_ALLOC_INFO {
     ULONG Pitch;
 } GMA900_STD_ALLOC_INFO;
 
+/* preview.77: allocation private data produced by our D3D9Ex UMD
+ * (gma900umd.dll).  Usage: 1 render target, 2 texture, 3 vertex buffer,
+ * 4 shared surface. */
+typedef struct _GMA900_UMD_ALLOC_PRIV {
+    ULONG Magic;   /* 'UMLA' */
+    ULONG Width;
+    ULONG Height;
+    ULONG Pitch;
+    ULONG Format;
+    ULONG Usage;
+} GMA900_UMD_ALLOC_PRIV;
+#define GMA900_UMD_ALLOC_MAGIC 0x414C4D55u /* 'UMLA' */
+
 
 /*
  * DxgkDdiCreateAllocation - WDDM 1.0/1.1 layout of DXGKARG_CREATEALLOCATION:
@@ -864,7 +888,16 @@ NTSTATUS NTAPI DxgkDdiCreateAllocation(PVOID hAdapter, PVOID pArg)
         ULONG width = 0, height = 0, format = 0, pitch = 0, size, type = 0;
         GMA900_ALLOC *al;
 
-        if (ppriv != NULL && psize >= sizeof(GMA900_STD_ALLOC_INFO)) {
+        if (ppriv != NULL && psize >= sizeof(GMA900_UMD_ALLOC_PRIV) &&
+            ppriv[0] == GMA900_UMD_ALLOC_MAGIC) {
+            GMA900_UMD_ALLOC_PRIV *up = (GMA900_UMD_ALLOC_PRIV *)ppriv;
+            width = up->Width;
+            height = up->Height;
+            format = up->Format;
+            pitch = up->Pitch;
+            type = 5; /* UMD allocation */
+            gma900_sticky("umd-alloc-usage", up->Usage);
+        } else if (ppriv != NULL && psize >= sizeof(GMA900_STD_ALLOC_INFO)) {
             GMA900_STD_ALLOC_INFO *si = (GMA900_STD_ALLOC_INFO *)ppriv;
             width = si->Width;
             height = si->Height;
@@ -1437,6 +1470,18 @@ static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk
                 }
             }
         }
+        if (pk->Flags & 4 /* Flip */) {
+            /* preview.77: flip = point the active plane at the destination
+             * allocation (MMIO, arming write to DSPxADDR) */
+            ULONG flip_addr = device->StolenSize + dstAddr;
+            if (device->PlaneIndex == 1u) {
+                gma900_mmio_write(device, GMA900_DSPBADDR, flip_addr);
+            } else {
+                gma900_mmio_write(device, GMA900_DSPAADDR, flip_addr);
+            }
+            device->PlaneGttAddr = flip_addr;
+            gma900_sticky("flip", flip_addr);
+        }
         /* posting readback: flushes the write-combining buffer to memory */
         (void)*(volatile ULONG *)(dstPix + (ULONG)(dst->Height - 1) * dstPitch);
         if (gma900_present_seen <= 2) {
@@ -1856,7 +1901,56 @@ NTSTATUS NTAPI DxgkDdiCreateContext(PVOID hDevice, PVOID pArg)
     gma900_trace_push(1, "createContext", a[1]);
     return STATUS_SUCCESS;
 }
-GMA900_STUB_2(DxgkDdiRender)
+NTSTATUS NTAPI DxgkDdiRender(PVOID hContext, PVOID pArg)
+{
+    ULONG *a = (ULONG *)pArg;
+    ULONG *cmd;
+    ULONG cmd_len;
+    ULONG *dma;
+    ULONG dma_size;
+    ULONG *pl_in, *pl_out;
+    ULONG in_size, out_size;
+
+    UNREFERENCED_PARAMETER(hContext);
+    if (a == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    /*
+     * DXGKARG_RENDER x86: pCommand(0), CommandLength(4), pDmaBuffer(8),
+     * DmaSize(0xC), pDmaBufferPrivateData(0x10), size(0x14),
+     * pAllocationList(0x18), AllocationListSize(0x1C),
+     * pPatchLocationListIn(0x20), PatchLocationListInSize(0x24),
+     * pPatchLocationListOut(0x28), PatchLocationListOutSize(0x2C),
+     * MultipassOffset(0x30), DmaBufferSegmentId(0x34),
+     * DmaBufferPhysicalAddress(0x38).
+     * preview.77: forward the UMD command stream into the DMA buffer and
+     * copy the patch-location list from input to output; execution is a
+     * no-op until the software renderer is wired in.
+     */
+    cmd = (ULONG *)(ULONG_PTR)a[0];
+    cmd_len = a[1];
+    dma = (ULONG *)(ULONG_PTR)a[2];
+    dma_size = a[3];
+    pl_in = (ULONG *)(ULONG_PTR)a[8];
+    in_size = a[9];
+    pl_out = (ULONG *)(ULONG_PTR)a[10];
+    out_size = a[11];
+    gma900_sticky_max("render-bytes", cmd_len);
+    if (cmd == NULL || cmd_len == 0 || dma == NULL || cmd_len > dma_size) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    RtlCopyMemory(dma, cmd, cmd_len);
+    a[2] = (ULONG)(ULONG_PTR)((PUCHAR)dma + cmd_len);
+    if (pl_in != NULL && pl_out != NULL && in_size != 0 && out_size != 0) {
+        ULONG bytes = in_size < out_size ? in_size : out_size;
+        bytes -= bytes % 0x18u;
+        if (bytes != 0) {
+            RtlCopyMemory(pl_out, pl_in, bytes);
+            a[10] = (ULONG)(ULONG_PTR)((PUCHAR)pl_out + bytes);
+        }
+    }
+    return STATUS_SUCCESS;
+}
 NTSTATUS NTAPI DxgkDdiPresent(PVOID hContext, PVOID pArg)
 {
     ULONG *a = (ULONG *)pArg;
@@ -2238,6 +2332,31 @@ NTSTATUS NTAPI DxgkDdiDestroyContext(PVOID hContext)
 }
 GMA900_STUB_1_OK(DxgkDdiDestroyOverlay)
 
+typedef struct _GMA900_IRQ_SYNC {
+    GMA900_DEVICE *device;
+    ULONG event_bit;
+    ULONG pipestat_reg;
+    ULONG enable;
+} GMA900_IRQ_SYNC;
+
+static BOOLEAN NTAPI gma900_sync_irq_cb(PVOID ctx)
+{
+    GMA900_IRQ_SYNC *s = (GMA900_IRQ_SYNC *)ctx;
+    volatile ULONG *mmio = (volatile ULONG *)s->device->MmioBase;
+
+    if (s->enable) {
+        mmio[0x020A4u / 4] = s->event_bit;   /* clear stale IIR (W1C) */
+        mmio[s->pipestat_reg / 4] |= 0x20002u;
+        mmio[0x020A8u / 4] &= ~s->event_bit; /* unmask */
+        mmio[0x020A0u / 4] |= s->event_bit;  /* enable */
+    } else {
+        mmio[0x020A8u / 4] |= s->event_bit;  /* mask */
+        mmio[0x020A0u / 4] &= ~s->event_bit; /* disable */
+        mmio[s->pipestat_reg / 4] &= ~0x20000u;
+    }
+    return TRUE;
+}
+
 NTSTATUS NTAPI DxgkDdiControlInterrupt(PVOID a, ULONG InterruptType,
                                        BOOLEAN EnableInterrupt)
 {
@@ -2256,20 +2375,26 @@ NTSTATUS NTAPI DxgkDdiControlInterrupt(PVOID a, ULONG InterruptType,
      * IMR 0x020A8 (1 = masked) / IER 0x020A0: pipe B event bit 5 (0x20),
      * pipe A bit 4 (0x10). */
     {
-        volatile ULONG *mmio = (volatile ULONG *)device->MmioBase;
+        GMA900_IRQ_SYNC s;
         ULONG event_bit = (device->PipeIndex == 1u) ? 0x20u : 0x10u;
         ULONG pipestat_reg = (device->PipeIndex == 1u) ? 0x71024u : 0x70024u;
-        if (EnableInterrupt) {
-            mmio[pipestat_reg / 4] |= 0x20002u; /* clear status, enable vblank */
-            mmio[0x020A8u / 4] &= ~event_bit;   /* unmask */
-            mmio[0x020A0u / 4] |= event_bit;    /* enable */
-            device->VsyncEnabled = 1;
+        s.device = device;
+        s.event_bit = event_bit;
+        s.pipestat_reg = pipestat_reg;
+        s.enable = EnableInterrupt ? 1u : 0u;
+        if (device->IrqCount != 0 &&
+            device->Interface.DxgkCbSynchronizeExecution != NULL) {
+            BOOLEAN retv = FALSE;
+            if (!NT_SUCCESS(((GMA900_CB_SYNC_EXEC)
+                                 device->Interface.DxgkCbSynchronizeExecution)(
+                    device->DxgkDeviceHandle, gma900_sync_irq_cb, &s, 0,
+                    &retv))) {
+                gma900_sync_irq_cb(&s);
+            }
         } else {
-            mmio[0x020A8u / 4] |= event_bit;    /* mask */
-            mmio[0x020A0u / 4] &= ~event_bit;   /* disable */
-            mmio[pipestat_reg / 4] &= ~0x20000u; /* vblank off */
-            device->VsyncEnabled = 0;
+            gma900_sync_irq_cb(&s);
         }
+        device->VsyncEnabled = EnableInterrupt ? 1u : 0u;
         gma900_sticky("vsync", device->VsyncEnabled);
     }
     return STATUS_SUCCESS;

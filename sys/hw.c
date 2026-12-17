@@ -138,6 +138,7 @@ static NTSTATUS gma900_hw_build_bar_layout(GMA900_DEVICE *device,
     gma900_mark_value("Gma900IrqCount", irqCount);
     gma900_mark_value("Gma900IrqVector", irqVector);
     gma900_sticky("irq-count", irqCount);
+    device->IrqCount = irqCount;
     return STATUS_SUCCESS;
 }
 
