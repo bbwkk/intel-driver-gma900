@@ -19,6 +19,26 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.80 (Stage 3A, третий шаг UMD)**: D3DDDICAPS_GETFORMATCOUNT/DATA
+  (5 форматов: X8R8G8B8, A8R8G8B8, R5G6B5, D24S8, D16 с FORMATOP_*),
+  полный D3DCAPS9 (DevCaps/DevCaps2/PrimitiveMiscCaps/RasterCaps/
+  Src+DestBlendCaps/TextureCaps/Filter/Address/OpCaps, VS 0xFFFE0200,
+  PS 0xFFFF0200, PS20/VS20Caps), hRTDevice сохраняется до перезаписи
+  hDevice и передаётся во ВСЕ runtime-callback'и, лог в
+  `C:\Users\Public\gma900umd.log` + OutputDebugStringA; KMD
+  DxgkDdiQueryAdapterInfo отвечает на DXGKQAITYPE_UMDRIVERPRIVATE (0).
+  На ноутбуке UserModeDriverName = одна строка `gma900umd.dll` +
+  InstalledDisplayDrivers=`gma900umd`. **ПОСЛЕ ЗАГРУЗКИ dxgkrnl РЕАЛЬНО
+  ГРУЗИТ UMD**: в логе `gma900umd.dll loaded`, `OpenAdapter called`
+  (interface=9 version=2003), `GetCaps type=13` (D3DCAPS9), `type=3`
+  (GETFORMATCOUNT), `type=4` (GETFORMATDATA), CloseAdapter. **Сессия**:
+  dsh_agent живёт в Session 0 — там Direct3DCreate9Ex всегда 0x8876086A;
+  `tools/run_in_session.exe <sess> "<cmd>"` (WTSQueryUserToken +
+  CreateProcessAsUser) роняет/подвешивает HTTP-агент после вызова (нужно
+  доработать/перезагружать). acer залогинен в console Session 1 (автологин).
+  Тест `d3d9_test.exe` в Session 1 ещё не прогнан успешно (schtasks /ru
+  ACER /it даёт "Вход в систему не произведен", run_in_session подвешивает
+  агента); новых minidump'ов нет.
 - **preview.79 (Stage 3A, второй шаг UMD)**: в `gma900umd.c` — реальные
   CreateResource/OpenResource/DestroyResource через `pfnAllocateCb`/
   `pfnDeallocateCb` (приватные данные 'UMLA', SegmentId по умолчанию —
