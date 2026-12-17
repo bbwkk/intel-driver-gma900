@@ -23,6 +23,10 @@
   (ControlInterrupt/DxgkDdiInterruptRoutine, CRTC_VSYNC notify), маскирование
   IRQ в hw_start/hw_stop, трейс-поток раз в 5 с и только при изменениях;
   CommitVidPn: PFIT только если отличается, паузы через KeDelayExecutionThread.
+  После загрузки: режим сохранился 1280×800 (`PIPESRC_B=04ff031f`, `PFIT_CTL=8`,
+  `DSPBSTRIDE=1400`); **`vsync=0`**, в milestone нет `control-interrupt` /
+  `get-scanline` — ОС (базовый GDI-стол, без DWM/Aero) пока не запрашивает
+  VSync/сканлайн; реализация готова к моменту, когда запросит (Aero/D3D).
 - **preview.74**: очередь pending — SPSC-кольцо (head/tail),
   subrect'ы Blt пересекаются с DstRect и сортируются по Y-полосам/внутри полосы
   по X; sfence после WC-записей; курсор: таблица monochrome AND/XOR, mfence,
