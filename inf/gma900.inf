@@ -46,7 +46,7 @@ Provider    = %ProviderString%
 ; Windows requires a four-part version here; the project version is 1.3.0-preview
 ; (SemVer, see VERSION) and the INF adds the mandatory trailing .0.
 ; inf/inf_lint.py enforces the match.
-DriverVer   = 12/17/2026,8.15.103.77
+DriverVer   = 12/17/2026,8.15.103.78
 ; The catalogue is produced by the signing step.  An INF that names a missing
 ; .cat makes driver package validation fail, so it stays commented out for the
 ; unsigned Stage 1 package.  Uncomment together with gma900.cat when signing.
@@ -60,6 +60,7 @@ DefaultDestDir = 12
 
 [SourceDisksFiles]
 gma900.sys = 1,,
+gma900umd.dll = 1,,
 
 [Manufacturer]
 %Intel% = Intel, NTx86, NTamd64
@@ -104,8 +105,9 @@ HKR,,UserModeDriverName,%REG_MULTI_SZ%,cdd.dll
 AddService = gma900, 0x00000002, Gma900.Service
 
 [Gma900.CopyFiles]
-; The only binary in the package.
 gma900.sys,,,0
+; preview.78: D3D9Ex user-mode driver (not registered as UserModeDriverName yet)
+gma900umd.dll,,,0
 
 [Gma900.Service]
 DisplayName    = %ServiceName%

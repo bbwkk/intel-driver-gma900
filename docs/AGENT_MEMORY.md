@@ -19,7 +19,25 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
-- **preview.77 — текущая сборка**: страховка ISR (W1C всех статусов PIPESTAT +
+- **preview.78 — текущая сборка (Stage 3A, UMD bring-up)**: собственный
+  32-bit D3D9Ex UMD `umd/gma900umd.c` -> `gma900umd.dll` (сборка в
+  build_and_test.sh через `-idirafter .toolchain/umdinc`, там же лежат
+  извлечённые WDK-заголовки `d3dumddi.h d3dukmdt.h d3dkmddi.h d3dkmthk.h
+  d3d9types.h d3d9caps.h dxgiddi.h`; d3dumddi.h требует include d3d9types.h
+  и D3D_UMD_INTERFACE_VERSION=0x2003 по умолчанию). Экспорт `OpenAdapter`
+  недекорированный (проверено objdump -p). Реализовано (скелет):
+  OpenAdapter/CloseAdapter/GetCaps (GETD3D9CAPS/format/query/DDRAW),
+  CreateDevice (заполняет D3DDDI_DEVICEFUNCS: state/draw/resource/clear/
+  present/flush/lock..., все пишут первую тройку вызовов в
+  `C:\Windows\Temp\gma900umd.log`), DestroyDevice. CreateResource/
+  OpenResource/Lock/GetInfo/шейдеры пока E_NOTIMPL — софтверный растеризатор
+  следующий шаг. `ums_smoke.exe` (tools/umd_smoke.c) проверяет
+  LoadLibrary+GetProcAddress+OpenAdapter+GetCaps+CreateDevice на ноутбуке —
+  прошло. INF: gma900umd.dll добавлен в SourceDisksFiles/CopyFiles, НО
+  `UserModeDriverName` пока = cdd.dll (Stage 1 не ломаем; переключать на
+  UMD надо отдельным шагом после рендера). Ноутбук работает на .sys preview.77
+  (код .78 по ядру не менялся).
+- **preview.77**: страховка ISR (W1C всех статусов PIPESTAT +
   IIR + posting read даже вне VBlank; return TRUE), ControlInterrupt через
   DxgkCbSynchronizeExecution и сброс старого IIR перед размаской,
   `device->IrqCount`; `GMA900_UMD_ALLOC_PRIV` ('UMLA': Width/Height/Pitch/

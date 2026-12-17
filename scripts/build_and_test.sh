@@ -370,6 +370,20 @@ info "build/tools/gma900-bind.exe ($(stat -c '%s' "$BUILD/tools/gma900-bind.exe"
 info "build/tools/gma900-pecheck.exe ($(stat -c '%s' "$BUILD/tools/gma900-pecheck.exe") bytes)"
 info "build/tools/gma900-uninstall.exe ($(stat -c '%s' "$BUILD/tools/gma900-uninstall.exe") bytes)"
 
+step "user mode display driver (gma900umd.dll)"
+mkdir -p "$BUILD/umd"
+if [ -f "$ROOT/.toolchain/umdinc/d3dumddi.h" ]; then
+    "$DLLTOOL32" -k -d "$ROOT/umd/gma900umd.def" -l "$BUILD/umd/libgma900umd.a" || \
+        die "dlltool for gma900umd failed"
+    # shellcheck disable=SC2086
+    "$MINGW32_CC" -O2 -s -shared -o "$BUILD/umd/gma900umd.dll" \
+        "$ROOT/umd/gma900umd.c" "$ROOT/umd/gma900umd.def" \
+        -idirafter "$ROOT/.toolchain/umdinc" || die "gma900umd build failed"
+    info "build/umd/gma900umd.dll ($(stat -c '%s' "$BUILD/umd/gma900umd.dll") bytes)"
+else
+    warn "WDK d3dumddi.h not extracted (.toolchain/umdinc) - skipping gma900umd.dll"
+fi
+
 # ---------------------------------------------------------------------------
 # 3. register map cross-check (core/regs.h against the i915 excerpts)
 # ---------------------------------------------------------------------------
@@ -407,6 +421,10 @@ cp "$BUILD/tools/gma900-pecheck.exe" "$DIST/gma900-pecheck.exe"
 cp "$BUILD/tools/gma900-uninstall.exe" "$DIST/gma900-uninstall.exe"
 cp "$BUILD/tools/gma900-report.exe" "$DIST/gma900-report.exe"
 cp "$BUILD/tools/gma900-rootdev.exe" "$DIST/gma900-rootdev.exe"
+if [ -f "$BUILD/umd/gma900umd.dll" ]; then
+    cp "$BUILD/umd/gma900umd.dll" "$DIST/gma900umd.dll"
+    chmod 755 "$DIST/gma900umd.dll"
+fi
 cp "$ROOT"/scripts/windows/*.bat "$DIST/"
 chmod 644 "$DIST/gma900.inf" "$DIST/"*.bat
 chmod 755 "$DIST/gma900.sys" "$DIST/gma900-x64.sys" "$DIST/gma900-diag.exe" \
