@@ -1,0 +1,363 @@
+# AGENT_MEMORY.md — каноническая память проекта
+
+> Заведено 2026-12-17 (после preview.61). Читать **первым** в каждой новой
+> сессии и после сжатия контекста. Дополнять после каждой итерации и каждого
+> теста на железе — вместе с кодом в том же коммите.
+
+Проект: Intel GMA 900 (915GM) WDDM 1.1 драйвер для Windows 7 x86 (Acer Aspire
+1640). Репозиторий: `bbwkk/intel-driver-gma900`, ветка `main`.
+
+---
+
+## 1. Текущий статус (на 2026-12-17, после preview.61)
+
+- `preview.44 … preview.61` — **закоммичены и запушены** (commit `33d4866`,
+  точка отката перед preview.62).
+- Последний результат на железе (preview.61): **BSOD `0x116`
+  (VIDEO_TDR_FAILURE)**, `Arg2 = gma900.sys+0x3810 = DxgkDdiCollectDbgInfo`.
+  minidump `121726-22027-01.dmp`. Причина — незавершённые fence (см. §3).
+- Последний «живой» прогресс (preview.58): дошли до **`DxgkDdiPresent`** —
+  ОС вызывает его в петле; после `OpenAllocation` был `BuildPagingBuffer`
+  (`MAP_APERTURE_SEGMENT=5`), `DescribeAllocation`, `SetVidPnSourceAddress`,
+  `SetVidPnSourceVisibility`, затем `Present`.
+- Следующий шаг — **preview.62** (план в §5): убрать реестр из горячих DDI,
+  кольцевой трейс в NonPagedPool + `CollectDbgInfo`, fence-цепочка
+  (`SynchronizeExecution` → `NotifyInterrupt` + `QueueDpc`, `DpcRoutine` →
+  `NotifyDpc`), `PreemptCommand`, `CreateContext`, `QueryAdapterInfo`,
+  `BuildPagingBuffer`/`Present` = MI_NOOP + сдвиг `pDmaBuffer`.
+
+---
+
+## 2. Verified Facts
+
+### 2.1 WDK 7.1 x86 — раскладки (проверено на живой системе/маркерах)
+
+`DRIVER_INITIALIZATION_DATA` (из `wddm_compat.h`, 193 поля, сверено с
+`_dispmprt.h` WDK 7.1): `Version = 0x2005` (WIN7). Копия DDI-таблицы в
+`hDevExt` лежит с **+0x1F8** (QueryAdapterInfo = 0x44 → `hDevExt+0x23C`;
+check `6BF56` в dxgkrnl); слоты далее: CreateDevice `0x240`, …, CommitVidPn
+`0x2A0`, … (0x1F8 + смещение поля в DRIVER_INITIALIZATION_DATA).
+
+`DXGKRNL_INTERFACE` — 0x60 байт; поля (x86):
+`Size 0x00, Version 0x04, DeviceHandle 0x08, EvalAcpi 0x0C, GetDeviceInformation
+0x10, IndicateChildStatus 0x14, MapMemory 0x18, QueueDpc 0x1C, QueryServices
+0x20, ReadDeviceSpace 0x24, SynchronizeExecution 0x28, UnmapMemory 0x2C,
+WriteDeviceSpace 0x30, IsDevicePresent 0x34, GetHandleData 0x38,
+GetHandleParent 0x3C, EnumHandleChildren 0x40, NotifyInterrupt 0x44,
+NotifyDpc 0x48, QueryVidPnInterface 0x4C, QueryMonitorInterface 0x50,
+GetCaptureAddress 0x54, LogEtwEvent 0x58, ExcludeAdapterAccess 0x5C`.
+**Указатель dxgkrnl на эту структуру после StartDevice становится невалидным**
+→ драйвер копирует её в `GMA900_DEVICE` (preview.44).
+
+Прочие аргументы DDI (x86):
+- `DXGKARG_ISSUPPORTEDVIDPN`: hDesiredVidPn 0x00, IsVidPnSupported (BOOLEAN) 0x04.
+- `DXGKARG_ENUMVIDPNCOFUNCMODALITY`: hConstrainingVidPn 0x00, EnumPivotType
+  0x04 (1=VIDPNSOURCE, 2=VIDPNTARGET, 3=SCALING, 4=ROTATION, 5=NOPIVOT),
+  EnumPivot.VidPnSourceId 0x08, VidPnTargetId 0x0C.
+- `DXGKARG_CREATEDEVICE`: hDevice 0x00 (in/out; **возвращаем hAdapter**),
+  union 0x04: в WDDM 1.0/1.1 это **`DXGK_DEVICEINFO* pInfo`** (указатель!),
+  не Flags — наблюдалось `0x8f0de130`. `DXGK_DEVICEINFO` = 24 байта:
+  `DmaBufferSize, DmaBufferSegmentSet, DmaBufferPrivateDataSize,
+  AllocationListSize, PatchLocationListSize, Flags` (все 4-байтовые).
+  Нулевые размеры → устройство уничтожается сразу после CreateDevice.
+- `DXGKARG_GETSTANDARDALLOCATIONDRIVERDATA`: Type 0x00, pCreate*Data 0x04,
+  pAllocationPrivateDriverData 0x08, AllocationPrivateDriverDataSize 0x0C,
+  pResourcePrivateDriverData 0x10, ResourcePrivateDriverDataSize 0x14.
+  Типы: 1=SHAREDPRIMARYSURFACE, 2=SHADOWSURFACE, 3=STAGINGSURFACE, 4=GDISURFACE.
+  **Оба размера == 0 → dxgkrnl (FUN_00039888) возвращает 0xC000000D**.
+  Второй вызов приходит с уже выделенным буфером.
+- `DXGKARG_CREATEALLOCATION`: pPrivateDriverData 0x00, PrivateDriverDataSize
+  0x04, NumAllocations 0x08, pAllocationInfo 0x0C, hResource 0x10, Flags 0x14.
+- `DXGK_ALLOCATIONINFO` (sizeof **0x3C**): pPrivateDriverData 0x00, size 0x04,
+  Alignment 0x08, Size 0x0C, PitchAlignedSize 0x10, HintedBank 0x14,
+  PreferredSegment 0x18, SupportedReadSegmentSet 0x1C,
+  SupportedWriteSegmentSet 0x20, EvictionSegmentSet 0x24,
+  MaximumRenamingListLength 0x28, hAllocation 0x2C, Flags 0x30,
+  pAllocationUsageHint 0x34, AllocationPriority 0x38.
+  **Сегменты 1-based**: `pSegmentDescriptor[0]` = SegmentId 1; бит 0 маски =
+  сегмент 1; `PreferredSegment.SegmentId0 = 1` (0 = «не указан»).
+- `DXGKARG_OPENALLOCATION`: NumAllocations 0x00, pOpenAllocation 0x04,
+  pPrivateDriverData 0x08, PrivateDriverSize 0x0C, Flags 0x10.
+  `DXGK_OPENALLOCATIONINFO` (0x10): hAllocation 0x00 (D3DKMT handle!),
+  pPrivateDriverData 0x04, size 0x08, hDeviceSpecificAllocation (out) 0x0C.
+  **hAllocation нельзя разыменовывать** — переводить через
+  `DxgkCbGetHandleData({hObject, Type=DXGK_HANDLE_ALLOCATION(1), Flags=0})`.
+- `DXGKARG_DESCRIBEALLOCATION`: hAllocation 0x00, Width 0x04, Height 0x08,
+  Format 0x0C, MultisampleMethod 0x10 (8 байт), RefreshRate 0x18,
+  PrivateDriverFormatAttribute 0x20.
+- `DXGKARG_DESTROYALLOCATION`: NumAllocations 0x00, pAllocationList 0x04,
+  hResource 0x08, Flags 0x0C.
+- `DXGKARG_BUILDPAGINGBUFFER`: pDmaBuffer 0x00, DmaSize 0x04,
+  pDmaBufferPrivateData 0x08, DmaBufferPrivateDataSize 0x0C, Operation 0x10,
+  MultipassOffset 0x14, union 0x18. Операции: 0 TRANSFER, 1 FILL,
+  2 DISCARD_CONTENT, 3 READ_PHYSICAL, 4 WRITE_PHYSICAL,
+  5 MAP_APERTURE_SEGMENT, 6 UNMAP_APERTURE_SEGMENT, 7 SPECIAL_LOCK_TRANSFER.
+  Возврат NOT_SUPPORTED → dxgmms1 bugcheck **0x10E** (subcode 0xB).
+  **`pDmaBuffer` нужно сдвигать** на длину записанных команд.
+- `DXGKARG_PRESENT`: pDmaBuffer 0x00, DmaSize 0x04, pDmaBufferPrivateData 0x08,
+  его размер 0x0C, pAllocationList 0x10, pPatchLocationListOut 0x14,
+  PatchLocationListOutSize 0x18, MultipassOffset 0x1C, Color 0x20,
+  DstRect 0x24, SrcRect 0x34, SubRectCnt 0x44, pDstSubRects 0x48,
+  FlipInterval 0x4C, Flags 0x50, DmaBufferSegmentId 0x54,
+  DmaBufferPhysicalAddress 0x58. Возврат NOT_SUPPORTED → бесконечная петля
+  `Present` и зависание на «Starting Windows».
+- `DXGKARG_SUBMITCOMMAND`: hDevice/hContext 0x00, DmaBufferSegmentId 0x04,
+  DmaBufferPhysicalAddress 0x08, DmaBufferSize 0x10, …,
+  **SubmissionFenceId 0x2C**, VidPnSourceId 0x30, FlipInterval 0x34, Flags 0x38,
+  EngineOrdinal 0x3C, DmaBufferVirtualAddress 0x40. IRQL = DISPATCH_LEVEL.
+- `DXGKARG_QUERYCURRENTFENCE`: CurrentFence 0x00, NodeOrdinal 0x04,
+  EngineOrdinal 0x08.
+- `DXGKARGCB_NOTIFY_INTERRUPT_DATA` (72 байта): InterruptType 0x00
+  (1=DMA_COMPLETED, 2=DMA_PREEMPTED, 3=CRTC_VSYNC, 4=DMA_FAULTED), union 0x04,
+  Flags в конце. DmaCompleted {SubmissionFenceId, NodeOrdinal, EngineOrdinal};
+  DmaPreempted {PreemptionFenceId, LastCompletedFenceId, NodeOrdinal,
+  EngineOrdinal}.
+- `DXGKARG_COLLECTDBGINFO`: Reason 0x00, pBuffer 0x04, BufferSize 0x08,
+  pExtension 0x0C.
+- `DXGKARG_CREATECONTEXT`: hContext 0x00, NodeOrdinal 0x04, EngineAffinity 0x08,
+  Flags 0x0C, pPrivateDriverData 0x10, PrivateDriverDataSize 0x14,
+  ContextInfo 0x18. `DXGK_CONTEXTINFO` (7 UINT): DmaBufferSize,
+  DmaBufferSegmentSet, DmaBufferPrivateDataSize, AllocationListSize,
+  PatchLocationListSize, DmaBufferAllocationGroup.
+- `DXGKARG_DESTROYCONTEXT`: hContext (4 байта).
+- `DXGK_DRIVERCAPS`: HighestAcceptableAddress 0x00 (8 bytes — для 915GM
+  только 32-бит: LowPart=0xFFFFFFFF, HighPart=0), MaxAllocationListSlotId
+  0x08 (не 0: 0xFFFF), ApertureSegmentCommitLimit 0x0C, MaxPointerWidth 0x10,
+  MaxPointerHeight 0x14, PointerCaps 0x18, InterruptMessageNumber 0x1C,
+  NumberOfSwizzlingRanges 0x20, MaxOverlays 0x24, … .
+  **WDDMVersion на Win7 dxgkrnl читается по смещению 0x148** (проверено:
+  0x1000 = WDDMv1 работает, 0x2000 → dxgkrnl ищет WDDMv2-интерфейсы →
+  `0xC0000182`); в заголовке WDK 7.1 поле стоит на 0x44 — структура
+  времени выполнения больше заголовочной.
+- `DXGK_SEGMENTDESCRIPTOR` (0x24): BaseAddress 0x00, CpuTranslatedAddress 0x08,
+  Size 0x10, NbOfBanks 0x14, pBankRangeTable 0x18, CommitLimit 0x1C,
+  Flags 0x20. Флаги: Aperture 1, Agp 2, CpuVisible 4, UseBanking 8,
+  CacheCoherent 0x10, PitchAlignment 0x20, PopulatedFromSystemMemory 0x40.
+- `DXGK_QUERYSEGMENTOUT`: NbSegment 0x00, pSegmentDescriptor 0x04,
+  PagingBufferSegmentId 0x08, PagingBufferSize 0x0C,
+  PagingBufferPrivateDataSize 0x10.
+
+### 2.2 Порядок вызовов DDI при загрузке Win7 x86 (наблюдалось)
+
+`StartDevice` → `QueryAdapterInfo(DRIVERCAPS=1)`, `QueryAdapterInfo(QUERYSEGMENT=2)`
+→ `QueryChildRelations` / `QueryChildStatus` / `QueryDeviceDescriptor` →
+цикл `IsSupportedVidPn` + `EnumVidPnCofuncModality` (pivot 1/2/3/4/5; до
+preview.49 крутился ~50 раундов без commit) → (pin modes) → `CreateDevice` →
+`GetStandardAllocationDriverData(SHADOWSURFACE 1024×768)` ×2 →
+`CreateAllocation` → `OpenAllocation` → `BuildPagingBuffer(MAP_APERTURE_SEGMENT=5)`
+→ `DescribeAllocation` → `SetVidPnSourceAddress` → `SetVidPnSourceVisibility`
+→ `DescribeAllocation` → `GetStandardAllocationDriverData(SHAREDPRIMARYSURFACE)` ×2
+→ `CreateAllocation` → `OpenAllocation` → … → `DxgkDdiPresent` (в петле, если
+not supported) → `Patch`/`SubmitCommand` → … → `SetPowerState`,
+`QueryChildStatus` (опрос).
+
+Наблюдаемые значения: BIOS-режим `1024×768` (payload маркера 0x4000300),
+в топологии 1 путь, source/target mode set = 1 режим.
+
+### 2.3 GMA 900 / 915GM — железо
+
+- PCI: mobile 8086:2592 (Acer subsys 008F1025), desktop 2582, E7221 258A;
+  DEV_2792 (function 1) намеренно не привязывается.
+- BAR0 MMIO 512 KiB; BAR1 I/O 8 B; BAR2 GMADR 128/256 MiB (по MSAC);
+  BAR3 GTT 256 KiB = 65536 PTE×4 = 256 MiB GPU-адресного пространства.
+- Stolen: `GGC` (Dev0 0x52) размер 1/8 МБ; `BSM` (Dev2 0x5C) база stolen;
+  `MSAC` 0x62; `TOLUD` (Dev0 0x9C).
+- `LVDS` на 915GM — **Pipe B**; VGA/CRT — Pipe A. Acer: 1280×800 LVDS (18-bit,
+  25–112 МГц).
+- Регистры дисплея Gen3: `DSPABASE 0x70184`, `DSPBBASE 0x71184` (не
+  `DSPASURF` — это Gen4+), `DSPASTRIDE 0x70188`, `DSPBSTRIDE 0x71188`,
+  `PIPEACONF 0x70008`, `PIPEASTAT 0x70024`, `PIPEBCONF 0x71008`,
+  `PIPEBSTAT 0x71024`. Полный список — `core/regs.h` (сверен с i915).
+- GTT: `PGTBL_CTL 0x02020` (база + enable), `HWS_PGA 0x02080`,
+  `HWSTAM 0x02098`.
+- Ring: `PRB0_TAIL 0x02030`, `PRB0_HEAD 0x02034`, `PRB0_START 0x02038`,
+  `PRB0_CTL 0x0203C`; `MI_USER_INTERRUPT 0x02<<23`.
+- Прерывания: `IER 0x020A0`, `IIR 0x020A4`, `IMR 0x020A8`, `ISR 0x020AC`.
+- GTT PTE: `(phys & ~0xFFF) | 0x1` (valid), cached/uncached — по i915
+  (`i915_ggtt.c`, `gen3_ggtt_insert_entries`).
+- Errata 915GM: #14 DFGT → искажение цветов; #24 overlay hang;
+  #28 LVDS↔CRT switching hang (не переключать маршрутизацию в Stage 1–2);
+  #16 FBC/S2DDT + C3 → заливка/зависание; #21 LVDS power-down timing.
+- Источники: `docs/reference/` (i915 v6.1 выдержки + `verify_regs.py`),
+  `docs/*.pdf` в <share>/general/docs (915 datasheet #305264 и
+  specification update #307167 — **карты MMIO-регистров в даташите нет**).
+
+### 2.4 Acer Aspire 1640 / система
+
+- Pentium M, 915GM, 1280×800 LVDS; загрузочный режим BIOS — 1024×768 (по
+  снимку регистров драйвером).
+- Windows 7 SP1 x86 (`6.1.7601`), в safe mode драйвер не запускается
+  (служба STOPPED, 1077). В **обычном** режиме — драйвер стартует.
+- IRQ: на реальном 915GM 00:02.0 IRQ есть; в VM может не быть (проверять
+  `CmResourceTypeInterrupt` из TranslatedResourceList — TODO в hw_start).
+- Канал управления тестами: `dsh_agent.ps1` (TCP 8765, запуск в сессии
+  пользователя `acer` через HKCU\...\Run), диск Z: = <share>
+  (`\\192.168.11.100\Storage\agent-workspaces`). Автологона нет: после
+  перезагрузки нужен ручной вход пользователя.
+- В безопасный режим заходят через F8/msconfig; `bcdedit safeboot Network`
+  делает **все** перезагрузки безопасным режимом — проверять/снимать.
+- `pnputil -a` в обычном режиме может показать модальное окно (блокирует
+  слушатель); в safe mode проходит молча. `gma900-bind.exe` работает.
+
+### 2.5 Прочее по OS/INF
+
+- `UserModeDriverName = cdd.dll` — **не UMD D3D9**. Это session-space
+  GDI-компонент (Canonical Display Driver, грузится win32k.sys); ключ нужен,
+  чтобы dxgkrnl прошёл проверку наличия значения. С ним работает базовый
+  GDI-стол; Aero/DWM и D3D требуют своего UMD (`gma900umd.dll`) — отдельный
+  этап. Не путать с user-mode Direct3D-драйвером.
+- INF: нужен `FeatureScore` (без него/без подписи рейтинг ниже встроенных).
+  Каталог `.cat` пока не указан (нет подписи). DEV_2792 не привязывать.
+- `dxgkrnl` молча терпит неполный набор DDI, но **проверяет часть слотов на
+  `!= NULL`** (таблица 0x1F8, check 6BF56). Опциональные DDI, которые не
+  реализуем, лучше оставлять **NULL**, а не заглушками с NOT_SUPPORTED
+  (PREF: сверять с VirtualBox WDDM 1.1, что в каких слотах).
+
+---
+
+## 3. Pitfalls / Do Not Repeat
+
+1. **WDDMVersion = 0x2000** → dxgkrnl ищет WDDMv2-интерфейсы (FUN_12bb1/12b93),
+   получает NULL → start fail `0xC0000182`. Нужно **0x1000**.
+2. **QUERYSEGMENT только в два вызова** (call1: pSegmentDescriptor==NULL →
+   NbSegment=1; call2: заполнить переданный массив). Одновызовный вариант
+   вешал загрузку (preview.35, откат → 36).
+3. **Не обнулять mode info** (`D3DKMDT_VIDPN_SOURCE_MODE`/`TARGET_MODE`) — ОС
+   сама назначает Id; `Preference` не трогать (preview.40 → BSOD 0x8E EIP=2;
+   исправлено в 43).
+4. **pfnAddMode освобождает mode info при успехе** — Release только при
+   ошибке (preview.41).
+5. **Не кэшировать `DXGKRNL_INTERFACE*`** — pointer dxgkrnl становится
+   невалидным; копировать структуру в device (preview.44, иначе EIP=2).
+6. **Target mode с `D3DKMDT_FREQUENCY_NOTSPECIFIED`** → `pfnAddMode` вернёт
+   `STATUS_GRAPHICS_INVALID_FREQUENCY` (0xC01E030A); dxgkrnl валидатор
+   требует VSync 5..500 Гц, HSync **1000..1e6 Гц** (в герцах!),
+   PixelRate ≥ 1e6. Для 1024×768@60: Total 1344×806, Active 1024×768,
+   VSync 60/1, **HSync 48363/1**, PixelRate 65000000 (preview.47-49).
+7. **DXGK_DEVICEINFO (`pInfo`) с нулями** → dxgkrnl уничтожает device сразу
+   после CreateDevice; заполнять DmaBufferSize/SegmentSet/PrivateDataSize/
+   AllocationListSize/PatchLocationListSize (preview.51-52).
+8. **GetStandardAllocationDriverData: оба размера private-data == 0** →
+   dxgkrnl возвращает `0xC000000D` (FUN_00039888) → device destroy.
+   Нужен ненулевой `AllocationPrivateDriverDataSize` (наши 20 байт — ок).
+9. **OpenAllocation: hAllocation — это D3DKMT handle**, не наш указатель.
+   Разыменование → **0x7E** (preview.56, gma900+0x33F0). Через
+   `DxgkCbGetHandleData(DXGK_HANDLE_ALLOCATION)`; hDevice = наш hAdapter из
+   CreateDevice (preview.57).
+10. **BuildPagingBuffer `NOT_SUPPORTED`** → dxgmms1 **0x10E** (subcode 0xB,
+    «invalid error code from BuildPagingBuffer») (preview.57).
+11. **Present `NOT_SUPPORTED`** → бесконечная петля Present, «Starting
+    Windows» висит (preview.58). Возвращать успех + строить команды.
+12. **SubmitCommand без завершения fence** → TDR **0x116**, Arg2 →
+    `DxgkDdiCollectDbgInfo`. `DxgkCbNotifyInterrupt` недостаточно:
+    нужны `DxgkCbQueueDpc` (внутри SynchronizeExecution/DIRQL) и
+    `DxgkCbNotifyDpc` в `DxgkDdiDpcRoutine` (превью 59-61; наш DPC пуст).
+13. **PreemptCommand `NOT_SUPPORTED`** запрещён: возвращать SUCCESS и
+    уведомлять `DXGK_INTERRUPT_DMA_PREEMPTED` (+QueueDpc) — иначе 0x119.
+14. **ZwFlushKey в горячих DDI** (preview.61) — на PATA-HDD десятки мс/вызов,
+    провоцирует TDR/зависания. В горячих путях — **никакого реестра**.
+15. **IRQL через dword `fs:[0x24]`** — сомнительно (поле 1 байт; APIC HAL);
+    импортировать `hal!KeGetCurrentIrql`.
+16. **Маркеры в реестре теряются при BSOD** (hive не сброшен). Решение —
+    кольцевой буфер в NonPagedPool + копия в `pCollectDbgInfo->pBuffer`
+    (попадёт в minidump) (preview.61 → отказ от реестра).
+17. **`bcdedit safeboot`** в BCD (после msconfig) → все перезагрузки в
+    безопасный режим (драйвер не запускается). Проверять `bcdedit /enum`.
+18. **Автологона нет**; после ребута нужен вход `acer` (слушатель стартует
+    через HKCU Run). При BSOD маркеры не прочитаешь — нужны дампы.
+19. **`pnputil -a` в обычном режиме** может ждать модального окна; в safe
+    mode — молча; bind tool работает.
+20. **VM windows7**: dxgkrnl не вызывает StartDevice (add-device→remove-device);
+    причина не выяснена. KD/порт 12345 то появляется, то нет; Serial-отладка
+    в QEMU ненадёжна (COM1/COM2). DebugView 4.9x на Win7 не работает;
+    в сетке лежит `DbgView_Win7_4.7x-4.8x.zip` (4.71–4.81) — ещё не пробовали.
+21. **WDDM 1.2 KMDOD (`DxgkInitializeDisplayOnlyDriver`) на Win7 нет** —
+    только Win8+. `cdd.dll` не UMD (см. 2.5).
+22. **Не выставлять `PopulatedFromSystemMemory` для BIOS stolen**; для
+    CPU-visible сегмента `CpuTranslatedAddress` = физическая база BAR2/GMADR,
+    `CommitLimit` = Size (и `ApertureSegmentCommitLimit` в DRIVERCAPS).
+23. **`MmMapIoSpace(BAR2)` на 256 MiB** на x86 может съесть System PTE —
+    маппить рабочее окно (8–16 MiB).
+
+---
+
+## 4. История версий (preview.44 … 61) и результаты
+
+| Версия | Что сделано | Результат на железе |
+| --- | --- | --- |
+| .44 | копия `DXGKRNL_INTERFACE` в device | 0x8E нет; VidPN-петля `is-supported-vidpn`↔`vidpn-enum` (~130/134 вызовов) |
+| .45 | маркеры pivot/caller в Enum/IsSupported | pivot 1 (SOURCE стр.0) и 5 (NOPIVOT) |
+| .46 | EnumPaths / SrcModes / pinned-маркеры | пути=1, source modes=1, pinned нет |
+| .47 | VESA 1024×768 тайминги в target (не сколько NOTSPECIFIED) | всё ещё INVALID_FREQUENCY |
+| .48 | пошаговые маркеры target (S1..S6) | S5(pfnAddMode)=0xC01E030A |
+| .49 | HSyncFreq = 48363/1 (Гц) | **AddMode OK**, pinned-режимы появились, петля кончилась; пошёл CreateDevice |
+| .50 | `DxgkDdiCreateDevice` = SUCCESS | сразу DestroyDevice |
+| .51 | запись union (pInfo) | union = 0x8f0de130 (указатель, не Flags) |
+| .52 | заполнение DXGK_DEVICEINFO | пошёл `GetStandardAllocationDriverData` |
+| .53 | реализация GetStandardAllocationDriverData (нулевые размеры) | всё ещё destroy |
+| .54 | ненулевой private-data size | пошёл `CreateAllocation` |
+| .55 | Create/Describe/Destroy Allocation | пошёл `OpenAllocation` |
+| .56 | OpenAllocation: прямое разыменование hAllocation | **BSOD 0x7E** (gma900+0x33F0) |
+| .57 | GetHandleData + hDevice=hAdapter | **BSOD 0x10E** (BuildPagingBuffer NOT_SUPPORTED) |
+| .58 | BuildPagingBuffer=SUCCESS | пошли MAP_APERTURE_SEGMENT, SetVidPnSourceAddress/Visibility, затем **петля Present** («Starting Windows») |
+| .59 | Present/Patch/SubmitCommand=SUCCESS (без fence) | **BSOD 0x116** (TDR) |
+| .60 | NotifyInterrupt + QueryCurrentFence | **BSOD 0x116** (та же сигнатура: нет QueueDpc/NotifyDpc) |
+| .61 | ZwFlushKey после каждого маркера | **BSOD 0x116** (медленно + маркеры всё равно не сохранялись) |
+
+Дампы: `<share>/general/wdbg59.txt`, `wdbg60.txt` (артефакты cdb по
+minidump'ам `121726-22152-01.dmp`, `121726-22027-01.dmp` на ноутбуке),
+`lapmem.dmp`/`lapmini.dmp` (старый). WinDbg (WDK 7.1, x86) установлен на
+ноутбуке в `C:\Program Files\Debugging Tools for Windows (x86)\cdb.exe`.
+
+---
+
+## 5. Открытые вопросы и следующий шаг
+
+1. **Fence-цепочка (P0)**: `SynchronizeExecution` (callback: NotifyInterrupt +
+   QueueDpc) из SubmitCommand/PreemptCommand; `DpcRoutine` → `NotifyDpc`;
+   `PreemptCommand` → SUCCESS + DMA_PREEMPTED. Только после этого TDR уйдёт.
+2. **Трейс**: кольцевой буфер (8–16 КБ, NonPagedPool) + запись событий
+   Submit/Preempt/DPC/Present/BuildPagingBuffer/ResetFromTimeout; копия в
+   `pCollectDbgInfo->pBuffer` в CollectDbgInfo. Убрать реестр/ZwFlushKey из
+   горячих DDI. IRQL — `hal!KeGetCurrentIrql`.
+3. `CreateContext`/`DestroyContext` (структура контекста + `DXGK_CONTEXTINFO`).
+4. `QueryAdapterInfo`: HighestAcceptableAddress 32-бит; MaxAllocationListSlotId;
+   `DXGK_SEGMENTDESCRIPTOR`: CpuTranslatedAddress = физ. BAR2, CommitLimit = Size.
+5. `BuildPagingBuffer`/`Present`: писать MI_NOOP (0x00000000) и двигать
+   `pDmaBuffer`; Present — CopyRect/ColorFill в отображённый BAR2 (Stage 1).
+6. `SetVidPnSourceAddress`: запомнить первичную аллокацию и обновлять
+   DSPABASE/DSPBBASE + STRIDE (не менять маршрутизацию LVDS↔CRT — erratum #28).
+7. Логировать `CmResourceTypeInterrupt` из TranslatedResourceList в hw_start.
+8. Реестр: `HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers` —
+   `TdrDelay=10`, `TdrDdiDelay=15` (для отладки); отключить Aero/темы.
+9. `FeatureScore` в INF; опциональные DDI (не реализованные) — NULL.
+10. Уточнить, какие слоты DDI 62–68 и опциональные (CreateOverlay и т.д.)
+    должны быть NULL, сверившись с VBoxVideo.
+11. Stage 2 (после живого стола): GTT (BAR3), PRB0, 2D BLT
+    (XY_SRC_COPY_BLT 0x53 / XY_COLOR_BLT 0x50), HWS, прерывания/VSync,
+    GDRST для ResetFromTimeout.
+12. Stage 3: собственный 32-битный UMD (Aero/D3D9) — вне текущего этапа.
+
+---
+
+## 6. Артефакты и ссылки
+
+- `docs/WDDM_ABI.md` — чек-лист ABI (актуально).
+- `docs/reference/` — i915 v6.1 выдержки, `NOTES.md`, `verify_regs.py`.
+- `<share>/general/docs/mobile-915-910-express-chipset-datasheet.pdf`,
+  `mobile-915gm-pm-gms-and-910gml-express-chipset-specification-update.pdf`
+  (даташит без карты MMIO; errata есть).
+- `<share>/general/docs/gma900_wddm_analysis_for_agent.md` и
+  `Отладка WDDM-драйвера GMA 900.md` — аудит другой LLM (2026-12-17),
+  подтверждён по ключевым пунктам; в спорных местах — см. §2–3.
+- `<share>/general/*.txt` — логи тестов/дампов (wdbg*.txt, com1.log и пр.);
+  `<share>/general/lNN/` — staged сборки preview.NN.
+- VirtualBox WDDM (Win7) — эталон: `VBoxMPWddm.cpp`, `VBoxMPLegacy.cpp`
+  (DxgkCbQueueDpc / DxgkCbNotifyDpc / BuildPagingBuffer / CreateContext…).
+
+## 7. Правила ведения файла
+
+- После каждой итерации: обновить §1, таблицу в §4, при необходимости §2/§3/§5.
+- Коммитить `docs/AGENT_MEMORY.md` вместе с кодом.
+- Факты писать только проверенные (ссылка на источник: маркер, дамп, строка
+  WDK-заголовка, i915); сомнительное — помечать как «не проверено».
