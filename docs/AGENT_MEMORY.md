@@ -13,7 +13,17 @@
 
 - `preview.44 … preview.61` — **закоммичены и запушены** (commit `33d4866`,
   точка отката перед preview.62).
-- **preview.74 — текущая сборка**: очередь pending — SPSC-кольцо (head/tail),
+- **preview.75 — Stage 1 display milestone (тег `stage1-display-ok`)**: все 3
+  режима работают на железе (1280×800 1:1, 800×600 через PFIT auto-scale,
+  возврат на 1280×800). Финальные данные: `last-commit-wh=[1280x800]`,
+  `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
+  `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
+  `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.76 — текущая сборка**: `GetScanLine` (PIPEB_DSL), аппаратный VSync
+  (ControlInterrupt/DxgkDdiInterruptRoutine, CRTC_VSYNC notify), маскирование
+  IRQ в hw_start/hw_stop, трейс-поток раз в 5 с и только при изменениях;
+  CommitVidPn: PFIT только если отличается, паузы через KeDelayExecutionThread.
+- **preview.74**: очередь pending — SPSC-кольцо (head/tail),
   subrect'ы Blt пересекаются с DstRect и сортируются по Y-полосам/внутри полосы
   по X; sfence после WC-записей; курсор: таблица monochrome AND/XOR, mfence,
   arming-write CURxBASE и при выключении; memmove reverse — с последнего DWORD;
