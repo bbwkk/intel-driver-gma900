@@ -379,7 +379,12 @@ void gma900_sticky_text(const char *name, const char *text)
     }
     for (i = 0; i < gma900_sticky_tcount; i++) {
         if (gma900_sticky_tnames[i] == name) {
-            return;
+            ULONG k;
+            for (k = 0; k < sizeof(gma900_sticky_tbufs[0]) - 1 && text[k] != 0; k++) {
+                gma900_sticky_tbufs[i][k] = text[k];
+            }
+            gma900_sticky_tbufs[i][k] = 0;
+            return; /* latest text wins */
         }
     }
     if (gma900_sticky_tcount < GMA900_STICKY_TEXT_MAX) {

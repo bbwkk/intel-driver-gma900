@@ -162,6 +162,9 @@ typedef struct _GMA900_ALLOC {
 } GMA900_ALLOC;
 
 #define GMA900_ALLOC_MAGIC 0x434F4C41u /* 'ALOC' */
+#define GMA900_ALLOC_TRACK_MAX 16
+static GMA900_ALLOC *gma900_allocs[GMA900_ALLOC_TRACK_MAX];
+static ULONG gma900_alloc_count;
 
 #if defined(__i386__)
 _Static_assert(offsetof(GMA900_ABI_NOTIFY_DATA, u.DmaCompleted.SubmissionFenceId) == 0x08,
@@ -801,6 +804,9 @@ NTSTATUS NTAPI DxgkDdiCreateAllocation(PVOID hAdapter, PVOID pArg)
         al->Pitch = pitch;
         al->Size = size;
         al->Type = type;
+        if (gma900_alloc_count < GMA900_ALLOC_TRACK_MAX) {
+            gma900_allocs[gma900_alloc_count++] = al;
+        }
 
         info[0x0C / 4] = size; /* Size */
         info[0x10 / 4] = size; /* PitchAlignedSize */
@@ -1094,6 +1100,25 @@ static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk
     if (src != NULL && !src->Mapped) {
         gma900_sticky("present-src-unmapped", src->OffsetInPages);
     }
+    {
+        static char atext[190];
+        ULONG k;
+        int al = 0;
+        for (k = 0; k < gma900_alloc_count && al < 170; k++) {
+            GMA900_ALLOC *a2 = gma900_allocs[k];
+            int n = gma900_snprintf(atext + al, sizeof(atext) - al,
+                                    "%x:t%x:m%x:o%x:p%x:sz%x ",
+                                    (unsigned long)(ULONG_PTR)a2,
+                                    (unsigned long)a2->Type,
+                                    (unsigned long)a2->Mapped,
+                                    (unsigned long)a2->OffsetInPages,
+                                    (unsigned long)a2->Pitch,
+                                    (unsigned long)a2->Size);
+            if (n <= 0) break;
+            al += n;
+        }
+        gma900_sticky_text("allocs", atext);
+    }
     gma900_sticky("present-exec-flags", pk->Flags);
     if ((ULONG64)device->StolenSize + dstAddr + dst->Size > device->GmadrSize) {
         gma900_sticky("exec-oob", dstAddr);
@@ -1374,6 +1399,18 @@ static void gma900_paging_map(GMA900_DEVICE *device, ULONG *a, ULONG op)
         al->pMdl = (ULONG)(ULONG_PTR)pMdl;
         al->GttPage = gttPage;
         gma900_milestone(GMA900_MS_MAP_APERTURE);
+        {
+            static char maptext[190];
+            static ULONG maplen;
+            int n = gma900_snprintf(maptext + maplen, sizeof(maptext) - maplen,
+                                    "%x:o%x:n%x ", (unsigned long)hAlloc,
+                                    (unsigned long)offPages,
+                                    (unsigned long)numPages);
+            if (n > 0 && maplen + (ULONG)n < sizeof(maptext) - 1) {
+                maplen += (ULONG)n;
+            }
+            gma900_sticky_text("maps", maptext);
+        }
         gma900_sticky("gtt-map-off", offPages);
         gma900_sticky("gtt-map-pages", numPages);
         gma900_sticky("gtt-map-alloc", hAlloc);
@@ -1389,6 +1426,18 @@ static void gma900_paging_map(GMA900_DEVICE *device, ULONG *a, ULONG op)
         }
         al->Mapped = 0;
         gma900_milestone(GMA900_MS_UNMAP_APERTURE);
+        {
+            static char utext[190];
+            static ULONG ulen;
+            int n = gma900_snprintf(utext + ulen, sizeof(utext) - ulen,
+                                    "%x:o%x:n%x ", (unsigned long)hAlloc,
+                                    (unsigned long)offPages,
+                                    (unsigned long)numPages);
+            if (n > 0 && ulen + (ULONG)n < sizeof(utext) - 1) {
+                ulen += (ULONG)n;
+            }
+            gma900_sticky_text("unmaps", utext);
+        }
         gma900_sticky("gtt-unmap-off", offPages);
         gma900_trace_push(1, "gtt-unmap",
                           (offPages << 16) | (numPages & 0xFFFFu));
