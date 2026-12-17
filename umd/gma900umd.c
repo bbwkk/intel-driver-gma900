@@ -44,6 +44,24 @@ typedef struct _UMD_ADAPTER {
 } UMD_ADAPTER;
 #define UMD_ADAPTER_MAGIC 0x41554D47u /* 'GMUA' */
 
+typedef struct _GMA900_UMD_ALLOC_PRIV2 {
+    UINT Magic;
+    UINT Width;
+    UINT Height;
+    UINT Pitch;
+    UINT Format;
+    UINT Usage;
+} GMA900_UMD_ALLOC_PRIV2;
+
+typedef struct _UMD_RESOURCE {
+    HANDLE hRuntimeResource;   /* runtime handle (for callbacks) */
+    D3DKMT_HANDLE hKMResource;
+    D3DKMT_HANDLE hAllocation;
+    D3DDDIFORMAT Format;
+    UINT Width, Height, Pitch;
+    UINT Usage;
+} UMD_RESOURCE;
+
 typedef struct _UMD_DEVICE {
     UMD_ADAPTER *adapter;
     D3DDDI_DEVICECALLBACKS cbs;
@@ -53,7 +71,44 @@ typedef struct _UMD_DEVICE {
     UINT AllocationListSize;
     D3DDDI_PATCHLOCATIONLIST *pPatchLocationList;
     UINT PatchLocationListSize;
+    HANDLE hContext;
+    UMD_RESOURCE *rt;
+    UMD_RESOURCE *primary;
 } UMD_DEVICE;
+
+#define UMD_MAX_RESOURCES 64
+static UMD_RESOURCE g_umd_resources[UMD_MAX_RESOURCES];
+
+static UMD_RESOURCE *umd_res_new(void)
+{
+    UINT i;
+    for (i = 0; i < UMD_MAX_RESOURCES; i++) {
+        if (g_umd_resources[i].hRuntimeResource == NULL) {
+            memset(&g_umd_resources[i], 0, sizeof(g_umd_resources[i]));
+            return &g_umd_resources[i];
+        }
+    }
+    return NULL;
+}
+
+static void umd_res_free(UMD_RESOURCE *r)
+{
+    if (r != NULL) {
+        memset(r, 0, sizeof(*r));
+    }
+}
+
+static UMD_RESOURCE *umd_res_find(HANDLE h)
+{
+    if (h == NULL) {
+        return NULL;
+    }
+    if (h >= (HANDLE)&g_umd_resources[0] &&
+        h < (HANDLE)&g_umd_resources[UMD_MAX_RESOURCES]) {
+        return (UMD_RESOURCE *)h;
+    }
+    return NULL;
+}
 #define UMD_DEVICE_MAGIC 0x44554D47u /* 'GMUD' */
 
 static HRESULT APIENTRY umd_DestroyDevice(HANDLE hDevice);
@@ -87,11 +142,7 @@ UMD_STUB(SetZRange, D3DDDIARG_ZRANGE)
 UMD_STUB(SetScissorRect, RECT)
 UMD_STUB(SetStreamSource, D3DDDIARG_SETSTREAMSOURCE)
 UMD_STUB(SetStreamSourceFreq, D3DDDIARG_SETSTREAMSOURCEFREQ)
-UMD_STUB(Blt, D3DDDIARG_BLT)
-UMD_STUB(ColorFill, D3DDDIARG_COLORFILL)
-UMD_STUB(SetRenderTarget, D3DDDIARG_SETRENDERTARGET)
 UMD_STUB(SetDepthStencil, D3DDDIARG_SETDEPTHSTENCIL)
-UMD_STUB(SetDisplayMode, D3DDDIARG_SETDISPLAYMODE)
 
 static HRESULT APIENTRY umd_ValidateDevice(HANDLE h, D3DDDIARG_VALIDATETEXTURESTAGESTATE *p)
 { (void)h; (void)p; UMD_LOG_ONE("ValidateDevice"); return S_OK; }
@@ -123,35 +174,445 @@ static HRESULT APIENTRY umd_DrawIndexedPrimitive(HANDLE h, CONST D3DDDIARG_DRAWI
 static HRESULT APIENTRY umd_DrawPrimitive2(HANDLE h, CONST D3DDDIARG_DRAWPRIMITIVE2 *p)
 { (void)h; (void)p; UMD_LOG_ONE("DrawPrimitive2"); return S_OK; }
 
-static HRESULT APIENTRY umd_Clear(HANDLE h, CONST D3DDDIARG_CLEAR *p, UINT flags, CONST RECT *r)
-{ (void)h; (void)p; (void)flags; (void)r; UMD_LOG_ONE("Clear"); return S_OK; }
+static void *umd_lock_alloc(UMD_DEVICE *d, UMD_RESOURCE *r)
+{
+    D3DDDICB_LOCK l;
+    if (d == NULL || r == NULL || r->hAllocation == 0 ||
+        d->cbs.pfnLockCb == NULL) {
+        return NULL;
+    }
+    memset(&l, 0, sizeof(l));
+    l.hAllocation = r->hAllocation;
+    l.Flags.LockEntire = 1;
+    if (FAILED(d->cbs.pfnLockCb(d, &l))) {
+        umd_log("LockCb failed hAlloc=%x", (unsigned)r->hAllocation);
+        return NULL;
+    }
+    return l.pData;
+}
+
+static void umd_unlock_alloc(UMD_DEVICE *d, UMD_RESOURCE *r)
+{
+    D3DDDICB_UNLOCK u;
+    if (d == NULL || r == NULL || r->hAllocation == 0 ||
+        d->cbs.pfnUnlockCb == NULL) {
+        return;
+    }
+    memset(&u, 0, sizeof(u));
+    u.NumAllocations = 1;
+    u.phAllocations = &r->hAllocation;
+    d->cbs.pfnUnlockCb(d, &u);
+}
 
 static HRESULT APIENTRY umd_Lock(HANDLE h, D3DDDIARG_LOCK *p)
-{ (void)h; (void)p; UMD_LOG_ONE("Lock"); return E_NOTIMPL; }
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_RESOURCE *r;
+    void *data;
+
+    UMD_LOG_ONE("Lock");
+    if (d == NULL || p == NULL) {
+        return E_INVALIDARG;
+    }
+    r = umd_res_find(p->hResource);
+    if (r == NULL) {
+        return E_INVALIDARG;
+    }
+    data = umd_lock_alloc(d, r);
+    if (data == NULL) {
+        return E_FAIL;
+    }
+    p->pSurfData = data;
+    p->Pitch = r->Pitch;
+    p->SlicePitch = r->Pitch * r->Height;
+    return S_OK;
+}
 
 static HRESULT APIENTRY umd_Unlock(HANDLE h, CONST D3DDDIARG_UNLOCK *p)
-{ (void)h; (void)p; UMD_LOG_ONE("Unlock"); return S_OK; }
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_RESOURCE *r;
+
+    UMD_LOG_ONE("Unlock");
+    if (d == NULL || p == NULL) {
+        return E_INVALIDARG;
+    }
+    r = umd_res_find(p->hResource);
+    if (r != NULL) {
+        umd_unlock_alloc(d, r);
+    }
+    return S_OK;
+}
 
 static HRESULT APIENTRY umd_CreateResource(HANDLE h, D3DDDIARG_CREATERESOURCE *p)
-{ (void)h; (void)p; UMD_LOG_ONE("CreateResource"); return E_NOTIMPL; }
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_RESOURCE *r;
+    D3DDDI_ALLOCATIONINFO ai;
+    D3DDDICB_ALLOCATE alloc;
+    HRESULT hr;
+    UINT w = 0, hgt = 0;
+
+    UMD_LOG_ONE("CreateResource");
+    if (d == NULL || p == NULL) {
+        return E_INVALIDARG;
+    }
+    if (p->pSurfList != NULL && p->SurfCount > 0) {
+        w = p->pSurfList[0].Width;
+        hgt = p->pSurfList[0].Height;
+    }
+    if (w == 0) {
+        w = 1;
+    }
+    if (hgt == 0) {
+        hgt = 1;
+    }
+    r = umd_res_new();
+    if (r == NULL) {
+        return E_OUTOFMEMORY;
+    }
+    r->hRuntimeResource = p->hResource;
+    r->Format = p->Format;
+    r->Width = w;
+    r->Height = hgt;
+    r->Pitch = w * 4;
+    r->Usage = p->Flags.RenderTarget ? 1u
+             : (p->Flags.Texture ? 2u
+             : ((p->Flags.VertexBuffer || p->Flags.IndexBuffer) ? 3u : 4u));
+    memset(&ai, 0, sizeof(ai));
+    {
+        GMA900_UMD_ALLOC_PRIV2 priv;
+        priv.Magic = 0x414C4D55u; /* 'UMLA' */
+        priv.Width = w;
+        priv.Height = hgt;
+        priv.Pitch = r->Pitch;
+        priv.Format = p->Format;
+        priv.Usage = r->Usage;
+        ai.pPrivateDriverData = &priv;
+        ai.PrivateDriverDataSize = sizeof(priv);
+        ai.VidPnSourceId = p->VidPnSourceId;
+        ai.Flags.Primary = p->Flags.Primary ? 1u : 0u;
+        memset(&alloc, 0, sizeof(alloc));
+        alloc.hResource = p->hResource;
+        alloc.NumAllocations = 1;
+        alloc.pAllocationInfo = &ai;
+        hr = d->cbs.pfnAllocateCb(d, &alloc);
+    }
+    if (FAILED(hr)) {
+        umd_log("AllocateCb failed hr=0x%lx", (unsigned long)hr);
+        umd_res_free(r);
+        return hr;
+    }
+    r->hKMResource = alloc.hKMResource;
+    r->hAllocation = ai.hAllocation;
+    p->hResource = (HANDLE)r;
+    if (p->Flags.Primary) {
+        d->primary = r;
+    }
+    umd_log("CreateResource %p %ux%u fmt=%lu usage=%lu hAlloc=%x kmres=%x",
+            p->hResource, w, hgt, (unsigned long)p->Format,
+            (unsigned long)r->Usage, (unsigned)r->hAllocation,
+            (unsigned)r->hKMResource);
+    return S_OK;
+}
 
 static HRESULT APIENTRY umd_DestroyResource(HANDLE h, HANDLE res)
-{ (void)h; (void)res; UMD_LOG_ONE("DestroyResource"); return S_OK; }
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_RESOURCE *r = umd_res_find(res);
+    UMD_LOG_ONE("DestroyResource");
+    if (d != NULL && r != NULL) {
+        if (d->rt == r) {
+            d->rt = NULL;
+        }
+        if (d->primary == r) {
+            d->primary = NULL;
+        }
+        if (r->hRuntimeResource != NULL && d->cbs.pfnDeallocateCb != NULL) {
+            D3DDDICB_DEALLOCATE dealloc;
+            memset(&dealloc, 0, sizeof(dealloc));
+            dealloc.hResource = r->hRuntimeResource;
+            d->cbs.pfnDeallocateCb(d, &dealloc);
+        }
+        umd_res_free(r);
+    }
+    return S_OK;
+}
 
 static HRESULT APIENTRY umd_OpenResource(HANDLE h, D3DDDIARG_OPENRESOURCE *p)
-{ (void)h; (void)p; UMD_LOG_ONE("OpenResource"); return E_NOTIMPL; }
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_RESOURCE *r;
+    D3DDDICB_ALLOCATE alloc;
+    D3DDDI_ALLOCATIONINFO ai[8];
+    GMA900_UMD_ALLOC_PRIV2 priv;
+    HRESULT hr;
+    UINT n;
+    UINT w = 0, hgt = 0, pitch = 0, fmt = 0, usage = 2;
+
+    UMD_LOG_ONE("OpenResource");
+    if (d == NULL || p == NULL) {
+        return E_INVALIDARG;
+    }
+    n = p->NumAllocations;
+    if (n == 0 || p->pOpenAllocationInfo == NULL) {
+        return E_INVALIDARG;
+    }
+    if (n > 8) {
+        n = 8;
+    }
+    r = umd_res_new();
+    if (r == NULL) {
+        return E_OUTOFMEMORY;
+    }
+    n = 1; /* preview.79: single allocation (level 0) only */
+    memset(ai, 0, sizeof(ai));
+    ai[0].hAllocation = p->pOpenAllocationInfo[0].hAllocation;
+    memset(&alloc, 0, sizeof(alloc));
+    alloc.hResource = p->hResource;
+    alloc.hKMResource = p->hKMResource;
+    alloc.NumAllocations = n;
+    alloc.pAllocationInfo = ai;
+    if (p->pPrivateDriverData != NULL &&
+        p->PrivateDriverDataSize >= sizeof(GMA900_UMD_ALLOC_PRIV2) &&
+        *(const UINT *)p->pPrivateDriverData == 0x414C4D55u) {
+        const GMA900_UMD_ALLOC_PRIV2 *up =
+            (const GMA900_UMD_ALLOC_PRIV2 *)p->pPrivateDriverData;
+        w = up->Width;
+        hgt = up->Height;
+        pitch = up->Pitch;
+        fmt = up->Format;
+        usage = up->Usage;
+    }
+    priv.Magic = 0x414C4D55u;
+    priv.Width = w;
+    priv.Height = hgt;
+    priv.Pitch = pitch;
+    priv.Format = fmt;
+    priv.Usage = usage;
+    ai[0].pPrivateDriverData = &priv;
+    ai[0].PrivateDriverDataSize = sizeof(priv);
+    hr = d->cbs.pfnAllocateCb(d, &alloc);
+    if (FAILED(hr)) {
+        umd_log("OpenResource AllocateCb failed hr=0x%lx", (unsigned long)hr);
+        umd_res_free(r);
+        return hr;
+    }
+    r->hRuntimeResource = p->hResource;
+    r->hKMResource = alloc.hKMResource;
+    r->hAllocation = p->pOpenAllocationInfo[0].hAllocation;
+    r->Format = (D3DDDIFORMAT)fmt;
+    r->Width = w;
+    r->Height = hgt;
+    r->Pitch = pitch ? pitch : w * 4;
+    r->Usage = usage;
+    p->hResource = (HANDLE)r;
+    return S_OK;
+}
 
 static HRESULT APIENTRY umd_Present(HANDLE h, CONST D3DDDIARG_PRESENT *p)
-{ (void)h; (void)p; UMD_LOG_ONE("Present"); return S_OK; }
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_RESOURCE *src, *dst;
+    D3DDDICB_PRESENT pres;
+
+    UMD_LOG_ONE("Present");
+    if (d == NULL || p == NULL) {
+        return E_INVALIDARG;
+    }
+    src = umd_res_find(p->hSrcResource);
+    if (src == NULL) {
+        return E_INVALIDARG;
+    }
+    dst = umd_res_find(p->hDstResource);
+    memset(&pres, 0, sizeof(pres));
+    pres.hSrcAllocation = src->hAllocation;
+    pres.hDstAllocation = (dst != NULL && src->hAllocation != dst->hAllocation)
+                              ? dst->hAllocation
+                              : 0;
+    pres.hContext = d->hContext;
+    return d->cbs.pfnPresentCb(d, &pres);
+}
+
+static void umd_fill(UMD_RESOURCE *r, void *data, int x0, int y0, int x1, int y1,
+                     UINT color)
+{
+    int y;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > (int)r->Width) x1 = (int)r->Width;
+    if (y1 > (int)r->Height) y1 = (int)r->Height;
+    for (y = y0; y < y1; y++) {
+        UINT *line = (UINT *)((PUCHAR)data + (UINT)y * r->Pitch);
+        int x;
+        for (x = x0; x < x1; x++) {
+            line[x] = color;
+        }
+    }
+}
+
+static HRESULT APIENTRY umd_Clear(HANDLE h, CONST D3DDDIARG_CLEAR *p,
+                                  UINT rect_count, CONST RECT *rects)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_RESOURCE *rt;
+    void *data;
+    UINT i;
+
+    UMD_LOG_ONE("Clear");
+    if (d == NULL || p == NULL) {
+        return E_INVALIDARG;
+    }
+    if ((p->Flags & 1u /* D3DCLEAR_TARGET */) == 0) {
+        return S_OK;
+    }
+    rt = d->rt != NULL ? d->rt : d->primary;
+    if (rt == NULL) {
+        return S_OK;
+    }
+    data = umd_lock_alloc(d, rt);
+    if (data == NULL) {
+        return E_FAIL;
+    }
+    if (rect_count == 0 || rects == NULL) {
+        umd_fill(rt, data, 0, 0, (int)rt->Width, (int)rt->Height, p->FillColor);
+    } else {
+        for (i = 0; i < rect_count; i++) {
+            umd_fill(rt, data, rects[i].left, rects[i].top, rects[i].right,
+                     rects[i].bottom, p->FillColor);
+        }
+    }
+    umd_unlock_alloc(d, rt);
+    return S_OK;
+}
+
+static HRESULT APIENTRY umd_ColorFill(HANDLE h, CONST D3DDDIARG_COLORFILL *p)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_RESOURCE *r;
+    void *data;
+
+    UMD_LOG_ONE("ColorFill");
+    if (d == NULL || p == NULL) {
+        return E_INVALIDARG;
+    }
+    r = umd_res_find(p->hResource);
+    if (r == NULL) {
+        return E_INVALIDARG;
+    }
+    data = umd_lock_alloc(d, r);
+    if (data == NULL) {
+        return E_FAIL;
+    }
+    umd_fill(r, data, p->DstRect.left, p->DstRect.top, p->DstRect.right,
+             p->DstRect.bottom, p->Color);
+    umd_unlock_alloc(d, r);
+    return S_OK;
+}
+
+static HRESULT APIENTRY umd_Blt(HANDLE h, CONST D3DDDIARG_BLT *p)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_RESOURCE *src, *dst;
+    void *sd, *dd;
+    int dx, dy;
+
+    UMD_LOG_ONE("Blt");
+    if (d == NULL || p == NULL) {
+        return E_INVALIDARG;
+    }
+    src = umd_res_find(p->hSrcResource);
+    dst = umd_res_find(p->hDstResource);
+    if (src == NULL || dst == NULL) {
+        return E_INVALIDARG;
+    }
+    sd = umd_lock_alloc(d, src);
+    dd = umd_lock_alloc(d, dst);
+    if (sd == NULL || dd == NULL) {
+        umd_unlock_alloc(d, src);
+        umd_unlock_alloc(d, dst);
+        return E_FAIL;
+    }
+    {
+        int sw = p->SrcRect.right - p->SrcRect.left;
+        int sh = p->SrcRect.bottom - p->SrcRect.top;
+        int dw = p->DstRect.right - p->DstRect.left;
+        int dh = p->DstRect.bottom - p->DstRect.top;
+        if (sw > 0 && sh > 0 && dw > 0 && dh > 0) {
+            for (dy = 0; dy < dh; dy++) {
+                int y = p->DstRect.top + dy;
+                int sy = p->SrcRect.top + (dy * sh) / dh;
+                if (y < 0 || y >= (int)dst->Height || sy < 0 ||
+                    sy >= (int)src->Height) {
+                    continue;
+                }
+                for (dx = 0; dx < dw; dx++) {
+                    int x = p->DstRect.left + dx;
+                    int sx = p->SrcRect.left + (dx * sw) / dw;
+                    UINT *sp, *dp;
+                    if (x < 0 || x >= (int)dst->Width || sx < 0 ||
+                        sx >= (int)src->Width) {
+                        continue;
+                    }
+                    sp = (UINT *)((PUCHAR)sd + (UINT)sy * src->Pitch) + sx;
+                    dp = (UINT *)((PUCHAR)dd + (UINT)y * dst->Pitch) + x;
+                    *dp = *sp;
+                }
+            }
+        }
+    }
+    umd_unlock_alloc(d, src);
+    umd_unlock_alloc(d, dst);
+    return S_OK;
+}
+
+static HRESULT APIENTRY umd_GetPitch(HANDLE h, D3DDDIARG_GETPITCH *p)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_RESOURCE *r;
+    UMD_LOG_ONE("GetPitch");
+    if (d == NULL || p == NULL) {
+        return E_INVALIDARG;
+    }
+    r = umd_res_find(p->hResource);
+    p->Pitch = (r != NULL) ? r->Pitch : 0;
+    return S_OK;
+}
+
+static HRESULT APIENTRY umd_SetRenderTarget(HANDLE h, CONST D3DDDIARG_SETRENDERTARGET *p)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_LOG_ONE("SetRenderTarget");
+    if (d == NULL || p == NULL) {
+        return E_INVALIDARG;
+    }
+    d->rt = umd_res_find(p->hRenderTarget);
+    return S_OK;
+}
+
+static HRESULT APIENTRY umd_SetDisplayMode(HANDLE h, CONST D3DDDIARG_SETDISPLAYMODE *p)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_RESOURCE *r;
+    D3DDDICB_SETDISPLAYMODE sdm;
+    UMD_LOG_ONE("SetDisplayMode");
+    if (d == NULL || p == NULL) {
+        return E_INVALIDARG;
+    }
+    r = umd_res_find(p->hResource);
+    if (r == NULL || d->cbs.pfnSetDisplayModeCb == NULL) {
+        return E_INVALIDARG;
+    }
+    memset(&sdm, 0, sizeof(sdm));
+    sdm.hPrimaryAllocation = r->hAllocation;
+    return d->cbs.pfnSetDisplayModeCb(d, &sdm);
+}
 
 static HRESULT APIENTRY umd_Flush(HANDLE h)
 { (void)h; UMD_LOG_ONE("Flush"); return S_OK; }
 
 static HRESULT APIENTRY umd_GetInfo(HANDLE h, UINT id, VOID *buf, UINT size)
 { (void)h; (void)id; (void)buf; (void)size; UMD_LOG_ONE("GetInfo"); return E_NOTIMPL; }
-
-static HRESULT APIENTRY umd_GetPitch(HANDLE h, D3DDDIARG_GETPITCH *p)
-{ (void)h; (void)p; UMD_LOG_ONE("GetPitch"); return E_NOTIMPL; }
 
 static HRESULT APIENTRY umd_SetVertexShaderDecl(HANDLE h, HANDLE sh)
 { (void)h; (void)sh; UMD_LOG_ONE("SetVertexShaderDecl"); return S_OK; }
@@ -340,6 +801,25 @@ static HRESULT APIENTRY umd_CreateDevice(HANDLE hAdapter, D3DDDIARG_CREATEDEVICE
     f->pfnOpenResource = umd_OpenResource;
     f->pfnGetPitch = umd_GetPitch;
     f->pfnDestroyDevice = umd_DestroyDevice;
+    p->hDevice = (HANDLE)d;
+    if (d->cbs.pfnCreateContextCb != NULL) {
+        D3DDDICB_CREATECONTEXT cc;
+        memset(&cc, 0, sizeof(cc));
+        if (d->cbs.pfnCreateContextCb((HANDLE)d, &cc) == S_OK) {
+            d->hContext = cc.hContext;
+            d->pCommandBuffer = cc.pCommandBuffer;
+            d->CommandBufferSize = cc.CommandBufferSize;
+            d->pAllocationList = cc.pAllocationList;
+            d->AllocationListSize = cc.AllocationListSize;
+            d->pPatchLocationList = cc.pPatchLocationList;
+            d->PatchLocationListSize = cc.PatchLocationListSize;
+            umd_log("CreateContext hContext=%p cmdbuf=%p size=%x",
+                    cc.hContext, cc.pCommandBuffer,
+                    (unsigned)cc.CommandBufferSize);
+        } else {
+            umd_log("CreateContextCb failed");
+        }
+    }
     umd_log("CreateDevice hAdapter=%p hDevice=%p interface=%x version=%x",
             hAdapter, p->hDevice, p->Interface, p->Version);
     return S_OK;
@@ -350,6 +830,12 @@ static HRESULT APIENTRY umd_DestroyDevice(HANDLE hDevice)
     UMD_DEVICE *d = (UMD_DEVICE *)hDevice;
     umd_log("DestroyDevice %p", hDevice);
     if (d != NULL) {
+        if (d->hContext != NULL && d->cbs.pfnDestroyContextCb != NULL) {
+            D3DDDICB_DESTROYCONTEXT dc;
+            memset(&dc, 0, sizeof(dc));
+            dc.hContext = d->hContext;
+            d->cbs.pfnDestroyContextCb(d, &dc);
+        }
         free(d);
     }
     return S_OK;

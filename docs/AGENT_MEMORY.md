@@ -19,7 +19,24 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
-- **preview.78 — текущая сборка (Stage 3A, UMD bring-up)**: собственный
+- **preview.79 (Stage 3A, второй шаг UMD)**: в `gma900umd.c` — реальные
+  CreateResource/OpenResource/DestroyResource через `pfnAllocateCb`/
+  `pfnDeallocateCb` (приватные данные 'UMLA', SegmentId по умолчанию —
+  сист. память выделяет dxgkrnl; KMD видит `GMA900_UMD_ALLOC_PRIV`),
+  Lock/Unlock через `pfnLockCb`/`pfnUnlockCb`, Present через `pfnPresentCb`
+  (контекст создаётся в CreateDevice через `pfnCreateContextCb`),
+  GetPitch, SetRenderTarget, SetDisplayMode (`pfnSetDisplayModeCb`),
+  программные Clear/ColorFill/Blt (32bpp через залоченные буферы).
+  `tools/d3d9_test.c` — Direct3DCreate9Ex+CreateDeviceEx+Clear+PresentEx.
+  **Регистрация UMD**: `UserModeDriverName` (class key 0000) выставлен в
+  REG_MULTI_SZ `gma900umd.dll\0cdd.dll` (через reg add; в INF пока cdd.dll).
+  После перезагрузки: рабочий стол жив (1280×800; `control-interrupt=6`,
+  `vsync=2` — ОС теперь дёргает VSync-путь, но счётчик не растёт), НО
+  `Direct3DCreate9Ex` вернул **0x8876086A (D3DERR_NOTAVAILABLE)**, а
+  `gma900umd.log` после запуска теста не создан — **dxgkrnl наш UMD не
+  загружает** (OpenAdapter от ОС не вызывался). Причина неизвестна; копать
+  dxgkrnl (UserModeDriverName/загрузка UMD) в следующем шаге.
+- **preview.78 (Stage 3A, UMD bring-up)**: собственный
   32-bit D3D9Ex UMD `umd/gma900umd.c` -> `gma900umd.dll` (сборка в
   build_and_test.sh через `-idirafter .toolchain/umdinc`, там же лежат
   извлечённые WDK-заголовки `d3dumddi.h d3dukmdt.h d3dkmddi.h d3dkmthk.h
