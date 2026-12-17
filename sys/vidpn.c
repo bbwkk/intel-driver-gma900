@@ -511,7 +511,11 @@ NTSTATUS NTAPI DxgkDdiEnumVidPnCofuncModality(IN const HANDLE hAdapter,
             s1 = gma900_enum_source_modes(vi, hVidPn, source_id, &modes);
         }
         if (!(pivot_type == GMA900_EPT_VIDPNTARGET && pivot_tgt == target_id)) {
-            s2 = gma900_enum_target_modes(vi, hVidPn, target_id, &modes);
+            /* preview.75: only the physical LVDS timing (native panel mode);
+             * scaled sizes stay in the SourceModeSet of the same path. */
+            GMA900_MODE_LIST tgt = modes;
+            tgt.Count = 1;
+            s2 = gma900_enum_target_modes(vi, hVidPn, target_id, &tgt);
         }
         if (!NT_SUCCESS(s1)) {
             gma900_mark_value("Gma900EnumSourceStatus", (ULONG)s1);
@@ -564,10 +568,17 @@ NTSTATUS NTAPI DxgkDdiCommitVidPn(IN const HANDLE hAdapter,
      * hPrimaryAllocation(0xC), Flags(0x10). */
     hVidPn = (PVOID)(ULONG_PTR)a[0];
     source_id = a[1];
+    /* preview.75: a display-settings mode change passes D3DDDI_ID_ALL
+     * (0xFFFFFFFF); AcquireSourceModeSet would fail on that id. */
+    if (source_id == 0xFFFFFFFFu) {
+        source_id = 0;
+    }
+    {
+        char t[32];
+        gma900_snprintf(t, sizeof(t), "%x", (unsigned long)source_id);
+        gma900_sticky_text("last-commit-srcid", t);
+    }
 
-    /* preview.74: read the pinned source mode (width/height) and switch the
-     * pipe source / panel fitter accordingly; DPLL_B and LVDS are left alone
-     * (erratum #28). */
     if (hVidPn != NULL && device->Interface.DxgkCbQueryVidPnInterface != NULL) {
         DXGK_VIDPN_INTERFACE *vi = NULL;
         NTSTATUS st = ((GMA900_QUERY_VIDPN_INTERFACE)
@@ -599,22 +610,55 @@ NTSTATUS NTAPI DxgkDdiCommitVidPn(IN const HANDLE hAdapter,
         }
     }
     if (w != 0 && h != 0 && device->MmioBase != NULL) {
-        ULONG pfit;
-        if (w == device->PanelW && h == device->PanelH) {
-            pfit = 0; /* native: 1:1, panel fitter off */
-        } else {
-            pfit = device->SavedPfit; /* scaled by the BIOS PFIT setting */
+        PUCHAR mmio = (PUCHAR)device->MmioBase;
+        ULONG want = ((w - 1u) << 16) | (h - 1u);
+        ULONG cur = *(volatile ULONG *)(mmio + GMA900_PIPESRC_B);
+        ULONG pfit = (w == device->PanelW && h == device->PanelH)
+                         ? (device->SavedPfit & 0x8u) /* native: 1:1, only the
+                                                        * 8->6 dither bit */
+                         : device->SavedPfit;
+        {
+            char t[32];
+            gma900_snprintf(t, sizeof(t), "%x", (unsigned long)pfit);
+            gma900_sticky_text("last-commit-pfit", t);
         }
-        /* PIPESRC_B: ((width - 1) << 16) | (height - 1) */
-        *(volatile ULONG *)((PUCHAR)device->MmioBase + GMA900_PIPESRC_B) =
-            ((w - 1u) << 16) | (h - 1u);
-        *(volatile ULONG *)((PUCHAR)device->MmioBase + GMA900_PFIT_CONTROL) =
-            pfit;
+        if (cur != want) {
+            /* preview.75: Gen3 requires the plane/pipe to be off while
+             * PIPESRC_B and PFIT_CONTROL change (i915 i9xx_crtc_disable /
+             * enable).  DPLL_B, LVDS and the HTOTAL..VSYNC timings are NOT
+             * touched (erratum #28). */
+            ULONG dspb = *(volatile ULONG *)(mmio + GMA900_DSPBCNTR);
+            ULONG dspbase = *(volatile ULONG *)(mmio + GMA900_DSPBADDR);
+            ULONG pbconf = *(volatile ULONG *)(mmio + GMA900_PIPECONF_B);
+
+            /* 1. plane off + arming write */
+            *(volatile ULONG *)(mmio + GMA900_DSPBCNTR) = dspb & ~0x80000000u;
+            *(volatile ULONG *)(mmio + GMA900_DSPBADDR) = dspbase;
+            KeStallExecutionProcessor(20000);
+            /* 2. pipe off */
+            *(volatile ULONG *)(mmio + GMA900_PIPECONF_B) = pbconf & ~0x80000000u;
+            KeStallExecutionProcessor(20000);
+            /* 3. pipe source */
+            *(volatile ULONG *)(mmio + GMA900_PIPESRC_B) = want;
+            /* 4. panel fitter: ratios reset so the auto-scaler recomputes */
+            *(volatile ULONG *)(mmio + 0x61234u) = 0;
+            *(volatile ULONG *)(mmio + GMA900_PFIT_CONTROL) = pfit;
+            /* 5. pipe on */
+            *(volatile ULONG *)(mmio + GMA900_PIPECONF_B) = pbconf | 0x80000000u;
+            KeStallExecutionProcessor(20000);
+            device->PlaneGttAddr = 0;
+        } else {
+            *(volatile ULONG *)(mmio + 0x61234u) = 0;
+            *(volatile ULONG *)(mmio + GMA900_PFIT_CONTROL) = pfit;
+        }
         device->CurWidth = w;
         device->CurHeight = h;
         device->CurPfit = pfit;
-        gma900_sticky("commit-wh", (w << 16) | (h & 0xFFFFu));
-        gma900_sticky("commit-pfit", pfit);
+        {
+            char t[32];
+            gma900_snprintf(t, sizeof(t), "%ux%u", (unsigned)w, (unsigned)h);
+            gma900_sticky_text("last-commit-wh", t);
+        }
     }
     gma900_mark_stage("vidpn-commit", (w << 16) | h);
     return STATUS_SUCCESS;

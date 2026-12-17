@@ -164,9 +164,8 @@ typedef struct _GMA900_ALLOC {
 } GMA900_ALLOC;
 
 #define GMA900_ALLOC_MAGIC 0x434F4C41u /* 'ALOC' */
-#define GMA900_ALLOC_TRACK_MAX 16
+#define GMA900_ALLOC_TRACK_MAX 64
 static GMA900_ALLOC *gma900_allocs[GMA900_ALLOC_TRACK_MAX];
-static ULONG gma900_alloc_count;
 
 #if defined(__i386__)
 _Static_assert(offsetof(GMA900_ABI_NOTIFY_DATA, u.DmaCompleted.SubmissionFenceId) == 0x08,
@@ -561,6 +560,13 @@ NTSTATUS NTAPI DxgkDdiSetVidPnSourceAddress(PVOID hAdapter,
         gma900_sticky("src-arg-alloc", a[4]);
         gma900_sticky("src-arg-flags", a[0x11C / 4]); /* after Context[65] */
         gma900_sticky("src-arg-vga", vga);
+        {
+            char t[40];
+            gma900_snprintf(t, sizeof(t), "%ux%u", (unsigned)w, (unsigned)h);
+            gma900_sticky_text("last-disp-size", t);
+            gma900_snprintf(t, sizeof(t), "%x", (unsigned long)pitch);
+            gma900_sticky_text("last-disp-stride", t);
+        }
         gma900_trace_push(1, "disp-plane", plane);
         gma900_trace_push(1, "disp-base", gttaddr);
         gma900_trace_push(1, "disp-cntr", cntr);
@@ -821,8 +827,25 @@ NTSTATUS NTAPI DxgkDdiCreateAllocation(PVOID hAdapter, PVOID pArg)
         al->Pitch = pitch;
         al->Size = size;
         al->Type = type;
-        if (gma900_alloc_count < GMA900_ALLOC_TRACK_MAX) {
-            gma900_allocs[gma900_alloc_count++] = al;
+        {
+            ULONG ti;
+            int placed = 0;
+            for (ti = 0; ti < GMA900_ALLOC_TRACK_MAX; ti++) {
+                if (gma900_allocs[ti] == NULL) {
+                    gma900_allocs[ti] = al;
+                    placed = 1;
+                    break;
+                }
+            }
+            if (!placed) {
+                for (ti = 0; ti < GMA900_ALLOC_TRACK_MAX; ti++) {
+                    if (gma900_allocs[ti] != NULL &&
+                        gma900_allocs[ti]->Magic != GMA900_ALLOC_MAGIC) {
+                        gma900_allocs[ti] = al;
+                        break;
+                    }
+                }
+            }
         }
 
         info[0x0C / 4] = size; /* Size */
@@ -859,6 +882,14 @@ NTSTATUS NTAPI DxgkDdiDestroyAllocation(PVOID hAdapter, PVOID pArg)
         for (i = 0; i < num; i++) {
             GMA900_ALLOC *al = (GMA900_ALLOC *)(ULONG_PTR)list[i];
             if (al != NULL && al->Magic == GMA900_ALLOC_MAGIC) {
+                ULONG ti;
+                /* preview.75: unlink from the tracker BEFORE freeing - a
+                 * stale pointer here was a use-after-free in run_pending */
+                for (ti = 0; ti < GMA900_ALLOC_TRACK_MAX; ti++) {
+                    if (gma900_allocs[ti] == al) {
+                        gma900_allocs[ti] = NULL;
+                    }
+                }
                 al->Magic = 0;
                 ExFreePoolWithTag(al, GMA900_POOL_TAG);
             }
@@ -1027,7 +1058,6 @@ static GMA900_PRESENT_PACKET *gma900_pending_pkts[GMA900_PRESENT_MAX_PENDING];
 static volatile ULONG gma900_pending_head;
 static volatile ULONG gma900_pending_tail;
 static ULONG gma900_parg_dumped;
-static ULONG gma900_alist_dumped;
 
 static void gma900_fast_copy32(void *dst, const void *src, ULONG dwords)
 {
@@ -1192,7 +1222,7 @@ static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk
         /* fallback: latest mapped allocation of each type */
         src = NULL;
         dst = NULL;
-        for (i = 0; i < gma900_alloc_count; i++) {
+        for (i = 0; i < GMA900_ALLOC_TRACK_MAX; i++) {
             GMA900_ALLOC *al = gma900_allocs[i];
             if (al == NULL || al->Magic != GMA900_ALLOC_MAGIC || !al->Mapped) {
                 continue;
@@ -1220,9 +1250,6 @@ static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk
         gma900_sticky("p-src-addr", srcAddr);
         gma900_sticky("p-src-mapped", src->Mapped);
         gma900_sticky("p-src-pitch", src->Pitch);
-    }
-    if (gma900_alist_dumped == 0 && gma900_alloc_count != 0) {
-        gma900_alist_dumped = 1;
     }
     if ((ULONG64)device->StolenSize + dstAddr + dst->Size > device->GmadrSize) {
         gma900_sticky("exec-oob", dstAddr);
