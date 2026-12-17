@@ -103,7 +103,7 @@ static void gma900_record_entry_marker(PUNICODE_STRING registry_path)
  * dxgkrnl stores in the minidump), and on cold paths the ring is also
  * dumped into the service key (Gma900Trace) for gma900-diag / reg query.
  */
-#define GMA900_TRACE_MAX 128
+#define GMA900_TRACE_MAX 256
 typedef struct _GMA900_TRACE_ENTRY {
     ULONG Seq;
     ULONG Kind; /* 0 = stage, 1 = value, 2 = text name */
@@ -197,8 +197,8 @@ ULONG gma900_trace_format(char *out, ULONG cap)
 /* Cold path only (SetPowerState / StopDevice): dump the ring as REG_SZ. */
 void gma900_trace_dump_registry(void)
 {
-    static char text[4096];
-    static WCHAR wide[4096];
+    static char text[8192];
+    static WCHAR wide[8192];
     OBJECT_ATTRIBUTES attributes;
     UNICODE_STRING value_name;
     HANDLE key = NULL;
@@ -233,6 +233,54 @@ void gma900_trace_dump_registry(void)
         ZwSetValueKey(key, &value_name, 0, REG_DWORD, &seq, sizeof(seq));
     }
     ZwClose(key);
+}
+
+/*
+ * preview.64: the ring is also dumped to the registry from a system thread
+ * every second, so a *hang* (not just a bugcheck) still leaves the trace in
+ * the service key (read it from safe mode with "reg query ... /v Gma900Trace").
+ */
+static HANDLE gma900_trace_thread_handle;
+static volatile LONG gma900_trace_thread_stop_req;
+
+static VOID NTAPI gma900_trace_thread_main(PVOID context)
+{
+    LARGE_INTEGER interval;
+
+    UNREFERENCED_PARAMETER(context);
+    interval.QuadPart = -10000000LL; /* 1 second (relative) */
+    while (gma900_trace_thread_stop_req == 0) {
+        KeDelayExecutionThread(KernelMode, FALSE, &interval);
+        if (gma900_trace_thread_stop_req == 0) {
+            gma900_trace_dump_registry();
+        }
+    }
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+void gma900_trace_thread_start(void)
+{
+    if (gma900_trace_thread_handle != NULL) {
+        return;
+    }
+    gma900_trace_thread_stop_req = 0;
+    if (!NT_SUCCESS(PsCreateSystemThread(&gma900_trace_thread_handle,
+                                          THREAD_ALL_ACCESS, NULL, NULL, NULL,
+                                          gma900_trace_thread_main, NULL))) {
+        gma900_trace_thread_handle = NULL;
+    }
+}
+
+void gma900_trace_thread_stop(void)
+{
+    if (gma900_trace_thread_handle == NULL) {
+        return;
+    }
+    gma900_trace_thread_stop_req = 1;
+    KeWaitForSingleObject(gma900_trace_thread_handle, Executive, KernelMode,
+                          FALSE, NULL);
+    ZwClose(gma900_trace_thread_handle);
+    gma900_trace_thread_handle = NULL;
 }
 
 NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject,
@@ -449,6 +497,7 @@ NTSTATUS NTAPI DxgkDdiStartDevice(PVOID hAdapter,
              (unsigned)GMA900_CHILD_COUNT);
     /* cold path: make the trace visible to gma900-diag after boot */
     gma900_trace_dump_registry();
+    gma900_trace_thread_start();
     return STATUS_SUCCESS;
 }
 
@@ -464,6 +513,7 @@ NTSTATUS NTAPI DxgkDdiStopDevice(PVOID hAdapter)
 
     DbgPrint("gma900: StopDevice\n");
     gma900_trace_dump_registry();
+    gma900_trace_thread_stop();
     gma900_hw_stop(device);
     return STATUS_SUCCESS;
 }

@@ -16,6 +16,9 @@ IoGetDeviceProperty@20
 ZwOpenKey@12
 ZwSetValueKey@24
 ZwClose@4
+PsCreateSystemThread@28
+PsTerminateSystemThread@4
+KeDelayExecutionThread@12
 RtlInitUnicodeString@8
 ; --- required by displib.lib / libcntpr.lib (gate-open build) ---
 IoAllocateMdl@20

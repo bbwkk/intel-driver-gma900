@@ -13,13 +13,15 @@
 
 - `preview.44 … preview.61` — **закоммичены и запушены** (commit `33d4866`,
   точка отката перед preview.62).
-- **preview.63 — текущая сборка**: исправлен сдвиг union в
-  `DXGKARGCB_NOTIFY_INTERRUPT_DATA` (fence-цепочка теперь читается dxgkrnl
-  правильно) + PreferredSegment=1, ApertureSegmentCommitLimit, сегмент из
-  BAR2, `_Static_assert` ABI. Тесты: трейс — `Gma900Trace` (REG_SZ в служебном
-  ключе gma900, холодные пути SetPowerState/StopDevice) и в минидампе через
-  `DxgkDdiCollectDbgInfo` (текст `#N S/V name=0x... irql=...`). Маркеры
-  Gma900Stage/Gma900Hxx в hot DDI больше не обновляются.
+- **preview.64 — текущая сборка**: с preview.63 (правильный offset union в
+  `DXGKARGCB_NOTIFY_INTERRUPT_DATA`) BSOD 0x116 ушёл, но загрузка **зависает
+  на «Starting Windows»** (сеть при этом поднимается). Добавлен системный
+  поток, раз в 1 с пишущий кольцо трейса в `Gma900Trace` (REG_SZ), чтобы
+  читать трейс после зависания из безопасного режима:
+  `reg query HKLM\SYSTEM\CurrentControlSet\Services\gma900 /v Gma900Trace`.
+  Также трейс копируется в минидамп через `DxgkDdiCollectDbgInfo`
+  (текст `#N S/V name=0x... irql=...`). Маркеры Gma900Stage/Gma900Hxx в hot
+  DDI больше не обновляются.
 - Предыдущий результат (preview.61): BSOD `0x116`, Arg2 = gma900+0x3810 =
   DxgkDdiCollectDbgInfo; причина — незавершённые fence (см. §3).
 - Последний «живой» прогресс (preview.58): дошли до **`DxgkDdiPresent`** —
@@ -327,7 +329,8 @@ not supported) → `Patch`/`SubmitCommand` → … → `SetPowerState`,
 | .60 | NotifyInterrupt + QueryCurrentFence | **BSOD 0x116** (та же сигнатура: нет QueueDpc/NotifyDpc) |
 | .61 | ZwFlushKey после каждого маркера | **BSOD 0x116** (медленно + маркеры всё равно не сохранялись) |
 | .62 | кольцевой трейс в .bss (без реестра в горячих DDI), CollectDbgInfo копирует трейс в дамп; fence-цепочка SynchronizeExecution→NotifyInterrupt+QueueDpc, DpcRoutine→NotifyDpc; PreemptCommand SUCCESS+preempted; CreateContext/DestroyContext; QueryAdapterInfo (32-бит DMA, MaxAllocationListSlotId=0xFFFF, CpuTranslatedAddress=BAR2, CommitLimit=Size); BuildPagingBuffer/Present пишут MI_NOOP и двигают pDmaBuffer; hal!KeGetCurrentIrql; опциональные overlay-DDI = NULL; лог CmResourceTypeInterrupt | **BSOD 0x116**, но трейс из дампа показал: submitCommand(fence=1, irql=2) и dpc(irql=2) **вызваны**; трейс до `#395`. Причина — сдвиг union в `DXGKARGCB_NOTIFY_INTERRUPT_DATA` (+0x04 вместо +0x08) |
-| .63 | `GMA900_ABI_NOTIFY_DATA` с явным padding (union 0x08) + _Static_assert на offsetof; PreferredSegment.SegmentId0=1; AllocationPriority=0x78000000; `ApertureSegmentCommitLimit`=размер сегмента; Size/CommitLimit сегмента из BAR2 (fallback 0x10000000) | собрано, установлено — результат ожидается |
+| .63 | `GMA900_ABI_NOTIFY_DATA` с явным padding (union 0x08) + _Static_assert на offsetof; PreferredSegment.SegmentId0=1; AllocationPriority=0x78000000; `ApertureSegmentCommitLimit`=размер сегмента; Size/CommitLimit сегмента из BAR2 (fallback 0x10000000) | **завис на «Starting Windows»** (сеть подключилась); BSOD 0x116 больше нет. В трейсе из реестра только `#0..#38` (дамп на StartDevice) — runtime-события не сбрасывались |
+| .64 | системный поток (PsCreateSystemThread + KeDelayExecutionThread) раз в 1 с дампит кольцо в `Gma900Trace`; кольцо 256 записей, буфер текста 8192 | собрано, установлено — результат ожидается |
 
 Дампы: `<share>/general/wdbg59.txt`, `wdbg60.txt` (артефакты cdb по
 minidump'ам `121726-22152-01.dmp`, `121726-22027-01.dmp` на ноутбуке),

@@ -72,6 +72,8 @@ void gma900_mark_text(const char *name, const char *text);
 void gma900_trace_push(ULONG kind, const char *name, ULONG value);
 ULONG gma900_trace_format(char *out, ULONG cap);
 void gma900_trace_dump_registry(void);
+void gma900_trace_thread_start(void);
+void gma900_trace_thread_stop(void);
 
 /* sys/dxgk_init.c: the Displib DxgkInitialize handshake, with stage markers. */
 NTSTATUS gma900_dxgk_initialize(PDRIVER_OBJECT DriverObject,
