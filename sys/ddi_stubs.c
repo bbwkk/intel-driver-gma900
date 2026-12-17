@@ -42,9 +42,20 @@ BOOLEAN NTAPI DxgkDdiInterruptRoutine(PVOID hAdapter, ULONG MessageNumber)
     return FALSE;
 }
 
+typedef VOID (NTAPI *GMA900_CB_NOTIFY_DPC)(HANDLE hAdapter);
+
 VOID NTAPI DxgkDdiDpcRoutine(PVOID hAdapter)
 {
-    UNREFERENCED_PARAMETER(hAdapter);
+    GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
+
+    gma900_trace_push(0, "dpc", 0);
+    /* preview.62: WDDM 1.x closes the fence only after DxgkCbNotifyDpc is
+     * called from the miniport DPC routine.  An empty DPC was the root cause
+     * of the 0x116 TDR (audit 2026-12-17, confirmed against VirtualBox). */
+    if (device != NULL && device->Interface.DxgkCbNotifyDpc != NULL) {
+        ((GMA900_CB_NOTIFY_DPC)device->Interface.DxgkCbNotifyDpc)(
+            device->DxgkDeviceHandle);
+    }
 }
 
 NTSTATUS NTAPI DxgkDdiSetPowerState(PVOID hAdapter, ULONG DeviceUid,
@@ -56,6 +67,8 @@ NTSTATUS NTAPI DxgkDdiSetPowerState(PVOID hAdapter, ULONG DeviceUid,
     UNREFERENCED_PARAMETER(ActionType);
     gma900_mark_stage("set-power",
                       ((ULONG)DeviceUid << 8) | (ULONG)DevicePowerState);
+    /* cold path (PASSIVE): dump the trace ring into the service key */
+    gma900_trace_dump_registry();
     return STATUS_SUCCESS;
 }
 
@@ -147,12 +160,29 @@ NTSTATUS NTAPI DxgkDdiQueryAdapterInfo(PVOID hAdapter, PVOID pQueryAdapterInfo)
         if (qs->NbSegment < 1) {
             qs->NbSegment = 1;
         }
-        seg = (GMA900_SEGMENTDESCRIPTOR *)qs->pSegmentDescriptor;
-        RtlZeroMemory(seg, sizeof(*seg));
-        /* The 256 MiB framebuffer aperture (BAR2 / GMADR): aperture with a
-         * CPU-visible mapping, no AGP, no banking. */
-        seg->Size = 256UL * 1024UL * 1024UL;
-        seg->Flags = 0x00000005UL; /* Aperture | CpuVisible */
+        {
+            GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
+            unsigned long long bar2_base = 0;
+            if (device != NULL) {
+                bar2_base = device->bars.bar[2].base;
+            }
+            seg = (GMA900_SEGMENTDESCRIPTOR *)qs->pSegmentDescriptor;
+            RtlZeroMemory(seg, sizeof(*seg));
+            /* The 256 MiB framebuffer aperture (BAR2 / GMADR): aperture with
+             * a CPU-visible mapping, no AGP, no banking.
+             * Segment ids are 1-based: this descriptor is segment 1.
+             * preview.62: fill CpuTranslatedAddress (BAR2 physical base from
+             * the translated resources) and CommitLimit - dxgkrnl's memory
+             * manager needs both (audit 2026-12-17). */
+            seg->BaseAddress = 0;
+            seg->CpuTranslatedAddress = bar2_base;
+            seg->Size = 256UL * 1024UL * 1024UL;
+            seg->CommitLimit = seg->Size;
+            seg->Flags = 0x00000005UL; /* Aperture | CpuVisible */
+            gma900_mark_value("Gma900SegBaseHi", (ULONG)(bar2_base >> 32));
+            gma900_mark_value("Gma900SegBaseLo", (ULONG)bar2_base);
+            gma900_mark_value("Gma900SegCommit", seg->CommitLimit);
+        }
         qs->PagingBufferSegmentId = 0;
         qs->PagingBufferSize = 0x10000;
         qs->PagingBufferPrivateDataSize = 0;
@@ -164,8 +194,16 @@ NTSTATUS NTAPI DxgkDdiQueryAdapterInfo(PVOID hAdapter, PVOID pQueryAdapterInfo)
             return STATUS_INVALID_PARAMETER;
         }
         RtlZeroMemory(output, output_size);
-        /* HighestAcceptableAddress: every physical address is acceptable. */
-        *(unsigned long long *)output = 0xFFFFFFFFFFFFFFFFULL;
+        /* HighestAcceptableAddress: GMA 900/GTT is 32-bit only (Gen4 added
+         * bits [35:32] in PGTBL_ADDRESS_HI_MASK): LowPart 0xFFFFFFFF,
+         * HighPart 0.  preview.62 (audit). */
+        *(unsigned long *)output = 0xFFFFFFFFUL;
+        *((unsigned long *)output + 1) = 0;
+        /* MaxAllocationListSlotId must not be 0 for Present/Render lists.
+         * Offsets from DXGK_DRIVERCAPS (WDK 7.1 x86): 0x08. */
+        if (output_size >= 0x0C) {
+            *(unsigned long *)((char *)output + 0x08) = 0xFFFFUL;
+        }
         /*
          * WDDMVersion.  dxgkrnl (FUN_0006bcde) reads the dword at offset
          * 0x148 of the DXGK_DRIVERCAPS buffer (this+0x4c0) and requires it
@@ -629,42 +667,122 @@ NTSTATUS NTAPI DxgkDdiPatch(PVOID hContext, PVOID pArg)
     return STATUS_SUCCESS;
 }
 typedef VOID (NTAPI *GMA900_CB_NOTIFY_INTERRUPT)(HANDLE hAdapter, PVOID pData);
+typedef VOID (NTAPI *GMA900_CB_QUEUE_DPC)(HANDLE DeviceHandle);
+typedef BOOLEAN (NTAPI *GMA900_SYNC_ROUTINE)(PVOID Context);
+typedef NTSTATUS (NTAPI *GMA900_CB_SYNC_EXEC)(HANDLE DeviceHandle,
+                                              GMA900_SYNC_ROUTINE Routine,
+                                              PVOID Context, ULONG MessageNumber,
+                                              PBOOLEAN ReturnValue);
 static ULONG gma900_last_fence;
+
+typedef struct _GMA900_SYNC_NOTIFY {
+    GMA900_DEVICE *device;
+    ULONG notify[18]; /* DXGKARGCB_NOTIFY_INTERRUPT_DATA, 72 bytes */
+} GMA900_SYNC_NOTIFY;
+
+/* Runs at DIRQL inside DxgkCbSynchronizeExecution. */
+static BOOLEAN NTAPI gma900_sync_notify_cb(PVOID ctx)
+{
+    GMA900_SYNC_NOTIFY *s = (GMA900_SYNC_NOTIFY *)ctx;
+
+    if (s->device->Interface.DxgkCbNotifyInterrupt != NULL) {
+        ((GMA900_CB_NOTIFY_INTERRUPT)
+             s->device->Interface.DxgkCbNotifyInterrupt)(
+            s->device->DxgkDeviceHandle, s->notify);
+    }
+    if (s->device->Interface.DxgkCbQueueDpc != NULL) {
+        ((GMA900_CB_QUEUE_DPC)s->device->Interface.DxgkCbQueueDpc)(
+            s->device->DxgkDeviceHandle);
+    }
+    return TRUE;
+}
+
+/*
+ * preview.62 fence chain (audit 2026-12-17):
+ *   SubmitCommand/PreemptCommand (DISPATCH_LEVEL) -> DxgkCbSynchronizeExecution
+ *   (DIRQL callback) -> DxgkCbNotifyInterrupt + DxgkCbQueueDpc
+ *   -> DxgkDdiDpcRoutine -> DxgkCbNotifyDpc
+ * Previously only NotifyInterrupt was called (from DISPATCH_LEVEL, no DPC),
+ * so dxgmms1 never closed the fence and TDR fired (0x116, preview.59-61).
+ * If the adapter has no interrupt object (e.g. a VM without an IRQ line),
+ * DxgkCbSynchronizeExecution fails; fall back to the direct calls.
+ */
+static void gma900_notify_device(GMA900_DEVICE *device, ULONG *notify)
+{
+    if (device == NULL) {
+        return;
+    }
+    if (device->Interface.DxgkCbSynchronizeExecution != NULL &&
+        device->Interface.DxgkCbNotifyInterrupt != NULL) {
+        GMA900_SYNC_NOTIFY s;
+        BOOLEAN retv = FALSE;
+        s.device = device;
+        RtlCopyMemory(s.notify, notify, sizeof(s.notify));
+        if (NT_SUCCESS(((GMA900_CB_SYNC_EXEC)
+                device->Interface.DxgkCbSynchronizeExecution)(
+                device->DxgkDeviceHandle, gma900_sync_notify_cb, &s, 0,
+                &retv)) && retv) {
+            return;
+        }
+    }
+    if (device->Interface.DxgkCbNotifyInterrupt != NULL) {
+        ((GMA900_CB_NOTIFY_INTERRUPT)device->Interface.DxgkCbNotifyInterrupt)(
+            device->DxgkDeviceHandle, notify);
+    }
+    if (device->Interface.DxgkCbQueueDpc != NULL) {
+        ((GMA900_CB_QUEUE_DPC)device->Interface.DxgkCbQueueDpc)(
+            device->DxgkDeviceHandle);
+    }
+}
 
 NTSTATUS NTAPI DxgkDdiSubmitCommand(PVOID hAdapter, PVOID pArg)
 {
     GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
     ULONG *a = (ULONG *)pArg;
     ULONG fence;
+    ULONG notify[18];
 
     if (a == NULL) {
         return STATUS_INVALID_PARAMETER;
     }
     /* DXGKARG_SUBMITCOMMAND x86: hDevice/hContext(0), DmaBufferSegmentId(4),
      * DmaBufferPhysicalAddress(8), DmaBufferSize(0x10), ...,
-     * SubmissionFenceId(0x2C).  SubmitCommand runs at DISPATCH_LEVEL.
-     * The earlier preview.59 returned SUCCESS without ever completing the
-     * fence: the scheduler waited, TDR fired, recovery failed and the box
-     * bugchecked 0x116 VIDEO_TDR_FAILURE (responsible: gma900+0x37C0).
-     * We complete the submission immediately through DxgkCbNotifyInterrupt
-     * (DXGK_INTERRUPT_DMA_COMPLETED) - no GPU ring exists in stage 1. */
+     * SubmissionFenceId(0x2C).  IRQL = DISPATCH_LEVEL. */
     fence = a[0x2C / 4];
     gma900_last_fence = fence;
-    if (device != NULL &&
-        device->Interface.DxgkCbNotifyInterrupt != NULL) {
-        ULONG notify[18];
-        RtlZeroMemory(notify, sizeof(notify));
-        notify[0] = 1;     /* DXGK_INTERRUPT_DMA_COMPLETED */
-        notify[1] = fence; /* DmaCompleted.SubmissionFenceId */
-        notify[2] = 0;     /* NodeOrdinal */
-        notify[3] = 0;     /* EngineOrdinal */
-        ((GMA900_CB_NOTIFY_INTERRUPT)
-             device->Interface.DxgkCbNotifyInterrupt)(
-            device->DxgkDeviceHandle, notify);
-    }
+    gma900_trace_push(1, "submitCommand", fence);
+    RtlZeroMemory(notify, sizeof(notify));
+    notify[0] = 1;     /* DXGK_INTERRUPT_DMA_COMPLETED */
+    notify[1] = fence; /* DmaCompleted.SubmissionFenceId */
+    notify[2] = 0;     /* NodeOrdinal */
+    notify[3] = 0;     /* EngineOrdinal */
+    gma900_notify_device(device, notify);
     return STATUS_SUCCESS;
 }
-GMA900_STUB_2(DxgkDdiPreemptCommand)
+
+NTSTATUS NTAPI DxgkDdiPreemptCommand(PVOID hAdapter, PVOID pArg)
+{
+    GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
+    ULONG *a = (ULONG *)pArg;
+    ULONG notify[18];
+
+    if (a == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    /* DXGKARG_PREEMPTCOMMAND: PreemptionFenceId(0), NodeOrdinal(4),
+     * EngineOrdinal(8), Flags(0xC).  Must return STATUS_SUCCESS and report
+     * DXGK_INTERRUPT_DMA_PREEMPTED (audit; returning NOT_SUPPORTED gives
+     * 0x119 VIDEO_SCHEDULER_INTERNAL_ERROR). */
+    gma900_trace_push(1, "preemptCommand", a[0]);
+    RtlZeroMemory(notify, sizeof(notify));
+    notify[0] = 2;                    /* DXGK_INTERRUPT_DMA_PREEMPTED */
+    notify[1] = a[0];                 /* PreemptionFenceId */
+    notify[2] = gma900_last_fence;    /* LastCompletedFenceId */
+    notify[3] = a[1];                 /* NodeOrdinal */
+    notify[4] = a[2];                 /* EngineOrdinal */
+    gma900_notify_device(device, notify);
+    return STATUS_SUCCESS;
+}
 NTSTATUS NTAPI DxgkDdiBuildPagingBuffer(PVOID hAdapter, PVOID pArg)
 {
     ULONG op;
@@ -684,7 +802,16 @@ NTSTATUS NTAPI DxgkDdiBuildPagingBuffer(PVOID hAdapter, PVOID pArg)
      * report success; the operation type is recorded for the next marker read.
      */
     op = *(ULONG *)((char *)pArg + 0x10);
-    gma900_mark_stage("build-paging", op);
+    gma900_trace_push(1, "buildPagingBuffer", op);
+    {
+        ULONG *a = (ULONG *)pArg;
+        ULONG *pbuf = (ULONG *)(ULONG_PTR)a[0]; /* pDmaBuffer */
+        ULONG dmasize = a[1];                  /* DmaSize */
+        if (pbuf != NULL && dmasize >= 4) {
+            *pbuf = 0; /* MI_NOOP */
+            a[0] = (ULONG)(ULONG_PTR)(pbuf + 1); /* advance pDmaBuffer */
+        }
+    }
     return STATUS_SUCCESS;
 }
 
@@ -752,7 +879,43 @@ NTSTATUS NTAPI DxgkDdiCloseAllocation(PVOID hDevice, PVOID pArg)
     gma900_mark_stage("close-alloc", a[0]);
     return STATUS_SUCCESS;
 }
-GMA900_STUB_2(DxgkDdiCreateContext)
+typedef struct _GMA900_CONTEXT {
+    ULONG Magic;
+    ULONG NodeOrdinal;
+    ULONG EngineAffinity;
+} GMA900_CONTEXT;
+#define GMA900_CONTEXT_MAGIC 0x54584347u /* 'GCXT' */
+
+NTSTATUS NTAPI DxgkDdiCreateContext(PVOID hDevice, PVOID pArg)
+{
+    ULONG *a = (ULONG *)pArg;
+    GMA900_CONTEXT *ctx;
+
+    UNREFERENCED_PARAMETER(hDevice);
+    if (a == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    /* DXGKARG_CREATECONTEXT: hContext(0), NodeOrdinal(4), EngineAffinity(8),
+     * Flags(0xC), pPrivateDriverData(0x10), size(0x14), ContextInfo(0x18..). */
+    ctx = (GMA900_CONTEXT *)ExAllocatePoolWithTag(
+        NonPagedPoolNx, sizeof(*ctx), GMA900_POOL_TAG);
+    if (ctx == NULL) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    RtlZeroMemory(ctx, sizeof(*ctx));
+    ctx->Magic = GMA900_CONTEXT_MAGIC;
+    ctx->NodeOrdinal = a[1];
+    ctx->EngineAffinity = a[2];
+    a[0] = (ULONG)(ULONG_PTR)ctx; /* hContext out */
+    a[0x18 / 4 + 0] = 0x10000;    /* ContextInfo.DmaBufferSize */
+    a[0x18 / 4 + 1] = 0;          /* DmaBufferSegmentSet */
+    a[0x18 / 4 + 2] = 0x100;      /* DmaBufferPrivateDataSize */
+    a[0x18 / 4 + 3] = 0x100;      /* AllocationListSize */
+    a[0x18 / 4 + 4] = 0x100;      /* PatchLocationListSize */
+    a[0x18 / 4 + 5] = 0;          /* DmaBufferAllocationGroup */
+    gma900_trace_push(1, "createContext", a[1]);
+    return STATUS_SUCCESS;
+}
 GMA900_STUB_2(DxgkDdiRender)
 NTSTATUS NTAPI DxgkDdiPresent(PVOID hContext, PVOID pArg)
 {
@@ -771,8 +934,15 @@ NTSTATUS NTAPI DxgkDdiPresent(PVOID hContext, PVOID pArg)
      * STATUS_NOT_SUPPORTED ("Starting Windows" hang).  Build an empty present
      * command and report success: the hardware blit is stage 2 work.
      */
-    gma900_mark_stage("present", a[1]);
-    gma900_mark_value("Gma900PresentColor", a[0x20 / 4]);
+    gma900_trace_push(1, "present", a[1]);
+    {
+        ULONG *pbuf = (ULONG *)(ULONG_PTR)a[0]; /* pDmaBuffer */
+        ULONG dmasize = a[1];                  /* DmaSize */
+        if (pbuf != NULL && dmasize >= 4) {
+            *pbuf = 0; /* MI_NOOP; the real blit is stage 2 */
+            a[0] = (ULONG)(ULONG_PTR)(pbuf + 1);
+        }
+    }
     return STATUS_SUCCESS;
 }
 GMA900_STUB_2(DxgkDdiUpdateOverlay)
@@ -790,7 +960,27 @@ GMA900_STUB_2(DxgkDdiQueryVidPnHWCapability)
 GMA900_STUB_2_OK(DxgkDdiSetPalette)
 GMA900_STUB_2_OK(DxgkDdiSetPointerPosition)
 GMA900_STUB_2_OK(DxgkDdiSetPointerShape)
-GMA900_STUB_2_OK(DxgkDdiCollectDbgInfo)
+NTSTATUS NTAPI DxgkDdiCollectDbgInfo(PVOID hAdapter, PVOID pArg)
+{
+    ULONG *a = (ULONG *)pArg;
+    VOID *buffer;
+    ULONG size;
+
+    UNREFERENCED_PARAMETER(hAdapter);
+    if (a == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    /* DXGKARG_COLLECTDBGINFO: Reason(0), pBuffer(4), BufferSize(8),
+     * pExtension(0xC).  dxgkrnl stores the buffer content in the minidump:
+     * copy the ASCII trace ring here so a bugcheck keeps the history.
+     * No registry access - this DDI may run at a high IRQL. */
+    buffer = (VOID *)(ULONG_PTR)a[1];
+    size = a[2];
+    if (buffer != NULL && size != 0) {
+        gma900_trace_format((char *)buffer, size);
+    }
+    return STATUS_SUCCESS;
+}
 NTSTATUS NTAPI DxgkDdiQueryCurrentFence(PVOID hAdapter, PVOID pArg)
 {
     ULONG *a = (ULONG *)pArg;
@@ -803,10 +993,27 @@ NTSTATUS NTAPI DxgkDdiQueryCurrentFence(PVOID hAdapter, PVOID pArg)
     return STATUS_SUCCESS;
 }
 
-GMA900_STUB_1_OK(DxgkDdiResetFromTimeout)
+NTSTATUS NTAPI DxgkDdiResetFromTimeout(PVOID hAdapter)
+{
+    UNREFERENCED_PARAMETER(hAdapter);
+    gma900_trace_push(0, "resetFromTimeout", 0);
+    return STATUS_SUCCESS;
+}
 GMA900_STUB_1_OK(DxgkDdiRestartFromTimeout)
 GMA900_STUB_1_OK(DxgkDdiDestroyDevice)
-GMA900_STUB_1_OK(DxgkDdiDestroyContext)
+NTSTATUS NTAPI DxgkDdiDestroyContext(PVOID hContext)
+{
+    GMA900_CONTEXT *ctx = (GMA900_CONTEXT *)hContext;
+
+    /* DXGKDDI_DESTROYCONTEXT takes the driver context handle that
+     * DxgkDdiCreateContext returned in hContext (one argument). */
+    if (ctx != NULL && ctx->Magic == GMA900_CONTEXT_MAGIC) {
+        ctx->Magic = 0;
+        ExFreePoolWithTag(ctx, GMA900_POOL_TAG);
+    }
+    gma900_trace_push(0, "destroyContext", 0);
+    return STATUS_SUCCESS;
+}
 GMA900_STUB_1_OK(DxgkDdiDestroyOverlay)
 
 NTSTATUS NTAPI DxgkDdiControlInterrupt(PVOID a, ULONG InterruptType,

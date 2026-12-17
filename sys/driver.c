@@ -91,216 +91,132 @@ static void gma900_record_entry_marker(PUNICODE_STRING registry_path)
     }
 }
 
-/* Read a REG_DWORD from the (already open) service key. */
-static ULONG gma900_read_dword(HANDLE key, const WCHAR *name, ULONG fallback)
-{
-    UNICODE_STRING value_name;
-    UCHAR buffer[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONG)];
-    ULONG result_length = 0;
-    PKEY_VALUE_PARTIAL_INFORMATION info;
-
-    RtlInitUnicodeString(&value_name, name);
-    if (!NT_SUCCESS(ZwQueryValueKey(key, &value_name, KeyValuePartialInformation,
-                                    buffer, sizeof(buffer), &result_length))) {
-        return fallback;
-    }
-    info = (PKEY_VALUE_PARTIAL_INFORMATION)buffer;
-    if (info->Type == REG_DWORD && info->DataLength == sizeof(ULONG)) {
-        ULONG value;
-        RtlCopyMemory(&value, info->Data, sizeof(value));
-        return value;
-    }
-    return fallback;
-}
-
+/* ------------------------------------------------------------------ */
+/* Trace ring: nonpaged .bss, lock-free, safe at any IRQL.            */
+/* ------------------------------------------------------------------ */
 /*
- * Record the last stage the driver reached and its NTSTATUS in the service
- * key.  gma900-diag.exe prints both, which is how DriverEntry/DxgkInitialize
- * and the first DDI calls are visible without a kernel debugger.
- *
- * A later DriverEntry (collect-logs runs "sc start gma900" every time) would
- * overwrite the StartDevice stage with dxgk-init-ok, so every stage is also
- * appended to a small numbered history:
- *   Gma900StageSeq   number of the last entry (wraps after 99)
- *   Gma900H01..      stage name of entry 01, 02, ...
- *   Gma900HS01..     NTSTATUS of entry 01, 02, ...
+ * preview.62: the registry markers were removed from hot DDIs.  They were
+ * (a) slow (ZwSetValueKey/ZwFlushKey on a PATA HDD blew the TDR timer) and
+ * (b) lost at a bugcheck anyway because the hive was not flushed.
+ * Events go to a small ring in paged-pool-free driver .bss; post-mortem they
+ * are copied by DxgkDdiCollectDbgInfo into pCollectDbgInfo->pBuffer (which
+ * dxgkrnl stores in the minidump), and on cold paths the ring is also
+ * dumped into the service key (Gma900Trace) for gma900-diag / reg query.
  */
-/*
- * Current IRQL without importing KeGetCurrentIrql (x86 ntoskrnl does not
- * export it; the WDK uses an inline).  On x86 the IRQL lives in the KPCR at
- * FS:0x24.
- */
-static ULONG gma900_current_irql(void)
+#define GMA900_TRACE_MAX 128
+typedef struct _GMA900_TRACE_ENTRY {
+    ULONG Seq;
+    ULONG Kind; /* 0 = stage, 1 = value, 2 = text name */
+    const char *Name;
+    ULONG Value;
+    ULONG Irql;
+} GMA900_TRACE_ENTRY;
+
+static GMA900_TRACE_ENTRY gma900_trace[GMA900_TRACE_MAX];
+static volatile ULONG gma900_trace_next;
+
+void gma900_trace_push(ULONG kind, const char *name, ULONG value)
 {
-    ULONG irql = 0;
-#if defined(__i386__)
-    __asm__ __volatile__("movl %%fs:0x24,%0" : "=r"(irql));
-#endif
-    return irql;
-}
+    ULONG seq = gma900_trace_next;
+    GMA900_TRACE_ENTRY *e;
 
-/*
- * Calls that arrive above PASSIVE_LEVEL (DxgkDdiQueryChildStatus and
- * DxgkDdiQueryDeviceDescriptor may run at DISPATCH_LEVEL) cannot write to the
- * registry.  They are queued in non-paged global memory and flushed by the
- * next PASSIVE_LEVEL marker (StopDevice / RemoveDevice / DriverEntry).
- */
-#define GMA900_PENDING_STAGES 16
-typedef struct _GMA900_PENDING_STAGE {
-    const char *stage;
-    ULONG status;
-} GMA900_PENDING_STAGE;
-
-static GMA900_PENDING_STAGE gma900_pending_stage[GMA900_PENDING_STAGES];
-static ULONG gma900_pending_stage_count;
-
-void gma900_mark_stage(const char *stage, ULONG status);
-
-static void gma900_write_stage(const char *stage, ULONG status)
-{
-    OBJECT_ATTRIBUTES attributes;
-    UNICODE_STRING value_name;
-    HANDLE key = NULL;
-    WCHAR wide[64];
-    ULONG length = 0;
-
-    if (!gma900_service_key_valid || stage == NULL) {
-        return;
-    }
-    if (gma900_current_irql() != PASSIVE_LEVEL) {
-        return; /* registry I/O is only legal at PASSIVE_LEVEL */
-    }
-    while (stage[length] != '\0' &&
-           length + 1 < (ULONG)(sizeof(wide) / sizeof(wide[0]))) {
-        wide[length] = (WCHAR)(unsigned char)stage[length];
-        length++;
-    }
-    wide[length] = L'\0';
-
-    InitializeObjectAttributes(&attributes, &gma900_service_key_string,
-                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL,
-                               NULL);
-    if (!NT_SUCCESS(ZwOpenKey(&key, KEY_SET_VALUE, &attributes))) {
-        return;
-    }
-    RtlInitUnicodeString(&value_name, L"Gma900Stage");
-    ZwSetValueKey(key, &value_name, 0, REG_SZ, wide,
-                  (ULONG)((length + 1) * sizeof(WCHAR)));
-    RtlInitUnicodeString(&value_name, L"Gma900StageStatus");
-    ZwSetValueKey(key, &value_name, 0, REG_DWORD, &status, sizeof(status));
-
-    {
-        ULONG seq = gma900_read_dword(key, L"Gma900StageSeq", 0);
-        WCHAR history_name[16] = L"Gma900H00";
-        WCHAR history_status_name[16] = L"Gma900HS00";
-
-        seq = seq % 99 + 1;
-        history_name[7] = (WCHAR)(L'0' + (seq / 10) % 10);
-        history_name[8] = (WCHAR)(L'0' + seq % 10);
-        history_status_name[8] = (WCHAR)(L'0' + (seq / 10) % 10);
-        history_status_name[9] = (WCHAR)(L'0' + seq % 10);
-
-        RtlInitUnicodeString(&value_name, history_name);
-        ZwSetValueKey(key, &value_name, 0, REG_SZ, wide,
-                      (ULONG)((length + 1) * sizeof(WCHAR)));
-        RtlInitUnicodeString(&value_name, history_status_name);
-        ZwSetValueKey(key, &value_name, 0, REG_DWORD, &status, sizeof(status));
-        RtlInitUnicodeString(&value_name, L"Gma900StageSeq");
-        ZwSetValueKey(key, &value_name, 0, REG_DWORD, &seq, sizeof(seq));
-    }
-    /* Flush so the markers survive a bugcheck: a BSOD loses unflushed hive
-     * changes and the post-mortem marker read showed stale preview.58 data
-     * after the 0x116 TDR failures.  ZwFlushKey is exported by ntoskrnl. */
-    ZwFlushKey(key);
-    ZwClose(key);
-}
-
-/* Write an ASCII diagnostic text into an arbitrary REG_SZ value. */
-void gma900_mark_text(const char *name, const char *text)
-{
-    OBJECT_ATTRIBUTES attributes;
-    UNICODE_STRING value_name;
-    HANDLE key = NULL;
-    WCHAR wide_name[64];
-    WCHAR wide_text[256];
-    ULONG name_length = 0;
-    ULONG text_length = 0;
-
-    if (!gma900_service_key_valid || name == NULL || text == NULL) {
-        return;
-    }
-    if (gma900_current_irql() != PASSIVE_LEVEL) {
-        return;
-    }
-    while (name[name_length] != '\0' &&
-           name_length + 1 < (ULONG)(sizeof(wide_name) / sizeof(wide_name[0]))) {
-        wide_name[name_length] = (WCHAR)(unsigned char)name[name_length];
-        name_length++;
-    }
-    wide_name[name_length] = L'\0';
-    while (text[text_length] != '\0' &&
-           text_length + 1 < (ULONG)(sizeof(wide_text) / sizeof(wide_text[0]))) {
-        wide_text[text_length] = (WCHAR)(unsigned char)text[text_length];
-        text_length++;
-    }
-    wide_text[text_length] = L'\0';
-
-    InitializeObjectAttributes(&attributes, &gma900_service_key_string,
-                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL,
-                               NULL);
-    if (!NT_SUCCESS(ZwOpenKey(&key, KEY_SET_VALUE, &attributes))) {
-        return;
-    }
-    RtlInitUnicodeString(&value_name, wide_name);
-    ZwSetValueKey(key, &value_name, 0, REG_SZ, wide_text,
-                  (ULONG)((text_length + 1) * sizeof(WCHAR)));
-    ZwFlushKey(key);
-    ZwClose(key);
+    gma900_trace_next = seq + 1;
+    e = &gma900_trace[seq % GMA900_TRACE_MAX];
+    e->Seq = seq;
+    e->Kind = kind;
+    e->Name = name;
+    e->Value = value;
+    e->Irql = KeGetCurrentIrql();
 }
 
 void gma900_mark_stage(const char *stage, ULONG status)
 {
-    ULONG i;
-
-    if (!gma900_service_key_valid || stage == NULL) {
-        return;
+    if (stage != NULL) {
+        gma900_trace_push(0, stage, status);
     }
-    if (gma900_current_irql() != PASSIVE_LEVEL) {
-        if (gma900_pending_stage_count < GMA900_PENDING_STAGES) {
-            gma900_pending_stage[gma900_pending_stage_count].stage = stage;
-            gma900_pending_stage[gma900_pending_stage_count].status = status;
-            gma900_pending_stage_count++;
-        }
-        return;
-    }
-    for (i = 0; i < gma900_pending_stage_count; i++) {
-        gma900_write_stage(gma900_pending_stage[i].stage,
-                           gma900_pending_stage[i].status);
-    }
-    gma900_pending_stage_count = 0;
-    gma900_write_stage(stage, status);
 }
 
 void gma900_mark_value(const char *name, ULONG value)
 {
+    if (name != NULL) {
+        gma900_trace_push(1, name, value);
+    }
+}
+
+void gma900_mark_text(const char *name, const char *text)
+{
+    UNREFERENCED_PARAMETER(text);
+    if (name != NULL) {
+        gma900_trace_push(2, name, 0);
+    }
+}
+
+/*
+ * Format the whole ring into the caller buffer, ASCII, NUL-terminated:
+ *   #seq S name=0xstatus irql=N   (stage)
+ *   #seq V name=0xvalue irql=N    (value)
+ * Each line is one event; the ring holds the last GMA900_TRACE_MAX events.
+ */
+ULONG gma900_trace_format(char *out, ULONG cap)
+{
+    ULONG seq = gma900_trace_next;
+    ULONG first;
+    ULONG i;
+    ULONG len = 0;
+
+    if (out == NULL || cap == 0) {
+        return 0;
+    }
+    out[0] = 0;
+    first = (seq > GMA900_TRACE_MAX) ? (seq - GMA900_TRACE_MAX) : 0;
+    for (i = first; i < seq; i++) {
+        GMA900_TRACE_ENTRY e = gma900_trace[i % GMA900_TRACE_MAX];
+        int n;
+        if (len + 2 >= cap) {
+            break;
+        }
+        n = gma900_snprintf(out + len, (size_t)(cap - len),
+                            "#%lu %c %s=0x%x irql=%lu\n",
+                            (unsigned long)e.Seq,
+                            (char)(e.Kind == 0 ? 'S' : (e.Kind == 1 ? 'V' : 'T')),
+                            e.Name != NULL ? e.Name : "?",
+                            (unsigned long)e.Value,
+                            (unsigned long)e.Irql);
+        if (n <= 0) {
+            break;
+        }
+        if ((ULONG)n >= cap - len) {
+            len = cap - 1;
+            break;
+        }
+        len += (ULONG)n;
+    }
+    return len;
+}
+
+/* Cold path only (SetPowerState / StopDevice): dump the ring as REG_SZ. */
+void gma900_trace_dump_registry(void)
+{
+    static char text[4096];
+    static WCHAR wide[4096];
     OBJECT_ATTRIBUTES attributes;
     UNICODE_STRING value_name;
     HANDLE key = NULL;
-    WCHAR wide[64];
-    ULONG length = 0;
+    ULONG length;
+    ULONG i;
 
-    if (!gma900_service_key_valid || name == NULL) {
+    if (!gma900_service_key_valid) {
         return;
     }
-    if (gma900_current_irql() != PASSIVE_LEVEL) {
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
         return;
     }
-    while (name[length] != '\0' &&
-           length + 1 < (ULONG)(sizeof(wide) / sizeof(wide[0]))) {
-        wide[length] = (WCHAR)(unsigned char)name[length];
-        length++;
+    length = gma900_trace_format(text, (ULONG)sizeof(text));
+    for (i = 0; i < length && i + 1 < (ULONG)(sizeof(wide) / sizeof(wide[0]));
+         i++) {
+        wide[i] = (WCHAR)(unsigned char)text[i];
     }
-    wide[length] = L'\0';
+    wide[i] = L'\0';
 
     InitializeObjectAttributes(&attributes, &gma900_service_key_string,
                                OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL,
@@ -308,9 +224,14 @@ void gma900_mark_value(const char *name, ULONG value)
     if (!NT_SUCCESS(ZwOpenKey(&key, KEY_SET_VALUE, &attributes))) {
         return;
     }
-    RtlInitUnicodeString(&value_name, wide);
-    ZwSetValueKey(key, &value_name, 0, REG_DWORD, &value, sizeof(value));
-    ZwFlushKey(key);
+    RtlInitUnicodeString(&value_name, L"Gma900Trace");
+    ZwSetValueKey(key, &value_name, 0, REG_SZ, wide,
+                  (ULONG)((i + 1) * sizeof(WCHAR)));
+    {
+        ULONG seq = gma900_trace_next;
+        RtlInitUnicodeString(&value_name, L"Gma900TraceSeq");
+        ZwSetValueKey(key, &value_name, 0, REG_DWORD, &seq, sizeof(seq));
+    }
     ZwClose(key);
 }
 
@@ -396,15 +317,11 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject,
     initializationData.DxgkDdiQueryCurrentFence = DxgkDdiQueryCurrentFence;
     initializationData.DxgkDdiStopCapture = DxgkDdiStopCapture;
     initializationData.DxgkDdiControlInterrupt = DxgkDdiControlInterrupt;
-    initializationData.DxgkDdiCreateOverlay = DxgkDdiCreateOverlay;
     initializationData.DxgkDdiDestroyDevice = DxgkDdiDestroyDevice;
     initializationData.DxgkDdiOpenAllocation = DxgkDdiOpenAllocation;
     initializationData.DxgkDdiCloseAllocation = DxgkDdiCloseAllocation;
     initializationData.DxgkDdiRender = DxgkDdiRender;
     initializationData.DxgkDdiPresent = DxgkDdiPresent;
-    initializationData.DxgkDdiUpdateOverlay = DxgkDdiUpdateOverlay;
-    initializationData.DxgkDdiFlipOverlay = DxgkDdiFlipOverlay;
-    initializationData.DxgkDdiDestroyOverlay = DxgkDdiDestroyOverlay;
     initializationData.DxgkDdiCreateContext = DxgkDdiCreateContext;
     initializationData.DxgkDdiDestroyContext = DxgkDdiDestroyContext;
     initializationData.DxgkDdiSetDisplayPrivateDriverFormat =
@@ -530,6 +447,8 @@ NTSTATUS NTAPI DxgkDdiStartDevice(PVOID hAdapter,
 
     DbgPrint("gma900: StartDevice done (1 source, %u children)\n",
              (unsigned)GMA900_CHILD_COUNT);
+    /* cold path: make the trace visible to gma900-diag after boot */
+    gma900_trace_dump_registry();
     return STATUS_SUCCESS;
 }
 
@@ -544,6 +463,7 @@ NTSTATUS NTAPI DxgkDdiStopDevice(PVOID hAdapter)
     }
 
     DbgPrint("gma900: StopDevice\n");
+    gma900_trace_dump_registry();
     gma900_hw_stop(device);
     return STATUS_SUCCESS;
 }

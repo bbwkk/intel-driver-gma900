@@ -2,3 +2,4 @@
 LIBRARY hal.dll
 EXPORTS
 KeStallExecutionProcessor
+KeGetCurrentIrql

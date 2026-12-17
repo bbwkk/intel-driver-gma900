@@ -87,6 +87,8 @@ static NTSTATUS gma900_hw_build_bar_layout(GMA900_DEVICE *device,
     PCM_FULL_RESOURCE_DESCRIPTOR full;
     unsigned memoryIndex = 0;
     unsigned portIndex = 0;
+    unsigned irqCount = 0;
+    ULONG irqVector = 0;
 
     if (list == NULL || list->Count == 0) {
         DbgPrint("gma900: ERROR: no translated resources reported\n");
@@ -123,9 +125,18 @@ static NTSTATUS gma900_hw_build_bar_layout(GMA900_DEVICE *device,
                 device->bars.bar[1].size = (uint64_t)descriptor->u.Port.Length;
             }
             portIndex++;
+        } else if (descriptor->Type == CmResourceTypeInterrupt) {
+            /* preview.62: record whether the adapter has an IRQ resource.
+             * DxgkCbSynchronizeExecution only works with an interrupt
+             * object; a VM without an IRQ line must fall back to calling
+             * DxgkCbNotifyInterrupt directly from SubmitCommand. */
+            irqCount++;
+            irqVector = (ULONG)descriptor->u.Interrupt.Vector;
         }
     }
 
+    gma900_mark_value("Gma900IrqCount", irqCount);
+    gma900_mark_value("Gma900IrqVector", irqVector);
     return STATUS_SUCCESS;
 }
 

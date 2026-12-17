@@ -5,4 +5,5 @@
 LIBRARY hal.dll
 EXPORTS
 KeStallExecutionProcessor@4
+KeGetCurrentIrql@0
 KeQueryPerformanceCounter@4

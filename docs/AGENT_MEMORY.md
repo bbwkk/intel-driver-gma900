@@ -13,9 +13,13 @@
 
 - `preview.44 … preview.61` — **закоммичены и запушены** (commit `33d4866`,
   точка отката перед preview.62).
-- Последний результат на железе (preview.61): **BSOD `0x116`
-  (VIDEO_TDR_FAILURE)**, `Arg2 = gma900.sys+0x3810 = DxgkDdiCollectDbgInfo`.
-  minidump `121726-22027-01.dmp`. Причина — незавершённые fence (см. §3).
+- **preview.62 — текущая сборка**: исправления по аудиту 2026-12-17 (см. §5,
+  таблицу §4). Тесты: читать трейс из `Gma900Trace` (REG_SZ в служебном ключе
+  gma900; пишется на холодных путях SetPowerState/StopDevice) и из минидампа
+  через `DxgkDdiCollectDbgInfo`. Маркеры Gma900Stage/Gma900Hxx больше НЕ
+  обновляются в hot DDI.
+- Предыдущий результат (preview.61): BSOD `0x116`, Arg2 = gma900+0x3810 =
+  DxgkDdiCollectDbgInfo; причина — незавершённые fence (см. §3).
 - Последний «живой» прогресс (preview.58): дошли до **`DxgkDdiPresent`** —
   ОС вызывает его в петле; после `OpenAllocation` был `BuildPagingBuffer`
   (`MAP_APERTURE_SEGMENT=5`), `DescribeAllocation`, `SetVidPnSourceAddress`,
@@ -303,6 +307,7 @@ not supported) → `Patch`/`SubmitCommand` → … → `SetPowerState`,
 | .59 | Present/Patch/SubmitCommand=SUCCESS (без fence) | **BSOD 0x116** (TDR) |
 | .60 | NotifyInterrupt + QueryCurrentFence | **BSOD 0x116** (та же сигнатура: нет QueueDpc/NotifyDpc) |
 | .61 | ZwFlushKey после каждого маркера | **BSOD 0x116** (медленно + маркеры всё равно не сохранялись) |
+| .62 | кольцевой трейс в .bss (без реестра в горячих DDI), CollectDbgInfo копирует трейс в дамп; fence-цепочка SynchronizeExecution→NotifyInterrupt+QueueDpc, DpcRoutine→NotifyDpc; PreemptCommand SUCCESS+preempted; CreateContext/DestroyContext; QueryAdapterInfo (32-бит DMA, MaxAllocationListSlotId=0xFFFF, CpuTranslatedAddress=BAR2, CommitLimit=Size); BuildPagingBuffer/Present пишут MI_NOOP и двигают pDmaBuffer; hal!KeGetCurrentIrql; опциональные overlay-DDI = NULL; лог CmResourceTypeInterrupt | собрано, установлено — результат ожидается |
 
 Дампы: `<share>/general/wdbg59.txt`, `wdbg60.txt` (артефакты cdb по
 minidump'ам `121726-22152-01.dmp`, `121726-22027-01.dmp` на ноутбуке),

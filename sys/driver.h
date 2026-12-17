@@ -68,6 +68,10 @@ void gma900_security_init_cookie(void);
 void gma900_mark_stage(const char *stage, ULONG status);
 void gma900_mark_value(const char *name, ULONG value);
 void gma900_mark_text(const char *name, const char *text);
+/* preview.62: in-memory trace ring (no registry in hot DDIs). */
+void gma900_trace_push(ULONG kind, const char *name, ULONG value);
+ULONG gma900_trace_format(char *out, ULONG cap);
+void gma900_trace_dump_registry(void);
 
 /* sys/dxgk_init.c: the Displib DxgkInitialize handshake, with stage markers. */
 NTSTATUS gma900_dxgk_initialize(PDRIVER_OBJECT DriverObject,

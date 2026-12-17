@@ -46,4 +46,3 @@ ZwUnloadDriver@4
 @IofCallDriver@8
 @ObfDereferenceObject@4
 ZwQueryValueKey@24
-ZwFlushKey@4
