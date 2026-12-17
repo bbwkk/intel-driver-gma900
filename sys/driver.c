@@ -232,6 +232,20 @@ void gma900_trace_dump_registry(void)
         RtlInitUnicodeString(&value_name, L"Gma900TraceSeq");
         ZwSetValueKey(key, &value_name, 0, REG_DWORD, &seq, sizeof(seq));
     }
+    {
+        char mtext[512];
+        WCHAR mwide[512];
+        ULONG mlen = gma900_milestone_format(mtext, (ULONG)sizeof(mtext));
+        ULONG k;
+        for (k = 0; k < mlen && k + 1 < (ULONG)(sizeof(mwide) / sizeof(mwide[0]));
+             k++) {
+            mwide[k] = (WCHAR)(unsigned char)mtext[k];
+        }
+        mwide[k] = L'\0';
+        RtlInitUnicodeString(&value_name, L"Gma900Milestones");
+        ZwSetValueKey(key, &value_name, 0, REG_SZ, mwide,
+                      (ULONG)((k + 1) * sizeof(WCHAR)));
+    }
     ZwClose(key);
 }
 
@@ -240,7 +254,7 @@ void gma900_trace_dump_registry(void)
  * every second, so a *hang* (not just a bugcheck) still leaves the trace in
  * the service key (read it from safe mode with "reg query ... /v Gma900Trace").
  */
-static HANDLE gma900_trace_thread_handle;
+static PVOID gma900_trace_thread_obj; /* PKTHREAD obtained from the handle */
 static volatile LONG gma900_trace_thread_stop_req;
 
 static VOID NTAPI gma900_trace_thread_main(PVOID context)
@@ -260,27 +274,90 @@ static VOID NTAPI gma900_trace_thread_main(PVOID context)
 
 void gma900_trace_thread_start(void)
 {
-    if (gma900_trace_thread_handle != NULL) {
+    HANDLE handle = NULL;
+
+    if (gma900_trace_thread_obj != NULL) {
         return;
     }
     gma900_trace_thread_stop_req = 0;
-    if (!NT_SUCCESS(PsCreateSystemThread(&gma900_trace_thread_handle,
-                                          THREAD_ALL_ACCESS, NULL, NULL, NULL,
+    if (!NT_SUCCESS(PsCreateSystemThread(&handle, THREAD_ALL_ACCESS, NULL,
+                                          NULL, NULL,
                                           gma900_trace_thread_main, NULL))) {
-        gma900_trace_thread_handle = NULL;
+        return;
     }
+    /* preview.65: KeWaitForSingleObject takes an object pointer, NOT the
+     * thread HANDLE (passing the handle was a guaranteed BSOD on StopDevice).
+     * Reference the KTHREAD object, then close the handle. */
+    if (!NT_SUCCESS(ObReferenceObjectByHandle(handle, THREAD_ALL_ACCESS, NULL,
+                                              KernelMode,
+                                              &gma900_trace_thread_obj,
+                                              NULL))) {
+        gma900_trace_thread_obj = NULL;
+    }
+    ZwClose(handle);
 }
 
 void gma900_trace_thread_stop(void)
 {
-    if (gma900_trace_thread_handle == NULL) {
+    if (gma900_trace_thread_obj == NULL) {
         return;
     }
     gma900_trace_thread_stop_req = 1;
-    KeWaitForSingleObject(gma900_trace_thread_handle, Executive, KernelMode,
+    KeWaitForSingleObject(gma900_trace_thread_obj, Executive, KernelMode,
                           FALSE, NULL);
-    ZwClose(gma900_trace_thread_handle);
-    gma900_trace_thread_handle = NULL;
+    ObDereferenceObject(gma900_trace_thread_obj);
+    gma900_trace_thread_obj = NULL;
+}
+
+static const char *const gma900_ms_names[GMA900_MS_COUNT] = {
+    "query-adapter", "is-supported", "enum-vidpn", "commit-vidpn",
+    "create-device", "std-alloc", "create-alloc", "open-alloc",
+    "build-paging", "map-aperture", "unmap-aperture", "present", "patch",
+    "submit", "dpc", "preempt", "set-address", "set-visibility",
+    "set-power", "destroy-alloc", "reset-timeout", "current-fence",
+    "control-interrupt", "get-scanline"
+};
+static volatile ULONG gma900_ms_counts[GMA900_MS_COUNT];
+
+void gma900_milestone(ULONG id)
+{
+    if (id < GMA900_MS_COUNT) {
+        gma900_ms_counts[id]++;
+    }
+}
+
+/* "query-adapter=3 submit=57 ..." into the caller buffer */
+ULONG gma900_milestone_format(char *out, ULONG cap)
+{
+    ULONG len = 0;
+    ULONG i;
+
+    if (out == NULL || cap == 0) {
+        return 0;
+    }
+    out[0] = 0;
+    for (i = 0; i < GMA900_MS_COUNT; i++) {
+        ULONG c = gma900_ms_counts[i];
+        int n;
+        if (c == 0 || len + 2 >= cap) {
+            continue;
+        }
+        n = gma900_snprintf(out + len, (size_t)(cap - len), "%s=%lu ",
+                            gma900_ms_names[i], (unsigned long)c);
+        if (n <= 0) {
+            break;
+        }
+        if ((ULONG)n >= cap - len) {
+            len = cap - 1;
+            break;
+        }
+        len += (ULONG)n;
+    }
+    if (len + 1 < cap) {
+        out[len++] = '\n';
+        out[len] = 0;
+    }
+    return len;
 }
 
 NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject,

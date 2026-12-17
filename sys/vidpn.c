@@ -374,6 +374,7 @@ static NTSTATUS gma900_enum_target_modes(DXGK_VIDPN_INTERFACE *vi, PVOID hVidPn,
 NTSTATUS NTAPI DxgkDdiEnumVidPnCofuncModality(IN const HANDLE hAdapter,
                                               IN const VOID *pEnumCofuncModality)
 {
+    gma900_milestone(GMA900_MS_ENUM_VIDPN);
     GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
     DXGK_VIDPN_INTERFACE *vi = NULL;
     DXGK_VIDPNTOPOLOGY_INTERFACE *topo = NULL;
@@ -492,6 +493,7 @@ NTSTATUS NTAPI DxgkDdiEnumVidPnCofuncModality(IN const HANDLE hAdapter,
 NTSTATUS NTAPI DxgkDdiCommitVidPn(IN const HANDLE hAdapter,
                                   IN const VOID *pCommitVidPn)
 {
+    gma900_milestone(GMA900_MS_COMMIT_VIDPN);
     GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
 
     if (device == NULL || pCommitVidPn == NULL) {

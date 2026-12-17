@@ -37,6 +37,11 @@
 #define GMA900_CHILD_VGA 1u
 #define GMA900_CHILD_COUNT 2u
 
+/* preview.65: low part of the aperture reserved for BIOS stolen memory (the
+ * current framebuffer lives there until SetVidPnSourceAddress programs the
+ * display).  8 MiB = 2048 GTT pages. */
+#define GMA900_STOLEN_SIZE 0x800000u
+
 typedef struct _GMA900_DEVICE {
     PDEVICE_OBJECT PhysicalDeviceObject;
     HANDLE DxgkDeviceHandle;
@@ -51,6 +56,16 @@ typedef struct _GMA900_DEVICE {
     ULONG MmioSize;
     PVOID GmadrBase;
     ULONG GmadrSize;
+    /* preview.65: BAR3 GTT window, reserved stolen aperture, scratch page */
+    PVOID GttBase;
+    ULONG GttSize;
+    ULONG StolenSize;
+    PVOID ScratchPage;
+    ULONG ScratchPhys;
+    /* display plane programmed by SetVidPnSourceAddress (0=A, 1=B) */
+    ULONG PlaneIndex;
+    ULONG PlaneGttAddr;
+    ULONG PlanePitch;
 
     gma900_hal hal;
     gma900_bar_layout bars;
@@ -74,6 +89,37 @@ ULONG gma900_trace_format(char *out, ULONG cap);
 void gma900_trace_dump_registry(void);
 void gma900_trace_thread_start(void);
 void gma900_trace_thread_stop(void);
+
+/* preview.65: DDI milestone counters (survive the 256-entry ring wrap) */
+enum {
+    GMA900_MS_QUERY_ADAPTER = 0,
+    GMA900_MS_IS_SUPPORTED,
+    GMA900_MS_ENUM_VIDPN,
+    GMA900_MS_COMMIT_VIDPN,
+    GMA900_MS_CREATE_DEVICE,
+    GMA900_MS_STD_ALLOC,
+    GMA900_MS_CREATE_ALLOC,
+    GMA900_MS_OPEN_ALLOC,
+    GMA900_MS_BUILD_PAGING,
+    GMA900_MS_MAP_APERTURE,
+    GMA900_MS_UNMAP_APERTURE,
+    GMA900_MS_PRESENT,
+    GMA900_MS_PATCH,
+    GMA900_MS_SUBMIT,
+    GMA900_MS_DPC,
+    GMA900_MS_PREEMPT,
+    GMA900_MS_SET_ADDRESS,
+    GMA900_MS_SET_VISIBILITY,
+    GMA900_MS_SET_POWER,
+    GMA900_MS_DESTROY_ALLOC,
+    GMA900_MS_RESET_TIMEOUT,
+    GMA900_MS_CURRENT_FENCE,
+    GMA900_MS_CONTROL_INTERRUPT,
+    GMA900_MS_GET_SCANLINE,
+    GMA900_MS_COUNT
+};
+void gma900_milestone(ULONG id);
+ULONG gma900_milestone_format(char *out, ULONG cap);
 
 /* sys/dxgk_init.c: the Displib DxgkInitialize handshake, with stage markers. */
 NTSTATUS gma900_dxgk_initialize(PDRIVER_OBJECT DriverObject,

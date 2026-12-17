@@ -522,6 +522,37 @@ NTSTATUS gma900_hw_start(GMA900_DEVICE *device)
         }
     }
 
+    /*
+     * preview.65: map BAR3 (GTT, 256 KiB) and reserve the first 8 MiB of the
+     * aperture for BIOS stolen memory.  The GTT maps GPU addresses to physical
+     * pages; the upper segment bytes are handed to dxgmms1 after the stolen
+     * area (see DxgkDdiQueryAdapterInfo).
+     */
+    device->StolenSize = GMA900_STOLEN_SIZE;
+    device->GttSize = (ULONG)device->bars.bar[3].size;
+    if (device->GttSize != 0 && device->bars.bar[3].kind == GMA900_BAR_KIND_MEM) {
+        PHYSICAL_ADDRESS gttAddress;
+        gttAddress.QuadPart = (LONGLONG)device->bars.bar[3].base;
+        device->GttBase = MmMapIoSpace(gttAddress, (SIZE_T)device->GttSize,
+                                       MmNonCached);
+        if (device->GttBase == NULL) {
+            DbgPrint("gma900: WARN: MmMapIoSpace(BAR3/GTT) failed\n");
+        }
+    }
+    gma900_mark_value("Gma900GttMapped", device->GttBase != NULL);
+    gma900_mark_value("Gma900StolenSize", device->StolenSize);
+
+    /* scratch page used for UNMAP_APERTURE_SEGMENT (never let the GPU touch
+     * freed pages) */
+    device->ScratchPage = ExAllocatePoolWithTag(NonPagedPoolNx, PAGE_SIZE,
+                                                GMA900_POOL_TAG);
+    if (device->ScratchPage != NULL) {
+        PHYSICAL_ADDRESS pa = MmGetPhysicalAddress(device->ScratchPage);
+        device->ScratchPhys = (ULONG)pa.QuadPart;
+        RtlZeroMemory(device->ScratchPage, PAGE_SIZE);
+    }
+    gma900_mark_value("Gma900ScratchPhys", device->ScratchPhys);
+
     return gma900_hw_finish(device);
 }
 
@@ -538,6 +569,14 @@ VOID gma900_hw_stop(GMA900_DEVICE *device)
     if (device->GmadrBase != NULL) {
         MmUnmapIoSpace(device->GmadrBase, (SIZE_T)device->GmadrSize);
         device->GmadrBase = NULL;
+    }
+    if (device->GttBase != NULL) {
+        MmUnmapIoSpace(device->GttBase, (SIZE_T)device->GttSize);
+        device->GttBase = NULL;
+    }
+    if (device->ScratchPage != NULL) {
+        ExFreePoolWithTag(device->ScratchPage, GMA900_POOL_TAG);
+        device->ScratchPage = NULL;
     }
     device->Simulated = FALSE;
     device->HardwareStarted = FALSE;

@@ -22,6 +22,7 @@
  * pointer.
  */
 #include "driver.h"
+#include "../core/regs.h"
 #include <stddef.h>
 
 /* ------------------------------------------------------------------ */
@@ -115,6 +116,52 @@ typedef struct _GMA900_ABI_DRIVERCAPS {
     ULONG DmaBufferCaps[40];                     /* 0x64..0x103 */
 } GMA900_ABI_DRIVERCAPS;
 
+/* preview.65: aperture segment = BAR2 window minus the reserved stolen area */
+static ULONG gma900_aperture_stolen(GMA900_DEVICE *device)
+{
+    if (device != NULL && device->StolenSize != 0) {
+        return device->StolenSize;
+    }
+    return GMA900_STOLEN_SIZE;
+}
+
+static ULONG gma900_aperture_size(GMA900_DEVICE *device)
+{
+    unsigned long long bar2 = 0;
+    ULONG stolen = gma900_aperture_stolen(device);
+
+    if (device != NULL) {
+        bar2 = device->bars.bar[2].size;
+    }
+    if (bar2 == 0) {
+        bar2 = 0x10000000ULL; /* fallback: 256 MiB */
+    }
+    if (bar2 <= stolen) {
+        return 0;
+    }
+    return (ULONG)(bar2 - stolen);
+}
+
+typedef struct _GMA900_ALLOC {
+    ULONG Magic;
+    ULONG Width;
+    ULONG Height;
+    ULONG Format;
+    ULONG Pitch;
+    ULONG Size;
+    ULONG Type;          /* 1 primary, 2 shadow, 3 staging, 4 GDI */
+    /* preview.65: aperture/GTT state from BuildPagingBuffer MAP/UNMAP */
+    ULONG Mapped;
+    ULONG SegmentId;
+    ULONG OffsetInPages;
+    ULONG NumberOfPages;
+    ULONG MdlOffset;
+    ULONG pMdl;
+    ULONG GttPage;       /* stolen_pages + OffsetInPages */
+} GMA900_ALLOC;
+
+#define GMA900_ALLOC_MAGIC 0x434F4C41u /* 'ALOC' */
+
 #if defined(__i386__)
 _Static_assert(offsetof(GMA900_ABI_NOTIFY_DATA, u.DmaCompleted.SubmissionFenceId) == 0x08,
                "DmaCompleted.SubmissionFenceId must be at +0x08");
@@ -175,6 +222,7 @@ VOID NTAPI DxgkDdiDpcRoutine(PVOID hAdapter)
 {
     GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
 
+    gma900_milestone(GMA900_MS_DPC);
     gma900_trace_push(0, "dpc", 0);
     /* preview.62: WDDM 1.x closes the fence only after DxgkCbNotifyDpc is
      * called from the miniport DPC routine.  An empty DPC was the root cause
@@ -188,6 +236,7 @@ VOID NTAPI DxgkDdiDpcRoutine(PVOID hAdapter)
 NTSTATUS NTAPI DxgkDdiSetPowerState(PVOID hAdapter, ULONG DeviceUid,
                                     ULONG DevicePowerState, ULONG ActionType)
 {
+    gma900_milestone(GMA900_MS_SET_POWER);
     UNREFERENCED_PARAMETER(hAdapter);
     UNREFERENCED_PARAMETER(DeviceUid);
     UNREFERENCED_PARAMETER(DevicePowerState);
@@ -227,6 +276,7 @@ NTSTATUS NTAPI DxgkDdiQueryAdapterInfo(PVOID hAdapter, PVOID pQueryAdapterInfo)
     type = *(const ULONG *)((const char *)pQueryAdapterInfo + 0);
     output = *(VOID *const *)((const char *)pQueryAdapterInfo + 12);
     output_size = *(const ULONG *)((const char *)pQueryAdapterInfo + 16);
+    gma900_milestone(GMA900_MS_QUERY_ADAPTER);
     gma900_mark_stage("query-adapter", type);
 
     if (type == 2 /* DXGKQAITYPE_QUERYSEGMENT */) {
@@ -290,29 +340,27 @@ NTSTATUS NTAPI DxgkDdiQueryAdapterInfo(PVOID hAdapter, PVOID pQueryAdapterInfo)
         {
             GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
             unsigned long long bar2_base = 0;
-            unsigned long long bar2_size = 0;
+            ULONG stolen = gma900_aperture_stolen(device);
+            ULONG segsize = gma900_aperture_size(device);
             if (device != NULL) {
                 bar2_base = device->bars.bar[2].base;
-                bar2_size = device->bars.bar[2].size;
-            }
-            if (bar2_size == 0) {
-                bar2_size = 0x10000000ULL; /* fallback: 256 MiB */
             }
             seg = (GMA900_SEGMENTDESCRIPTOR *)qs->pSegmentDescriptor;
             RtlZeroMemory(seg, sizeof(*seg));
-            /* The 256 MiB framebuffer aperture (BAR2 / GMADR): aperture with
-             * a CPU-visible mapping, no AGP, no banking.
-             * Segment ids are 1-based: this descriptor is segment 1.
-             * preview.62: fill CpuTranslatedAddress (BAR2 physical base from
-             * the translated resources) and CommitLimit - dxgkrnl's memory
-             * manager needs both (audit 2026-12-17). */
+            /* The framebuffer aperture (BAR2 / GMADR), aperture with a
+             * CPU-visible mapping, no AGP, no banking.  Segment ids are
+             * 1-based: this descriptor is segment 1.
+             * preview.65: the first 8 MiB of the aperture are reserved for
+             * BIOS stolen memory (the boot framebuffer) - dxgmms1 only sees
+             * the rest; CpuTranslatedAddress points past the stolen area and
+             * MAP/UNMAP/SetVidPnSourceAddress add stolen_pages back. */
             seg->BaseAddress = 0;
-            seg->CpuTranslatedAddress = bar2_base;
-            seg->Size = (ULONG)bar2_size;
-            seg->CommitLimit = seg->Size;
+            seg->CpuTranslatedAddress = bar2_base + stolen;
+            seg->Size = segsize;
+            seg->CommitLimit = segsize;
             seg->Flags = 0x00000005UL; /* Aperture | CpuVisible */
             gma900_mark_value("Gma900SegBaseHi", (ULONG)(bar2_base >> 32));
-            gma900_mark_value("Gma900SegBaseLo", (ULONG)bar2_base);
+            gma900_mark_value("Gma900SegBaseLo", (ULONG)(bar2_base + stolen));
             gma900_mark_value("Gma900SegCommit", seg->CommitLimit);
         }
         qs->PagingBufferSegmentId = 0;
@@ -340,14 +388,8 @@ NTSTATUS NTAPI DxgkDdiQueryAdapterInfo(PVOID hAdapter, PVOID pQueryAdapterInfo)
          * aperture segment is reported - the size of that segment. */
         if (output_size >= 0x10) {
             GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
-            unsigned long long segsize = 0;
-            if (device != NULL) {
-                segsize = device->bars.bar[2].size;
-            }
-            if (segsize == 0) {
-                segsize = 0x10000000ULL; /* fallback: 256 MiB */
-            }
-            *(unsigned long *)((char *)output + 0x0C) = (ULONG)segsize;
+            *(unsigned long *)((char *)output + 0x0C) =
+                gma900_aperture_size(device);
         }
         /*
          * WDDMVersion.  dxgkrnl (FUN_0006bcde) reads the dword at offset
@@ -370,6 +412,7 @@ NTSTATUS NTAPI DxgkDdiQueryAdapterInfo(PVOID hAdapter, PVOID pQueryAdapterInfo)
 NTSTATUS NTAPI DxgkDdiIsSupportedVidPn(PVOID hAdapter,
                                        PVOID pIsSupportedVidPn)
 {
+    gma900_milestone(GMA900_MS_IS_SUPPORTED);
     /*
      * WDK 7.1 DXGKARG_ISSUPPORTEDVIDPN: hDesiredVidPn (0), then
      * BOOLEAN IsVidPnSupported (4).  The DDI must return STATUS_SUCCESS and
@@ -406,21 +449,123 @@ NTSTATUS NTAPI DxgkDdiRecommendFunctionalVidPn(PVOID hAdapter,
     return STATUS_NOT_SUPPORTED;
 }
 
+static ULONG gma900_mmio_read(GMA900_DEVICE *device, ULONG reg)
+{
+    return *(volatile ULONG *)((PUCHAR)device->MmioBase + reg);
+}
+
+static void gma900_mmio_write(GMA900_DEVICE *device, ULONG reg, ULONG value)
+{
+    *(volatile ULONG *)((PUCHAR)device->MmioBase + reg) = value;
+}
+
+static const ULONG gma900_plane_regs[2][4] = {
+    { GMA900_DSPACNTR, GMA900_DSPAADDR, GMA900_DSPASTRIDE, GMA900_DSPASIZE },
+    { GMA900_DSPBCNTR, GMA900_DSPBADDR, GMA900_DSPBSTRIDE, GMA900_DSPBSIZE }
+};
+
+/* Which plane does the BIOS drive?  On 915GM LVDS is on pipe B; DSPxCNTR
+ * bit 24 selects the pipe.  Prefer an enabled plane whose pipe select is B. */
+static ULONG gma900_pick_plane(GMA900_DEVICE *device)
+{
+    ULONG ca = gma900_mmio_read(device, GMA900_DSPACNTR);
+    ULONG cb = gma900_mmio_read(device, GMA900_DSPBCNTR);
+    const ULONG en = 0x80000000u, selB = 0x01000000u;
+
+    if ((cb & en) && ((cb & selB) || !(ca & en))) return 1;
+    if (ca & en) return 0;
+    if (cb & en) return 1;
+    if (ca & selB) return 0;
+    if (cb & selB) return 1;
+    return 0;
+}
+
 NTSTATUS NTAPI DxgkDdiSetVidPnSourceAddress(PVOID hAdapter,
                                             PVOID pSetVidPnSourceAddress)
 {
-    UNREFERENCED_PARAMETER(hAdapter);
-    UNREFERENCED_PARAMETER(pSetVidPnSourceAddress);
-    gma900_mark_stage("set-source-address", 0);
+    GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
+    ULONG *a = (ULONG *)pSetVidPnSourceAddress;
+
+    gma900_milestone(GMA900_MS_SET_ADDRESS);
+    if (a == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    /* DXGKARG_SETVIDPNSOURCEADDRESS x86: VidPnSourceId(0), PrimarySegment(4),
+     * PrimaryAddress(8, 8 bytes), hAllocation(0x10), ContextCount(0x14),
+     * Context[1+8](0x18..0x3B), Flags(0x3C). */
+    gma900_mark_stage("set-source-address", a[2]);
+    if (device == NULL || device->MmioBase == NULL) {
+        return STATUS_SUCCESS;
+    }
+    {
+        ULONG plane = gma900_pick_plane(device);
+        const ULONG *r = gma900_plane_regs[plane];
+        ULONG cntr = gma900_mmio_read(device, r[0]);
+        ULONG vga = gma900_mmio_read(device, GMA900_VGACNTRL);
+        ULONG gttaddr = device->StolenSize + a[2];
+        GMA900_ALLOC *al = (GMA900_ALLOC *)(ULONG_PTR)a[4];
+        ULONG pitch = 0x1000; /* 1024 * 4 default */
+        ULONG w = 1024, h = 768;
+
+        if (al != NULL && al->Magic == GMA900_ALLOC_MAGIC) {
+            if (al->Pitch != 0) pitch = al->Pitch;
+            if (al->Width != 0) w = al->Width;
+            if (al->Height != 0) h = al->Height;
+        }
+        /* Disable the legacy VGA plane (VGACNTRL bit 31). */
+        if ((vga & 0x80000000u) == 0) {
+            gma900_mmio_write(device, GMA900_VGACNTRL, vga | 0x80000000u);
+        }
+        /* Gen3: write stride/position/size, then CNTR, then BASE last
+         * (the arming write latches the new config on the next VBlank). */
+        gma900_mmio_write(device, r[2], pitch);
+        gma900_mmio_write(device, r[3], ((h - 1) << 16) | ((w - 1) & 0xFFFFu));
+        cntr &= ~0x3C000000u;               /* clear pixel format bits [29:26] */
+        cntr |= 0x80000000u;                /* DISPLAY_PLANE_ENABLE */
+        cntr |= (6u << 26);                 /* 32bpp no alpha (A8R8G8B8) */
+        gma900_mmio_write(device, r[0], cntr);
+        gma900_mmio_write(device, r[1], gttaddr);
+
+        device->PlaneIndex = plane;
+        device->PlaneGttAddr = gttaddr;
+        device->PlanePitch = pitch;
+        gma900_trace_push(1, "disp-plane", plane);
+        gma900_trace_push(1, "disp-base", gttaddr);
+        gma900_trace_push(1, "disp-cntr", cntr);
+        gma900_trace_push(1, "disp-stride", pitch);
+    }
     return STATUS_SUCCESS;
 }
 
 NTSTATUS NTAPI DxgkDdiSetVidPnSourceVisibility(PVOID hAdapter,
                                                PVOID pSetVidPnSourceVisibility)
 {
-    UNREFERENCED_PARAMETER(hAdapter);
-    UNREFERENCED_PARAMETER(pSetVidPnSourceVisibility);
-    gma900_mark_stage("set-source-visibility", 0);
+    GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
+    ULONG *a = (ULONG *)pSetVidPnSourceVisibility;
+
+    gma900_milestone(GMA900_MS_SET_VISIBILITY);
+    if (a == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    /* DXGKARG_SETVIDPNSOURCEVISIBILITY: VidPnSourceId(0), Visible(4). */
+    gma900_mark_stage("set-source-visibility", a[1]);
+    if (device == NULL || device->MmioBase == NULL) {
+        return STATUS_SUCCESS;
+    }
+    {
+        ULONG plane = device->PlaneIndex;
+        const ULONG *r = gma900_plane_regs[plane];
+        ULONG cntr = gma900_mmio_read(device, r[0]);
+        if (a[1] != 0) {
+            cntr |= 0x80000000u;
+        } else {
+            cntr &= ~0x80000000u;
+        }
+        gma900_mmio_write(device, r[0], cntr);
+        if (device->PlaneGttAddr != 0) {
+            gma900_mmio_write(device, r[1], device->PlaneGttAddr);
+        }
+    }
     return STATUS_SUCCESS;
 }
 
@@ -453,6 +598,7 @@ NTSTATUS NTAPI DxgkDdiRecommendVidPnTopology(PVOID hAdapter,
 
 NTSTATUS NTAPI DxgkDdiGetScanLine(PVOID hAdapter, PVOID pGetScanLine)
 {
+    gma900_milestone(GMA900_MS_GET_SCANLINE);
     UNREFERENCED_PARAMETER(hAdapter);
     UNREFERENCED_PARAMETER(pGetScanLine);
     gma900_mark_stage("get-scanline", 0);
@@ -504,6 +650,7 @@ NTSTATUS NTAPI DxgkDdiGetScanLine(PVOID hAdapter, PVOID pGetScanLine)
 
 NTSTATUS NTAPI DxgkDdiCreateDevice(PVOID hAdapter, PVOID pCreateDevice)
 {
+    gma900_milestone(GMA900_MS_CREATE_DEVICE);
     UNREFERENCED_PARAMETER(hAdapter);
     UNREFERENCED_PARAMETER(pCreateDevice);
     /*
@@ -564,17 +711,6 @@ typedef struct _GMA900_STD_ALLOC_INFO {
     ULONG Pitch;
 } GMA900_STD_ALLOC_INFO;
 
-typedef struct _GMA900_ALLOC {
-    ULONG Magic;
-    ULONG Width;
-    ULONG Height;
-    ULONG Format;
-    ULONG Pitch;
-    ULONG Size;
-    ULONG Type;
-} GMA900_ALLOC;
-
-#define GMA900_ALLOC_MAGIC 0x434F4C41u /* 'ALOC' */
 
 /*
  * DxgkDdiCreateAllocation - WDDM 1.0/1.1 layout of DXGKARG_CREATEALLOCATION:
@@ -594,6 +730,7 @@ typedef struct _GMA900_ALLOC {
  */
 NTSTATUS NTAPI DxgkDdiCreateAllocation(PVOID hAdapter, PVOID pArg)
 {
+    gma900_milestone(GMA900_MS_CREATE_ALLOC);
     ULONG *a = (ULONG *)pArg;
     ULONG num, i;
     ULONG *infos;
@@ -616,7 +753,7 @@ NTSTATUS NTAPI DxgkDdiCreateAllocation(PVOID hAdapter, PVOID pArg)
         ULONG *info = infos + i * (0x3C / 4);
         ULONG psize = info[1];
         ULONG *ppriv = (ULONG *)(ULONG_PTR)info[0];
-        ULONG width = 0, height = 0, format = 0, pitch = 0, size;
+        ULONG width = 0, height = 0, format = 0, pitch = 0, size, type = 0;
         GMA900_ALLOC *al;
 
         if (ppriv != NULL && psize >= sizeof(GMA900_STD_ALLOC_INFO)) {
@@ -625,6 +762,7 @@ NTSTATUS NTAPI DxgkDdiCreateAllocation(PVOID hAdapter, PVOID pArg)
             height = si->Height;
             format = si->Format;
             pitch = si->Pitch;
+            type = si->Type;
         }
         if (pitch == 0 && width != 0) {
             pitch = width * 4;
@@ -646,6 +784,7 @@ NTSTATUS NTAPI DxgkDdiCreateAllocation(PVOID hAdapter, PVOID pArg)
         al->Format = format;
         al->Pitch = pitch;
         al->Size = size;
+        al->Type = type;
 
         info[0x0C / 4] = size; /* Size */
         info[0x10 / 4] = size; /* PitchAlignedSize */
@@ -655,7 +794,7 @@ NTSTATUS NTAPI DxgkDdiCreateAllocation(PVOID hAdapter, PVOID pArg)
         info[0x18 / 4] = 1;    /* PreferredSegment.SegmentId0 = 1 */
         info[0x1C / 4] = 1;    /* SupportedReadSegmentSet: segment 1 */
         info[0x20 / 4] = 1;    /* SupportedWriteSegmentSet: segment 1 */
-        info[0x24 / 4] = 1;    /* EvictionSegmentSet: segment 1 */
+        info[0x24 / 4] = 0;    /* EvictionSegmentSet: none (single aperture) */
         info[0x2C / 4] = (ULONG)(ULONG_PTR)al; /* hAllocation */
         info[0x30 / 4] = 1;    /* Flags.CpuVisible */
         info[0x38 / 4] = 0x78000000UL; /* D3DDDI_ALLOCATIONPRIORITY_NORMAL */
@@ -665,6 +804,7 @@ NTSTATUS NTAPI DxgkDdiCreateAllocation(PVOID hAdapter, PVOID pArg)
 
 NTSTATUS NTAPI DxgkDdiDestroyAllocation(PVOID hAdapter, PVOID pArg)
 {
+    gma900_milestone(GMA900_MS_DESTROY_ALLOC);
     ULONG *a = (ULONG *)pArg;
     ULONG num, i;
     ULONG *list;
@@ -721,6 +861,7 @@ NTSTATUS NTAPI DxgkDdiDescribeAllocation(PVOID hAdapter, PVOID pArg)
 NTSTATUS NTAPI DxgkDdiGetStandardAllocationDriverData(PVOID hAdapter,
                                                        PVOID pArg)
 {
+    gma900_milestone(GMA900_MS_STD_ALLOC);
     ULONG *a = (ULONG *)pArg;
     ULONG type;
     UNREFERENCED_PARAMETER(hAdapter);
@@ -804,14 +945,174 @@ NTSTATUS NTAPI DxgkDdiGetStandardAllocationDriverData(PVOID hAdapter,
 
 GMA900_STUB_2(DxgkDdiAcquireSwizzlingRange)
 GMA900_STUB_2(DxgkDdiReleaseSwizzlingRange)
-NTSTATUS NTAPI DxgkDdiPatch(PVOID hContext, PVOID pArg)
+/* ------------------------------------------------------------------ */
+/* preview.65: software Present (packet built in Present, executed in  */
+/* Patch where dxgmms1 has finalised the allocation addresses)         */
+/* ------------------------------------------------------------------ */
+#define GMA900_PRESENT_MAGIC 0x53455250u /* 'PRES' */
+#define GMA900_PRESENT_MAX_SUBRECTS 4u
+typedef struct _GMA900_PRESENT_PACKET {
+    ULONG Magic;
+    ULONG Flags;
+    ULONG Color;
+    ULONG DstLeft, DstTop, DstRight, DstBottom;
+    ULONG SrcLeft, SrcTop, SrcRight, SrcBottom;
+    ULONG SubRectCnt;
+    ULONG SubRects[GMA900_PRESENT_MAX_SUBRECTS * 4]; /* l,t,r,b */
+} GMA900_PRESENT_PACKET;
+
+static ULONG gma900_present_seen;
+
+static void gma900_copy_rect(PUCHAR dst, ULONG dw, ULONG dh, ULONG dpitch,
+                             PUCHAR src, ULONG sw, ULONG sh, ULONG spitch,
+                             int dx, int dy, int sx, int sy, int w, int h)
 {
+    int y;
+    if (dx < 0) { w += dx; sx -= dx; dx = 0; }
+    if (dy < 0) { h += dy; sy -= dy; dy = 0; }
+    if (sx < 0) { w += sx; dx -= sx; sx = 0; }
+    if (sy < 0) { h += sy; dy -= sy; sy = 0; }
+    if (dx + w > (int)dw) w = (int)dw - dx;
+    if (dy + h > (int)dh) h = (int)dh - dy;
+    if (sx + w > (int)sw) w = (int)sw - sx;
+    if (sy + h > (int)sh) h = (int)sh - sy;
+    if (w <= 0 || h <= 0) return;
+    for (y = 0; y < h; y++) {
+        RtlCopyMemory(dst + (ULONG)(dy + y) * dpitch + (ULONG)dx * 4,
+                      src + (ULONG)(sy + y) * spitch + (ULONG)sx * 4,
+                      (SIZE_T)w * 4);
+    }
+}
+
+static void gma900_fill_rect(PUCHAR dst, ULONG dw, ULONG dh, ULONG dpitch,
+                             int x0, int y0, int x1, int y1, ULONG color)
+{
+    int y, x;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > (int)dw) x1 = (int)dw;
+    if (y1 > (int)dh) y1 = (int)dh;
+    if (x0 >= x1 || y0 >= y1) return;
+    for (y = y0; y < y1; y++) {
+        PULONG line = (PULONG)(dst + (ULONG)y * dpitch);
+        for (x = x0; x < x1; x++) {
+            line[x] = color;
+        }
+    }
+}
+
+static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk,
+                                ULONG *alist, ULONG acount)
+{
+    GMA900_ALLOC *src = NULL;
+    GMA900_ALLOC *dst = NULL;
+    ULONG srcAddr = 0, dstAddr = 0;
+    ULONG i;
+    PUCHAR gmadr;
+
+    if (device == NULL || device->GmadrBase == NULL || alist == NULL) {
+        return;
+    }
+    for (i = 0; i < acount; i++) {
+        ULONG *e = alist + i * 4; /* DXGK_ALLOCATIONLIST x86 = 0x10 bytes:
+        * hDeviceSpecificAllocation(0), flags|SegmentId(4),
+        * PhysicalAddress(8, 8 bytes) */
+        GMA900_ALLOC *al = (GMA900_ALLOC *)(ULONG_PTR)e[0];
+        if (al == NULL || al->Magic != GMA900_ALLOC_MAGIC) {
+            continue;
+        }
+        if ((al->Type == 1 || al->Type == 4) && dst == NULL) {
+            dst = al;
+            dstAddr = e[2];
+        } else if ((al->Type == 2 || al->Type == 3) && src == NULL) {
+            src = al;
+            srcAddr = e[2];
+        }
+        if (gma900_present_seen <= 2) {
+            gma900_trace_push(1, "p-al-type", al->Type);
+            gma900_trace_push(1, "p-al-addr", e[2]);
+        }
+    }
+    if (dst == NULL || dst->Pitch == 0 || dst->Width == 0 || dst->Height == 0) {
+        gma900_trace_push(1, "present-nodst", pk->Flags);
+        return;
+    }
+    gmadr = (PUCHAR)device->GmadrBase;
+    {
+        PUCHAR dstPix = gmadr + device->StolenSize + dstAddr;
+        ULONG dstPitch = dst->Pitch;
+        if (pk->Flags & 2 /* ColorFill */) {
+            gma900_fill_rect(dstPix, dst->Width, dst->Height, dstPitch,
+                             (int)pk->DstLeft, (int)pk->DstTop,
+                             (int)pk->DstRight, (int)pk->DstBottom, pk->Color);
+        } else if ((pk->Flags & 1 /* Blt */) && src != NULL && src->Pitch != 0) {
+            PUCHAR srcPix = gmadr + device->StolenSize + srcAddr;
+            if (pk->SubRectCnt != 0) {
+                ULONG n = pk->SubRectCnt;
+                if (n > GMA900_PRESENT_MAX_SUBRECTS) {
+                    n = GMA900_PRESENT_MAX_SUBRECTS;
+                }
+                for (i = 0; i < n; i++) {
+                    ULONG *r = pk->SubRects + i * 4;
+                    int dx = (int)r[0], dy = (int)r[1];
+                    int w = (int)r[2] - dx, h = (int)r[3] - dy;
+                    int sx = (int)pk->SrcLeft + (dx - (int)pk->DstLeft);
+                    int sy = (int)pk->SrcTop + (dy - (int)pk->DstTop);
+                    gma900_copy_rect(dstPix, dst->Width, dst->Height, dstPitch,
+                                     srcPix, src->Width, src->Height, src->Pitch,
+                                     dx, dy, sx, sy, w, h);
+                }
+            } else {
+                gma900_copy_rect(dstPix, dst->Width, dst->Height, dstPitch,
+                                 srcPix, src->Width, src->Height, src->Pitch,
+                                 (int)pk->DstLeft, (int)pk->DstTop,
+                                 (int)pk->SrcLeft, (int)pk->SrcTop,
+                                 (int)(pk->DstRight - pk->DstLeft),
+                                 (int)(pk->DstBottom - pk->DstTop));
+            }
+        }
+        /* posting readback: flushes the write-combining buffer to memory */
+        (void)*(volatile ULONG *)(dstPix + (ULONG)(dst->Height - 1) * dstPitch);
+    }
+    if (gma900_present_seen <= 2) {
+        gma900_present_seen++;
+        gma900_trace_push(1, "present-exec-flags", pk->Flags);
+        gma900_trace_push(1, "present-exec-dst", dstAddr);
+        gma900_trace_push(1, "present-exec-src", srcAddr);
+    }
+}
+
+NTSTATUS NTAPI DxgkDdiPatch(PVOID hAdapter, PVOID pArg)
+{
+    GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
     ULONG *a = (ULONG *)pArg;
-    UNREFERENCED_PARAMETER(hContext);
+
+    gma900_milestone(GMA900_MS_PATCH);
     if (a == NULL) {
         return STATUS_INVALID_PARAMETER;
     }
-    gma900_mark_stage("patch", a[1]);
+    gma900_trace_push(1, "patch", a[1]);
+    /*
+     * DXGKARG_PATCH (x86): pDmaBuffer(0x10), DmaBufferSize(0x14),
+     * DmaBufferSubmissionStartOffset(0x18), DmaBufferSubmissionEndOffset(0x1C),
+     * pAllocationList(0x30), AllocationListSize(0x34).
+     * The Present DDI wrote our packet at the submission start; all final
+     * allocation addresses are available here.
+     */
+    if (device != NULL && a[0x10 / 4] != 0) {
+        PUCHAR dma = (PUCHAR)(ULONG_PTR)a[0x10 / 4];
+        GMA900_PRESENT_PACKET *pk =
+            (GMA900_PRESENT_PACKET *)(dma + a[0x18 / 4]);
+        if (pk->Magic != GMA900_PRESENT_MAGIC &&
+            a[0x18 / 4] != 0) {
+            pk = (GMA900_PRESENT_PACKET *)dma;
+        }
+        if (pk->Magic == GMA900_PRESENT_MAGIC) {
+            gma900_exec_present(device, pk,
+                                (ULONG *)(ULONG_PTR)a[0x30 / 4],
+                                a[0x34 / 4]);
+        }
+    }
     return STATUS_SUCCESS;
 }
 typedef VOID (NTAPI *GMA900_CB_NOTIFY_INTERRUPT)(HANDLE hAdapter, PVOID pData);
@@ -886,6 +1187,7 @@ static void gma900_notify_device(GMA900_DEVICE *device,
 
 NTSTATUS NTAPI DxgkDdiSubmitCommand(PVOID hAdapter, PVOID pArg)
 {
+    gma900_milestone(GMA900_MS_SUBMIT);
     GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
     ULONG *a = (ULONG *)pArg;
     ULONG fence;
@@ -911,6 +1213,7 @@ NTSTATUS NTAPI DxgkDdiSubmitCommand(PVOID hAdapter, PVOID pArg)
 
 NTSTATUS NTAPI DxgkDdiPreemptCommand(PVOID hAdapter, PVOID pArg)
 {
+    gma900_milestone(GMA900_MS_PREEMPT);
     GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
     ULONG *a = (ULONG *)pArg;
     GMA900_ABI_NOTIFY_DATA notify;
@@ -932,33 +1235,109 @@ NTSTATUS NTAPI DxgkDdiPreemptCommand(PVOID hAdapter, PVOID pArg)
     gma900_notify_device(device, &notify);
     return STATUS_SUCCESS;
 }
+static void gma900_paging_map(GMA900_DEVICE *device, ULONG *a, ULONG op)
+{
+    /* DXGKARG_BUILDPAGINGBUFFER (x86): pDmaBuffer(0), DmaSize(4),
+     * pDmaBufferPrivateData(8), size(0xC), Operation(0x10),
+     * MultipassOffset(0x14), union at 0x18.
+     * MapApertureSegment:   hDevice(0x18), hAllocation(0x1C), SegmentId(0x20),
+     *   OffsetInPages(0x24), NumberOfPages(0x28), pMdl(0x2C), Flags(0x30),
+     *   MdlOffset(0x34).
+     * UnmapApertureSegment: hDevice(0x18), hAllocation(0x1C), SegmentId(0x20),
+     *   OffsetInPages(0x24), NumberOfPages(0x28), DummyPage(0x30).
+     * hAllocation is the driver handle from CreateAllocation (same as in the
+     * VirtualBox WDDM 1.1 driver). */
+    ULONG hAlloc = a[0x1C / 4];
+    ULONG segId = a[0x20 / 4];
+    ULONG offPages = a[0x24 / 4];
+    ULONG numPages = a[0x28 / 4];
+    GMA900_ALLOC *al = (GMA900_ALLOC *)(ULONG_PTR)hAlloc;
+    PULONG gtt;
+    ULONG stolenPages, gttEntries, gttPage, i;
+
+    if (device == NULL || device->GttBase == NULL) {
+        return;
+    }
+    gtt = (PULONG)device->GttBase;
+    stolenPages = device->StolenSize >> 12;
+    gttEntries = device->GttSize >> 2;
+    if (al == NULL || al->Magic != GMA900_ALLOC_MAGIC) {
+        gma900_trace_push(1, "map-bad-alloc", hAlloc);
+        return;
+    }
+    gttPage = stolenPages + offPages;
+    if (numPages == 0 || gttPage >= gttEntries) {
+        gma900_trace_push(1, "map-range", gttPage);
+        return;
+    }
+    if (gttPage + numPages > gttEntries) {
+        numPages = gttEntries - gttPage;
+    }
+    if (op == 5 /* MAP_APERTURE_SEGMENT */) {
+        PMDL pMdl = (PMDL)(ULONG_PTR)a[0x2C / 4];
+        ULONG mdlOffset = a[0x34 / 4];
+        PULONG pfns;
+
+        if (pMdl == NULL) {
+            gma900_trace_push(1, "map-nomdl", hAlloc);
+            return;
+        }
+        pfns = (PULONG)MmGetMdlPfnArray(pMdl); /* x86: PFN_NUMBER = ULONG */
+        for (i = 0; i < numPages; i++) {
+            ULONG pfn = pfns[mdlOffset + i];
+            /* Gen3 GTT PTE: page frame | present(bit0); bits 1..2 = 0
+             * (uncached), as in gen3_ggtt_insert_entries (i915). */
+            gtt[gttPage + i] = (pfn << 12) | 0x1u;
+        }
+        (void)gtt[gttPage + numPages - 1]; /* posting readback (BAR3) */
+        al->Mapped = 1;
+        al->SegmentId = segId;
+        al->OffsetInPages = offPages;
+        al->NumberOfPages = numPages;
+        al->MdlOffset = mdlOffset;
+        al->pMdl = (ULONG)(ULONG_PTR)pMdl;
+        al->GttPage = gttPage;
+        gma900_milestone(GMA900_MS_MAP_APERTURE);
+        gma900_trace_push(1, "gtt-map", (offPages << 16) | (numPages & 0xFFFFu));
+    } else if (op == 6 /* UNMAP_APERTURE_SEGMENT */) {
+        ULONG phys = device->ScratchPhys & ~0xFFFu;
+        for (i = 0; i < numPages; i++) {
+            gtt[gttPage + i] = phys | 0x1u;
+        }
+        (void)gtt[gttPage + numPages - 1];
+        al->Mapped = 0;
+        gma900_milestone(GMA900_MS_UNMAP_APERTURE);
+        gma900_trace_push(1, "gtt-unmap",
+                          (offPages << 16) | (numPages & 0xFFFFu));
+    }
+}
+
 NTSTATUS NTAPI DxgkDdiBuildPagingBuffer(PVOID hAdapter, PVOID pArg)
 {
+    GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
+    ULONG *a = (ULONG *)pArg;
     ULONG op;
-    UNREFERENCED_PARAMETER(hAdapter);
-    if (pArg == NULL) {
+
+    if (a == NULL) {
         return STATUS_INVALID_PARAMETER;
     }
-    /*
-     * DXGKARG_BUILDPAGINGBUFFER x86: pDmaBuffer(0), DmaSize(4),
-     * pDmaBufferPrivateData(8), DmaBufferPrivateDataSize(0xC),
-     * Operation(0x10), MultipassOffset(0x14), union at 0x18.
-     * Returning STATUS_NOT_SUPPORTED here made dxgmms1 bugcheck 0x10E
-     * (VIDEO_MEMORY_MANAGEMENT_INTERNAL, subcode 0xB: "Driver returned an
-     * invalid error code from BuildPagingBuffer") right after OpenAllocation
-     * (preview.57 minidump 121726-17737-01.dmp).
-     * Stage 1 has no GPU ring: build an empty paging buffer (0 commands) and
-     * report success; the operation type is recorded for the next marker read.
-     */
-    op = *(ULONG *)((char *)pArg + 0x10);
+    op = a[0x10 / 4];
+    gma900_milestone(GMA900_MS_BUILD_PAGING);
     gma900_trace_push(1, "buildPagingBuffer", op);
+    if (op == 5 || op == 6) {
+        gma900_paging_map(device, a, op);
+    }
+    /*
+     * Stage 1 has no GPU ring: emit a no-op and advance pDmaBuffer.  The
+     * GTT programming above is what makes the aperture usable for the
+     * display and for the CPU-side Present blit.
+     */
     {
-        ULONG *a = (ULONG *)pArg;
         ULONG *pbuf = (ULONG *)(ULONG_PTR)a[0]; /* pDmaBuffer */
         ULONG dmasize = a[1];                  /* DmaSize */
         if (pbuf != NULL && dmasize >= 4) {
             *pbuf = 0; /* MI_NOOP */
-            a[0] = (ULONG)(ULONG_PTR)(pbuf + 1); /* advance pDmaBuffer */
+            a[0] = (ULONG)(ULONG_PTR)(pbuf + 1);
         }
     }
     return STATUS_SUCCESS;
@@ -981,6 +1360,7 @@ typedef VOID *(NTAPI *GMA900_CB_GETHANDLEDATA)(PVOID pArgs);
 
 NTSTATUS NTAPI DxgkDdiOpenAllocation(PVOID hDevice, PVOID pArg)
 {
+    gma900_milestone(GMA900_MS_OPEN_ALLOC);
     GMA900_DEVICE *device = (GMA900_DEVICE *)hDevice;
     ULONG *a = (ULONG *)pArg;
     ULONG num, i;
@@ -1069,28 +1449,60 @@ GMA900_STUB_2(DxgkDdiRender)
 NTSTATUS NTAPI DxgkDdiPresent(PVOID hContext, PVOID pArg)
 {
     ULONG *a = (ULONG *)pArg;
+    ULONG flags = 0;
+
     UNREFERENCED_PARAMETER(hContext);
+    gma900_milestone(GMA900_MS_PRESENT);
     if (a == NULL) {
         return STATUS_INVALID_PARAMETER;
     }
     /*
      * DXGKARG_PRESENT x86: pDmaBuffer(0), DmaSize(4), pDmaBufferPrivateData(8),
-     * DmaBufferPrivateDataSize(0xC), pAllocationList(0x10), ..., Color(0x20),
-     * DstRect(0x24), SrcRect(0x34), ...
-     * preview.58: after CreateDevice/CreateAllocation/OpenAllocation,
-     * MAP_APERTURE_SEGMENT paging buffer, SetVidPnSourceAddress/Visibility the
-     * OS called DxgkDdiPresent in a tight loop because the stub returned
-     * STATUS_NOT_SUPPORTED ("Starting Windows" hang).  Build an empty present
-     * command and report success: the hardware blit is stage 2 work.
+     * size(0xC), pAllocationList(0x10), pPatchLocationListOut(0x14),
+     * size(0x18), MultipassOffset(0x1C), Color(0x20), DstRect(0x24),
+     * SrcRect(0x34), SubRectCnt(0x44), pDstSubRects(0x48), FlipInterval(0x4C),
+     * Flags(0x50), DmaBufferSegmentId(0x54), DmaBufferPhysicalAddress(0x58).
+     * We record the request in the DMA buffer; the real copy happens in
+     * DxgkDdiPatch (final allocation addresses only exist there).
      */
-    gma900_trace_push(1, "present", a[1]);
     {
-        ULONG *pbuf = (ULONG *)(ULONG_PTR)a[0]; /* pDmaBuffer */
-        ULONG dmasize = a[1];                  /* DmaSize */
-        if (pbuf != NULL && dmasize >= 4) {
-            *pbuf = 0; /* MI_NOOP; the real blit is stage 2 */
-            a[0] = (ULONG)(ULONG_PTR)(pbuf + 1);
+        GMA900_PRESENT_PACKET *pk = (GMA900_PRESENT_PACKET *)(ULONG_PTR)a[0];
+        ULONG dmasize = a[1];
+        flags = a[0x50 / 4];
+        if (pk != NULL && dmasize >= sizeof(*pk)) {
+            ULONG i;
+            RtlZeroMemory(pk, sizeof(*pk));
+            pk->Magic = GMA900_PRESENT_MAGIC;
+            pk->Flags = flags;
+            pk->Color = a[0x20 / 4];
+            pk->DstLeft = a[0x24 / 4];
+            pk->DstTop = a[0x28 / 4];
+            pk->DstRight = a[0x2C / 4];
+            pk->DstBottom = a[0x30 / 4];
+            pk->SrcLeft = a[0x34 / 4];
+            pk->SrcTop = a[0x38 / 4];
+            pk->SrcRight = a[0x3C / 4];
+            pk->SrcBottom = a[0x40 / 4];
+            pk->SubRectCnt = a[0x44 / 4];
+            if (a[0x48 / 4] != 0 && pk->SubRectCnt != 0) {
+                ULONG *sr = (ULONG *)(ULONG_PTR)a[0x48 / 4];
+                ULONG n = pk->SubRectCnt;
+                if (n > GMA900_PRESENT_MAX_SUBRECTS) {
+                    n = GMA900_PRESENT_MAX_SUBRECTS;
+                }
+                for (i = 0; i < n * 4; i++) {
+                    pk->SubRects[i] = sr[i];
+                }
+            }
+            a[0] = (ULONG)(ULONG_PTR)((PUCHAR)pk + sizeof(*pk));
         }
+    }
+    if (gma900_present_seen <= 2) {
+        gma900_trace_push(1, "present-flags", flags);
+        gma900_trace_push(1, "present-dst",
+                          ((a[0x2C / 4] - a[0x24 / 4]) << 16) |
+                              ((a[0x30 / 4] - a[0x28 / 4]) & 0xFFFFu));
+        gma900_trace_push(1, "present-subrects", a[0x44 / 4]);
     }
     return STATUS_SUCCESS;
 }
@@ -1132,6 +1544,7 @@ NTSTATUS NTAPI DxgkDdiCollectDbgInfo(PVOID hAdapter, PVOID pArg)
 }
 NTSTATUS NTAPI DxgkDdiQueryCurrentFence(PVOID hAdapter, PVOID pArg)
 {
+    gma900_milestone(GMA900_MS_CURRENT_FENCE);
     ULONG *a = (ULONG *)pArg;
     UNREFERENCED_PARAMETER(hAdapter);
     if (a == NULL) {
@@ -1144,6 +1557,7 @@ NTSTATUS NTAPI DxgkDdiQueryCurrentFence(PVOID hAdapter, PVOID pArg)
 
 NTSTATUS NTAPI DxgkDdiResetFromTimeout(PVOID hAdapter)
 {
+    gma900_milestone(GMA900_MS_RESET_TIMEOUT);
     UNREFERENCED_PARAMETER(hAdapter);
     gma900_trace_push(0, "resetFromTimeout", 0);
     return STATUS_SUCCESS;
@@ -1168,6 +1582,7 @@ GMA900_STUB_1_OK(DxgkDdiDestroyOverlay)
 NTSTATUS NTAPI DxgkDdiControlInterrupt(PVOID a, ULONG InterruptType,
                                        BOOLEAN EnableInterrupt)
 {
+    gma900_milestone(GMA900_MS_CONTROL_INTERRUPT);
     UNREFERENCED_PARAMETER(a);
     UNREFERENCED_PARAMETER(InterruptType);
     UNREFERENCED_PARAMETER(EnableInterrupt);
