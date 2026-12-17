@@ -17,6 +17,7 @@ ZwOpenKey@12
 ZwSetValueKey@24
 ZwClose@4
 MmGetPhysicalAddress@4
+MmMapLockedPagesSpecifyCache@24
 ObReferenceObjectByHandle@24
 PsCreateSystemThread@28
 PsTerminateSystemThread@4

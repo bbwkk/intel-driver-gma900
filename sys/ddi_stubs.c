@@ -981,7 +981,13 @@ typedef struct _GMA900_PRESENT_PACKET {
     ULONG SrcLeft, SrcTop, SrcRight, SrcBottom;
     ULONG SubRectCnt;
     ULONG SubRects[GMA900_PRESENT_MAX_SUBRECTS * 4]; /* l,t,r,b */
+    ULONG SrcPatchSlot; /* 0x70: patched with the source allocation address */
+    ULONG DstPatchSlot; /* 0x74: patched with the destination address */
 } GMA900_PRESENT_PACKET;
+
+_Static_assert(sizeof(GMA900_PRESENT_PACKET) == 0x78, "PRES packet size");
+_Static_assert(offsetof(GMA900_PRESENT_PACKET, SrcPatchSlot) == 0x70, "SrcPatchSlot offset");
+_Static_assert(offsetof(GMA900_PRESENT_PACKET, DstPatchSlot) == 0x74, "DstPatchSlot offset");
 
 static ULONG gma900_present_seen;
 static ULONG gma900_parg_dumped;
@@ -1133,7 +1139,19 @@ static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk
                              (int)pk->DstLeft, (int)pk->DstTop,
                              (int)pk->DstRight, (int)pk->DstBottom, pk->Color);
         } else if ((pk->Flags & 1 /* Blt */) && src != NULL && src->Pitch != 0) {
+            /* Source (shadow) is normal RAM: read through the MDL mapping
+             * (CPU-cache coherent with what cdd/win32k wrote), fall back to
+             * the GTT/GMADR window only if there is no MDL. */
             PUCHAR srcPix = gmadr + device->StolenSize + srcAddr;
+            if (src->pMdl != 0) {
+                PMDL mdl = (PMDL)(ULONG_PTR)src->pMdl;
+                PUCHAR base = (PUCHAR)MmGetSystemAddressForMdlSafe(
+                    mdl, NormalPagePriority);
+                if (base != NULL) {
+                    srcPix = base + ((ULONG)src->MdlOffset << 12);
+                    gma900_sticky("src-mdl-ok", src->MdlOffset);
+                }
+            }
             if (pk->SubRectCnt != 0) {
                 ULONG n = pk->SubRectCnt;
                 if (n > GMA900_PRESENT_MAX_SUBRECTS) {
@@ -1651,6 +1669,48 @@ NTSTATUS NTAPI DxgkDdiPresent(PVOID hContext, PVOID pArg)
             }
             a[0] = (ULONG)(ULONG_PTR)((PUCHAR)pk + sizeof(*pk));
         }
+    }
+    /*
+     * preview.70: dxgmms1 decides which allocations of pAllocationList must be
+     * mapped through BuildPagingBuffer(MAP_APERTURE_SEGMENT) before Patch from
+     * the *output* patch-location list.  Without entries the shadow (index 1)
+     * was never mapped (SegmentId 0, no MAP in preview.68/69).  Emit one
+     * D3DDDI_PATCHLOCATIONLIST (0x18 bytes on x86) per referenced allocation
+     * and advance pPatchLocationListOut.
+     */
+    {
+        ULONG *plist = (ULONG *)(ULONG_PTR)a[0x14 / 4];
+        ULONG psize = a[0x18 / 4];
+        ULONG *alist = (ULONG *)(ULONG_PTR)a[0x10 / 4];
+        ULONG n = 0;
+
+        if (plist != NULL && psize >= 2 * 0x18) {
+            if ((flags & 1 /* Blt */) && alist != NULL && alist[4] != 0) {
+                ULONG *pe = plist + n * 6;
+                pe[0] = 1;   /* AllocationIndex: DXGK_PRESENT_SOURCE_INDEX */
+                pe[1] = 1;   /* SlotId */
+                pe[2] = 1;   /* DriverId */
+                pe[3] = 0;   /* AllocationOffset */
+                pe[4] = 0x70; /* PatchOffset: SrcPatchSlot */
+                pe[5] = 0;   /* SplitOffset */
+                n++;
+            }
+            if (alist != NULL && alist[8] != 0) {
+                ULONG *pe = plist + n * 6;
+                pe[0] = 2;   /* DXGK_PRESENT_DESTINATION_INDEX */
+                pe[1] = 2;
+                pe[2] = 2;
+                pe[3] = 0;
+                pe[4] = 0x74; /* DstPatchSlot */
+                pe[5] = 0;
+                n++;
+            }
+            if (n != 0) {
+                a[0x14 / 4] = (ULONG)(ULONG_PTR)(plist + n * 6);
+            }
+        }
+        gma900_sticky("patchlist-n", n);
+        gma900_sticky("patchlist-size", psize);
     }
     gma900_sticky("present-flags", flags);
     if (gma900_present_seen <= 2) {

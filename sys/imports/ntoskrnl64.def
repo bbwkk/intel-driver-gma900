@@ -11,6 +11,8 @@ ZwOpenKey
 ZwSetValueKey
 ZwClose
 MmGetPhysicalAddress
+MmMapLockedPagesSpecifyCache
+
 ObReferenceObjectByHandle
 ObfDereferenceObject
 PsCreateSystemThread
