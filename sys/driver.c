@@ -365,6 +365,34 @@ void gma900_sticky(const char *name, ULONG value)
     }
 }
 
+#define GMA900_STICKY_TEXT_MAX 6
+static const char *gma900_sticky_tnames[GMA900_STICKY_TEXT_MAX];
+static char gma900_sticky_tbufs[GMA900_STICKY_TEXT_MAX][200];
+static ULONG gma900_sticky_tcount;
+
+void gma900_sticky_text(const char *name, const char *text)
+{
+    ULONG i;
+
+    if (name == NULL || text == NULL) {
+        return;
+    }
+    for (i = 0; i < gma900_sticky_tcount; i++) {
+        if (gma900_sticky_tnames[i] == name) {
+            return;
+        }
+    }
+    if (gma900_sticky_tcount < GMA900_STICKY_TEXT_MAX) {
+        ULONG k;
+        for (k = 0; k < sizeof(gma900_sticky_tbufs[0]) - 1 && text[k] != 0; k++) {
+            gma900_sticky_tbufs[gma900_sticky_tcount][k] = text[k];
+        }
+        gma900_sticky_tbufs[gma900_sticky_tcount][k] = 0;
+        gma900_sticky_tnames[gma900_sticky_tcount] = name;
+        gma900_sticky_tcount++;
+    }
+}
+
 ULONG gma900_sticky_format(char *out, ULONG cap)
 {
     ULONG len = 0;
@@ -382,6 +410,23 @@ ULONG gma900_sticky_format(char *out, ULONG cap)
         n = gma900_snprintf(out + len, (size_t)(cap - len), "%s=0x%x ",
                             gma900_sticky_names[i],
                             (unsigned long)gma900_sticky_vals[i]);
+        if (n <= 0) {
+            break;
+        }
+        if ((ULONG)n >= cap - len) {
+            len = cap - 1;
+            break;
+        }
+        len += (ULONG)n;
+    }
+    for (i = 0; i < gma900_sticky_tcount; i++) {
+        int n;
+        if (len + 2 >= cap) {
+            break;
+        }
+        n = gma900_snprintf(out + len, (size_t)(cap - len), "%s=[%s] ",
+                            gma900_sticky_tnames[i],
+                            gma900_sticky_tbufs[i]);
         if (n <= 0) {
             break;
         }

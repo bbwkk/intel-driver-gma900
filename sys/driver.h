@@ -125,6 +125,7 @@ ULONG gma900_milestone_format(char *out, ULONG cap);
  * survive the trace ring wrap, and a global device pointer for the trace
  * thread's register snapshot. */
 void gma900_sticky(const char *name, ULONG value);
+void gma900_sticky_text(const char *name, const char *text);
 ULONG gma900_sticky_format(char *out, ULONG cap);
 extern GMA900_DEVICE *gma900_device;
 

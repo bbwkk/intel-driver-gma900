@@ -22,6 +22,7 @@
  * pointer.
  */
 #include "driver.h"
+#include "../core/format.h"
 #include "../core/regs.h"
 #include <stddef.h>
 
@@ -538,7 +539,7 @@ NTSTATUS NTAPI DxgkDdiSetVidPnSourceAddress(PVOID hAdapter,
         gma900_sticky("src-arg-addr", a[2]);
         gma900_sticky("src-arg-seg", a[1]);
         gma900_sticky("src-arg-alloc", a[4]);
-        gma900_sticky("src-arg-flags", a[0x3C / 4]);
+        gma900_sticky("src-arg-flags", a[0x11C / 4]); /* after Context[65] */
         gma900_sticky("src-arg-vga", vga);
         gma900_trace_push(1, "disp-plane", plane);
         gma900_trace_push(1, "disp-base", gttaddr);
@@ -553,14 +554,17 @@ NTSTATUS NTAPI DxgkDdiSetVidPnSourceVisibility(PVOID hAdapter,
 {
     GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
     ULONG *a = (ULONG *)pSetVidPnSourceVisibility;
+    ULONG visible;
 
     gma900_milestone(GMA900_MS_SET_VISIBILITY);
     if (a == NULL) {
         return STATUS_INVALID_PARAMETER;
     }
-    /* DXGKARG_SETVIDPNSOURCEVISIBILITY: VidPnSourceId(0), Visible(4). */
-    gma900_sticky("vis-first", a[1]);
-    gma900_mark_stage("set-source-visibility", a[1]);
+    /* DXGKARG_SETVIDPNSOURCEVISIBILITY: VidPnSourceId(0), BOOLEAN Visible(4) -
+     * a 1-byte field; read the byte, not the dword. */
+    visible = *(UCHAR *)((PUCHAR)a + 4);
+    gma900_sticky("vis-first", visible);
+    gma900_mark_stage("set-source-visibility", visible);
     if (device == NULL || device->MmioBase == NULL) {
         return STATUS_SUCCESS;
     }
@@ -568,7 +572,7 @@ NTSTATUS NTAPI DxgkDdiSetVidPnSourceVisibility(PVOID hAdapter,
         ULONG plane = device->PlaneIndex;
         const ULONG *r = gma900_plane_regs[plane];
         ULONG cntr = gma900_mmio_read(device, r[0]);
-        if (a[1] != 0) {
+        if (visible != 0) {
             cntr |= 0x80000000u;
         } else {
             cntr &= ~0x80000000u;
@@ -974,6 +978,8 @@ typedef struct _GMA900_PRESENT_PACKET {
 } GMA900_PRESENT_PACKET;
 
 static ULONG gma900_present_seen;
+static ULONG gma900_parg_dumped;
+static ULONG gma900_alist_dumped;
 
 static void gma900_copy_rect(PUCHAR dst, ULONG dw, ULONG dh, ULONG dpitch,
                              PUCHAR src, ULONG sw, ULONG sh, ULONG spitch,
@@ -1025,6 +1031,23 @@ static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk
     if (device == NULL || device->GmadrBase == NULL || alist == NULL) {
         return;
     }
+    if (gma900_alist_dumped == 0) {
+        char buf[180];
+        int bi = 0;
+        gma900_alist_dumped = 1;
+        bi += gma900_snprintf(buf + bi, sizeof(buf) - bi, "n=%u ",
+                              (unsigned)acount);
+        for (i = 0; i < acount && i < 4 && bi < 140; i++) {
+            ULONG *e = alist + i * 4;
+            int n = gma900_snprintf(buf + bi, sizeof(buf) - bi,
+                                    "[%u]h=%x f=%x pa=%x ", (unsigned)i,
+                                    (unsigned long)e[0], (unsigned long)e[1],
+                                    (unsigned long)e[2]);
+            if (n <= 0) break;
+            bi += n;
+        }
+        gma900_sticky_text("alist", buf);
+    }
     for (i = 0; i < acount; i++) {
         ULONG *e = alist + i * 4; /* DXGK_ALLOCATIONLIST x86 = 0x10 bytes:
         * hDeviceSpecificAllocation(0), flags|SegmentId(4),
@@ -1058,6 +1081,10 @@ static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk
         return;
     }
     gma900_sticky("present-exec-flags", pk->Flags);
+    if ((ULONG64)device->StolenSize + dstAddr + dst->Size > device->GmadrSize) {
+        gma900_sticky("exec-oob", dstAddr);
+        return;
+    }
     gmadr = (PUCHAR)device->GmadrBase;
     {
         PUCHAR dstPix = gmadr + device->StolenSize + dstAddr;
@@ -1310,7 +1337,10 @@ static void gma900_paging_map(GMA900_DEVICE *device, ULONG *a, ULONG op)
              * (uncached), as in gen3_ggtt_insert_entries (i915). */
             gtt[gttPage + i] = (pfn << 12) | 0x1u;
         }
-        (void)gtt[gttPage + numPages - 1]; /* posting readback (BAR3) */
+        {   /* posting readback (BAR3): force an actual load */
+            volatile ULONG tmp = ((volatile ULONG *)gtt)[gttPage + numPages - 1];
+            (void)tmp;
+        }
         al->Mapped = 1;
         al->SegmentId = segId;
         al->OffsetInPages = offPages;
@@ -1328,7 +1358,10 @@ static void gma900_paging_map(GMA900_DEVICE *device, ULONG *a, ULONG op)
         for (i = 0; i < numPages; i++) {
             gtt[gttPage + i] = phys | 0x1u;
         }
-        (void)gtt[gttPage + numPages - 1];
+        {
+            volatile ULONG tmp = ((volatile ULONG *)gtt)[gttPage + numPages - 1];
+            (void)tmp;
+        }
         al->Mapped = 0;
         gma900_milestone(GMA900_MS_UNMAP_APERTURE);
         gma900_sticky("gtt-unmap-off", offPages);
@@ -1490,6 +1523,26 @@ NTSTATUS NTAPI DxgkDdiPresent(PVOID hContext, PVOID pArg)
      * We record the request in the DMA buffer; the real copy happens in
      * DxgkDdiPatch (final allocation addresses only exist there).
      */
+    /*
+     * The x86 DXGKARG_PRESENT layout is disputed (WDK 7.1 header: Color 0x20,
+     * DstRect 0x24, SrcRect 0x34, SubRectCnt 0x44, pDstSubRects 0x48,
+     * FlipInterval 0x4C, Flags 0x50; the 2026-12 audit claims +4:
+     * Color 0x24, SubRectCnt 0x48, pDstSubRects 0x4C, Flags 0x54).
+     * Dump the raw words once into Gma900Sticky ("parg") to settle it.
+     */
+    if (gma900_parg_dumped == 0) {
+        char buf[180];
+        int bi = 0;
+        ULONG k;
+        gma900_parg_dumped = 1;
+        for (k = 0; k < 24 && bi < 140; k++) {
+            int n = gma900_snprintf(buf + bi, sizeof(buf) - bi, "%x:%x ",
+                                    (unsigned)(k * 4), (unsigned long)a[k]);
+            if (n <= 0) break;
+            bi += n;
+        }
+        gma900_sticky_text("parg", buf);
+    }
     {
         GMA900_PRESENT_PACKET *pk = (GMA900_PRESENT_PACKET *)(ULONG_PTR)a[0];
         ULONG dmasize = a[1];
@@ -1509,7 +1562,10 @@ NTSTATUS NTAPI DxgkDdiPresent(PVOID hContext, PVOID pArg)
             pk->SrcRight = a[0x3C / 4];
             pk->SrcBottom = a[0x40 / 4];
             pk->SubRectCnt = a[0x44 / 4];
-            if (a[0x48 / 4] != 0 && pk->SubRectCnt != 0) {
+            /* never dereference something that is not a kernel pointer
+             * (a mislaid SubRectCnt used to become pDstSubRects = 1) */
+            if (a[0x48 / 4] >= 0x80000000u && pk->SubRectCnt != 0 &&
+                pk->SubRectCnt <= 16) {
                 ULONG *sr = (ULONG *)(ULONG_PTR)a[0x48 / 4];
                 ULONG n = pk->SubRectCnt;
                 if (n > GMA900_PRESENT_MAX_SUBRECTS) {

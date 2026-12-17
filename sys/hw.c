@@ -512,6 +512,12 @@ NTSTATUS gma900_hw_start(GMA900_DEVICE *device)
     }
 
     device->GmadrSize = (ULONG)device->bars.bar[2].size;
+    /* preview.67: map only the working window (32 MiB max) - mapping the whole
+     * 256 MiB aperture on x86 can exhaust the system PTE pool and return NULL
+     * (then Present silently does nothing). */
+    if (device->GmadrSize > 0x2000000u) {
+        device->GmadrSize = 0x2000000u;
+    }
     if (device->GmadrSize != 0) {
         PHYSICAL_ADDRESS gmadrAddress;
         gmadrAddress.QuadPart = (LONGLONG)device->bars.bar[2].base;
@@ -522,6 +528,8 @@ NTSTATUS gma900_hw_start(GMA900_DEVICE *device)
                      "framebuffer overlay disabled\n");
         }
     }
+    gma900_sticky("gmadr-mapped", device->GmadrBase != NULL);
+    gma900_sticky("gmadr-size", device->GmadrSize);
 
     /*
      * preview.65: map BAR3 (GTT, 256 KiB) and reserve the first 8 MiB of the
