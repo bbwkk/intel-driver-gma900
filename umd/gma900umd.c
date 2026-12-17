@@ -22,18 +22,25 @@
 #include <d3d9caps.h>
 #include <d3dumddi.h>
 
-#define UMD_LOG_FILE "C:\\Windows\\Temp\\gma900umd.log"
+#define UMD_LOG_FILE "C:\\Users\\Public\\gma900umd.log"
 
 static void umd_log(const char *fmt, ...)
 {
-    FILE *f = fopen(UMD_LOG_FILE, "a");
-    if (f != NULL) {
-        va_list ap;
-        va_start(ap, fmt);
-        vfprintf(f, fmt, ap);
-        va_end(ap);
-        fputc('\n', f);
-        fclose(f);
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    _vsnprintf(buf, sizeof(buf) - 1, fmt, ap);
+    va_end(ap);
+    buf[sizeof(buf) - 1] = 0;
+    OutputDebugStringA(buf);
+    OutputDebugStringA("\n");
+    {
+        FILE *f = fopen(UMD_LOG_FILE, "a");
+        if (f != NULL) {
+            fputs(buf, f);
+            fputc('\n', f);
+            fclose(f);
+        }
     }
 }
 
@@ -64,6 +71,7 @@ typedef struct _UMD_RESOURCE {
 
 typedef struct _UMD_DEVICE {
     UMD_ADAPTER *adapter;
+    HANDLE hRTDevice;          /* runtime device handle for callbacks */
     D3DDDI_DEVICECALLBACKS cbs;
     VOID *pCommandBuffer;
     UINT CommandBufferSize;
@@ -184,7 +192,7 @@ static void *umd_lock_alloc(UMD_DEVICE *d, UMD_RESOURCE *r)
     memset(&l, 0, sizeof(l));
     l.hAllocation = r->hAllocation;
     l.Flags.LockEntire = 1;
-    if (FAILED(d->cbs.pfnLockCb(d, &l))) {
+    if (FAILED(d->cbs.pfnLockCb(d->hRTDevice, &l))) {
         umd_log("LockCb failed hAlloc=%x", (unsigned)r->hAllocation);
         return NULL;
     }
@@ -201,7 +209,7 @@ static void umd_unlock_alloc(UMD_DEVICE *d, UMD_RESOURCE *r)
     memset(&u, 0, sizeof(u));
     u.NumAllocations = 1;
     u.phAllocations = &r->hAllocation;
-    d->cbs.pfnUnlockCb(d, &u);
+    d->cbs.pfnUnlockCb(d->hRTDevice, &u);
 }
 
 static HRESULT APIENTRY umd_Lock(HANDLE h, D3DDDIARG_LOCK *p)
@@ -296,7 +304,7 @@ static HRESULT APIENTRY umd_CreateResource(HANDLE h, D3DDDIARG_CREATERESOURCE *p
         alloc.hResource = p->hResource;
         alloc.NumAllocations = 1;
         alloc.pAllocationInfo = &ai;
-        hr = d->cbs.pfnAllocateCb(d, &alloc);
+        hr = d->cbs.pfnAllocateCb(d->hRTDevice, &alloc);
     }
     if (FAILED(hr)) {
         umd_log("AllocateCb failed hr=0x%lx", (unsigned long)hr);
@@ -332,7 +340,7 @@ static HRESULT APIENTRY umd_DestroyResource(HANDLE h, HANDLE res)
             D3DDDICB_DEALLOCATE dealloc;
             memset(&dealloc, 0, sizeof(dealloc));
             dealloc.hResource = r->hRuntimeResource;
-            d->cbs.pfnDeallocateCb(d, &dealloc);
+            d->cbs.pfnDeallocateCb(d->hRTDevice, &dealloc);
         }
         umd_res_free(r);
     }
@@ -392,7 +400,7 @@ static HRESULT APIENTRY umd_OpenResource(HANDLE h, D3DDDIARG_OPENRESOURCE *p)
     priv.Usage = usage;
     ai[0].pPrivateDriverData = &priv;
     ai[0].PrivateDriverDataSize = sizeof(priv);
-    hr = d->cbs.pfnAllocateCb(d, &alloc);
+    hr = d->cbs.pfnAllocateCb(d->hRTDevice, &alloc);
     if (FAILED(hr)) {
         umd_log("OpenResource AllocateCb failed hr=0x%lx", (unsigned long)hr);
         umd_res_free(r);
@@ -431,7 +439,7 @@ static HRESULT APIENTRY umd_Present(HANDLE h, CONST D3DDDIARG_PRESENT *p)
                               ? dst->hAllocation
                               : 0;
     pres.hContext = d->hContext;
-    return d->cbs.pfnPresentCb(d, &pres);
+    return d->cbs.pfnPresentCb(d->hRTDevice, &pres);
 }
 
 static void umd_fill(UMD_RESOURCE *r, void *data, int x0, int y0, int x1, int y1,
@@ -605,7 +613,7 @@ static HRESULT APIENTRY umd_SetDisplayMode(HANDLE h, CONST D3DDDIARG_SETDISPLAYM
     }
     memset(&sdm, 0, sizeof(sdm));
     sdm.hPrimaryAllocation = r->hAllocation;
-    return d->cbs.pfnSetDisplayModeCb(d, &sdm);
+    return d->cbs.pfnSetDisplayModeCb(d->hRTDevice, &sdm);
 }
 
 static HRESULT APIENTRY umd_Flush(HANDLE h)
@@ -659,49 +667,145 @@ static HRESULT APIENTRY umd_GetCaps(HANDLE hAdapter, D3DDDIARG_GETCAPS *p)
     umd_log("GetCaps type=%lu size=%lu", (unsigned long)p->Type,
             (unsigned long)p->DataSize);
     switch (p->Type) {
+    case D3DDDICAPS_GETFORMATCOUNT:
+        if (p->pData != NULL && p->DataSize >= sizeof(UINT)) {
+            *(UINT *)p->pData = 5;
+            return S_OK;
+        }
+        return E_INVALIDARG;
+    case D3DDDICAPS_GETFORMATDATA: {
+        static const FORMATOP ops[] = {
+            { D3DDDIFMT_X8R8G8B8, FORMATOP_DISPLAYMODE |
+                  FORMATOP_OFFSCREEN_RENDERTARGET |
+                  FORMATOP_SAME_FORMAT_RENDERTARGET | FORMATOP_TEXTURE |
+                  FORMATOP_CONVERT_TO_ARGB | FORMATOP_OFFSCREENPLAIN |
+                  FORMATOP_SRGBREAD | FORMATOP_SRGBWRITE, 0, 0, 0 },
+            { D3DDDIFMT_A8R8G8B8, FORMATOP_DISPLAYMODE |
+                  FORMATOP_OFFSCREEN_RENDERTARGET |
+                  FORMATOP_SAME_FORMAT_RENDERTARGET | FORMATOP_TEXTURE |
+                  FORMATOP_CONVERT_TO_ARGB | FORMATOP_OFFSCREENPLAIN |
+                  FORMATOP_SRGBREAD | FORMATOP_SRGBWRITE, 0, 0, 0 },
+            { D3DDDIFMT_R5G6B5, FORMATOP_DISPLAYMODE |
+                  FORMATOP_OFFSCREEN_RENDERTARGET |
+                  FORMATOP_SAME_FORMAT_RENDERTARGET | FORMATOP_TEXTURE |
+                  FORMATOP_CONVERT_TO_ARGB | FORMATOP_OFFSCREENPLAIN, 0, 0, 0 },
+            { D3DDDIFMT_D24S8, FORMATOP_ZSTENCIL |
+                  FORMATOP_ZSTENCIL_WITH_ARBITRARY_COLOR_DEPTH, 0, 0, 0 },
+            { D3DDDIFMT_D16, FORMATOP_ZSTENCIL |
+                  FORMATOP_ZSTENCIL_WITH_ARBITRARY_COLOR_DEPTH, 0, 0, 0 },
+        };
+        const UINT *index = (const UINT *)p->pInfo;
+        if (p->pData == NULL || p->DataSize < sizeof(FORMATOP) ||
+            index == NULL || *index >= 5) {
+            return E_INVALIDARG;
+        }
+        *(FORMATOP *)p->pData = ops[*index];
+        return S_OK;
+    }
+    case D3DDDICAPS_GETD3DQUERYCOUNT:
+        if (p->pData != NULL && p->DataSize >= sizeof(UINT)) {
+            *(UINT *)p->pData = 0;
+            return S_OK;
+        }
+        return E_INVALIDARG;
     case D3DDDICAPS_GETD3D9CAPS:
         if (p->pData != NULL && p->DataSize >= sizeof(D3DCAPS9)) {
             D3DCAPS9 *caps = (D3DCAPS9 *)p->pData;
+            const UINT blend = D3DPBLENDCAPS_ZERO | D3DPBLENDCAPS_ONE |
+                               D3DPBLENDCAPS_SRCCOLOR |
+                               D3DPBLENDCAPS_INVSRCCOLOR |
+                               D3DPBLENDCAPS_SRCALPHA |
+                               D3DPBLENDCAPS_INVSRCALPHA |
+                               D3DPBLENDCAPS_DESTALPHA |
+                               D3DPBLENDCAPS_INVDESTALPHA |
+                               D3DPBLENDCAPS_DESTCOLOR |
+                               D3DPBLENDCAPS_INVDESTCOLOR |
+                               D3DPBLENDCAPS_BOTHSRCALPHA |
+                               D3DPBLENDCAPS_BOTHINVSRCALPHA;
             memset(caps, 0, sizeof(*caps));
             caps->DeviceType = D3DDEVTYPE_HAL;
             caps->AdapterOrdinal = 0;
             caps->Caps = D3DCAPS_READ_SCANLINE;
             caps->Caps2 = D3DCAPS2_DYNAMICTEXTURES;
-            caps->Caps3 = 0;
             caps->PresentationIntervals = D3DPRESENT_INTERVAL_ONE;
-            caps->DevCaps = 0;
+            caps->DevCaps = D3DDEVCAPS_EXECUTESYSTEMMEMORY |
+                            D3DDEVCAPS_EXECUTEVIDEOMEMORY |
+                            D3DDEVCAPS_TLVERTEXSYSTEMMEMORY |
+                            D3DDEVCAPS_TLVERTEXVIDEOMEMORY |
+                            D3DDEVCAPS_TEXTURESYSTEMMEMORY |
+                            D3DDEVCAPS_TEXTUREVIDEOMEMORY |
+                            D3DDEVCAPS_DRAWPRIMTLVERTEX |
+                            D3DDEVCAPS_CANRENDERAFTERFLIP |
+                            D3DDEVCAPS_TEXTURENONLOCALVIDMEM |
+                            D3DDEVCAPS_DRAWPRIMITIVES2 |
+                            D3DDEVCAPS_DRAWPRIMITIVES2EX |
+                            D3DDEVCAPS_HWRASTERIZATION;
+            caps->DevCaps2 = D3DDEVCAPS2_CAN_STRETCHRECT_FROM_TEXTURES |
+                             D3DDEVCAPS2_STREAMOFFSET;
+            caps->PrimitiveMiscCaps = D3DPMISCCAPS_MASKZ |
+                                      D3DPMISCCAPS_CULLNONE |
+                                      D3DPMISCCAPS_CULLCW |
+                                      D3DPMISCCAPS_CULLCCW |
+                                      D3DPMISCCAPS_COLORWRITEENABLE |
+                                      D3DPMISCCAPS_TSSARGTEMP |
+                                      D3DPMISCCAPS_BLENDOP;
+            caps->RasterCaps = D3DPRASTERCAPS_DITHER | D3DPRASTERCAPS_ZTEST |
+                               D3DPRASTERCAPS_SCISSORTEST;
+            caps->SrcBlendCaps = blend;
+            caps->DestBlendCaps = blend;
+            caps->TextureCaps = D3DPTEXTURECAPS_PERSPECTIVE |
+                                D3DPTEXTURECAPS_POW2 |
+                                D3DPTEXTURECAPS_ALPHA |
+                                D3DPTEXTURECAPS_NONPOW2CONDITIONAL |
+                                D3DPTEXTURECAPS_TEXREPEATNOTSCALEDBYSIZE;
+            caps->TextureFilterCaps = D3DPTFILTERCAPS_MINFPOINT |
+                                      D3DPTFILTERCAPS_MINFLINEAR |
+                                      D3DPTFILTERCAPS_MAGFPOINT |
+                                      D3DPTFILTERCAPS_MAGFLINEAR;
+            caps->TextureAddressCaps = D3DPTADDRESSCAPS_WRAP |
+                                       D3DPTADDRESSCAPS_MIRROR |
+                                       D3DPTADDRESSCAPS_CLAMP |
+                                       D3DPTADDRESSCAPS_INDEPENDENTUV;
+            caps->TextureOpCaps = D3DTEXOPCAPS_DISABLE |
+                                  D3DTEXOPCAPS_SELECTARG1 |
+                                  D3DTEXOPCAPS_SELECTARG2 |
+                                  D3DTEXOPCAPS_MODULATE |
+                                  D3DTEXOPCAPS_ADD |
+                                  D3DTEXOPCAPS_BLENDDIFFUSEALPHA |
+                                  D3DTEXOPCAPS_BLENDTEXTUREALPHA;
             caps->MaxTextureWidth = 2048;
             caps->MaxTextureHeight = 2048;
             caps->MaxVolumeExtent = 0;
-            caps->MaxVertexIndex = 0xFFFF;
-            caps->MaxPrimitiveCount = 0xFFFF;
-            caps->MaxTextureRepeat = 0;
+            caps->MaxTextureRepeat = 2048;
             caps->MaxTextureAspectRatio = 2048;
             caps->MaxAnisotropy = 1;
-            caps->MaxVertexW = 0;
+            caps->MaxVertexW = 1.0f;
+            caps->MaxTextureBlendStages = 8;
+            caps->MaxSimultaneousTextures = 8;
+            caps->MaxActiveLights = 0;
+            caps->MaxUserClipPlanes = 0;
+            caps->MaxVertexBlendMatrices = 0;
+            caps->MaxStreams = 16;
+            caps->MaxStreamStride = 256;
+            caps->MaxPrimitiveCount = 0xFFFF;
+            caps->MaxVertexIndex = 0xFFFF;
+            caps->MaxVertexShaderConst = 256;
             caps->PS20Caps.NumInstructionSlots = 96;
+            caps->PS20Caps.DynamicFlowControlDepth = 0;
+            caps->PS20Caps.NumTemps = 12;
+            caps->PS20Caps.StaticFlowControlDepth = 0;
             caps->PS20Caps.Caps = 0;
+            caps->VS20Caps.NumTemps = 12;
+            caps->VS20Caps.StaticFlowControlDepth = 1;
+            caps->VS20Caps.DynamicFlowControlDepth = 0;
             caps->VS20Caps.Caps = 0;
             caps->PixelShaderVersion = 0xFFFF0200;
-            caps->VertexShaderVersion = 0;
+            caps->PixelShader1xMaxValue = 8.0f;
+            caps->VertexShaderVersion = 0xFFFE0200;
             caps->DeclTypes = 0;
             caps->NumSimultaneousRTs = 1;
             caps->StencilCaps = 0;
             caps->FVFCaps = 0;
-            caps->TextureCaps = 0;
-            caps->TextureFilterCaps = 0;
-            return S_OK;
-        }
-        return E_INVALIDARG;
-    case D3DDDICAPS_GETFORMATCOUNT:
-        if (p->pData != NULL && p->DataSize >= sizeof(UINT)) {
-            *(UINT *)p->pData = 0; /* preview.78: no D3D formats yet */
-            return S_OK;
-        }
-        return E_INVALIDARG;
-    case D3DDDICAPS_GETD3DQUERYCOUNT:
-        if (p->pData != NULL && p->DataSize >= sizeof(UINT)) {
-            *(UINT *)p->pData = 0;
             return S_OK;
         }
         return E_INVALIDARG;
@@ -746,6 +850,7 @@ static HRESULT APIENTRY umd_CreateDevice(HANDLE hAdapter, D3DDDIARG_CREATEDEVICE
         return E_OUTOFMEMORY;
     }
     d->adapter = (UMD_ADAPTER *)hAdapter;
+    d->hRTDevice = p->hDevice;
     if (p->pCallbacks != NULL) {
         d->cbs = *p->pCallbacks;
     }
@@ -805,7 +910,7 @@ static HRESULT APIENTRY umd_CreateDevice(HANDLE hAdapter, D3DDDIARG_CREATEDEVICE
     if (d->cbs.pfnCreateContextCb != NULL) {
         D3DDDICB_CREATECONTEXT cc;
         memset(&cc, 0, sizeof(cc));
-        if (d->cbs.pfnCreateContextCb((HANDLE)d, &cc) == S_OK) {
+        if (d->cbs.pfnCreateContextCb(d->hRTDevice, &cc) == S_OK) {
             d->hContext = cc.hContext;
             d->pCommandBuffer = cc.pCommandBuffer;
             d->CommandBufferSize = cc.CommandBufferSize;
@@ -834,7 +939,7 @@ static HRESULT APIENTRY umd_DestroyDevice(HANDLE hDevice)
             D3DDDICB_DESTROYCONTEXT dc;
             memset(&dc, 0, sizeof(dc));
             dc.hContext = d->hContext;
-            d->cbs.pfnDestroyContextCb(d, &dc);
+            d->cbs.pfnDestroyContextCb(d->hRTDevice, &dc);
         }
         free(d);
     }

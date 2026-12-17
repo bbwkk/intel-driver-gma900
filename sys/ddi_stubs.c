@@ -486,6 +486,13 @@ NTSTATUS NTAPI DxgkDdiQueryAdapterInfo(PVOID hAdapter, PVOID pQueryAdapterInfo)
         }
         return STATUS_SUCCESS;
     }
+    if (type == 0 /* DXGKQAITYPE_UMDRIVERPRIVATE */) {
+        /* preview.80: D3D9Ex runtime queries this; zero the buffer */
+        if (output != NULL && output_size > 0) {
+            RtlZeroMemory(output, output_size);
+        }
+        return STATUS_SUCCESS;
+    }
     return STATUS_NOT_SUPPORTED;
 }
 
