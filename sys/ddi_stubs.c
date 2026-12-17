@@ -1058,15 +1058,22 @@ static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk
         }
         if ((al->Type == 1 || al->Type == 4) && dst == NULL) {
             dst = al;
-            dstAddr = e[2];
+            /* preview.68: use OUR aperture placement (BuildPagingBuffer MAP)
+             * instead of the allocation-list PhysicalAddress: the latter is
+             * 0 for allocations that dxgmms1 keeps outside the segment. */
+            dstAddr = al->OffsetInPages << 12;
             gma900_sticky("p-dst-type", al->Type);
-            gma900_sticky("p-dst-addr", e[2]);
+            gma900_sticky("p-dst-addr", dstAddr);
+            gma900_sticky("p-dst-alist-pa", e[2]);
+            gma900_sticky("p-dst-mapped", al->Mapped);
             gma900_sticky("p-dst-pitch", al->Pitch);
         } else if ((al->Type == 2 || al->Type == 3) && src == NULL) {
             src = al;
-            srcAddr = e[2];
+            srcAddr = al->OffsetInPages << 12;
             gma900_sticky("p-src-type", al->Type);
-            gma900_sticky("p-src-addr", e[2]);
+            gma900_sticky("p-src-addr", srcAddr);
+            gma900_sticky("p-src-alist-pa", e[2]);
+            gma900_sticky("p-src-mapped", al->Mapped);
             gma900_sticky("p-src-pitch", al->Pitch);
         }
         gma900_sticky("p-al0-type", al->Type);
@@ -1079,6 +1086,13 @@ static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk
         gma900_sticky("present-nodst", pk->Flags);
         gma900_trace_push(1, "present-nodst", pk->Flags);
         return;
+    }
+    if (!dst->Mapped) {
+        gma900_sticky("present-dst-unmapped", dst->OffsetInPages);
+        return;
+    }
+    if (src != NULL && !src->Mapped) {
+        gma900_sticky("present-src-unmapped", src->OffsetInPages);
     }
     gma900_sticky("present-exec-flags", pk->Flags);
     if ((ULONG64)device->StolenSize + dstAddr + dst->Size > device->GmadrSize) {
@@ -1121,6 +1135,17 @@ static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk
         }
         /* posting readback: flushes the write-combining buffer to memory */
         (void)*(volatile ULONG *)(dstPix + (ULONG)(dst->Height - 1) * dstPitch);
+        if (gma900_present_seen <= 2) {
+            volatile ULONG *pv = (volatile ULONG *)dstPix;
+            ULONG sum = 0;
+            ULONG k;
+            for (k = 0; k < 64; k++) {
+                sum += pv[k * 61];
+            }
+            gma900_sticky("exec-sum", sum);
+            gma900_sticky("exec-firstword", pv[0]);
+            gma900_sticky("exec-first500", pv[500]);
+        }
     }
     if (gma900_present_seen <= 2) {
         gma900_present_seen++;
