@@ -13,7 +13,12 @@
 
 - `preview.44 … preview.61` — **закоммичены и запушены** (commit `33d4866`,
   точка отката перед preview.62).
-- **preview.69 — текущая сборка**: диагностика (allocs/maps); preview.67 —
+- **preview.73 — текущая сборка**: быстрые rep-копии, аппаратный курсор, снимок
+  pipe B/PFIT/LVDS. **Картинка есть**; режим 1024×768 скейлится PFIT'ом из
+  родного 1280×800 (HTOTAL_B/VTOTAL_B = 1280×800; PIPESRC_B = 1024×768;
+  PFIT_ENABLE=1) — родной режим включается заменой PIPESRC/плоскости без
+  трогания DPLL/LVDS.
+- **preview.69**: диагностика (allocs/maps); preview.67 —
   защита pDstSubRects, дамп `parg`/`alist`, окно BAR2 32 MiB, `Visible` байтом,
   `Flags` на +0x11C. Чёрный экран = shadow не мапится (см. §3 п.38).
 - **preview.66**: sticky-диагностика + снимок регистров дисплея; BSOD при
@@ -410,6 +415,8 @@ not supported) → `Patch`/`SubmitCommand` → … → `SetPowerState`,
 | .68 | Present берёт адреса из нашего размещения (`al->OffsetInPages<<12`), пропуск близиса для незамапленных, пробы exec-sum | black screen; sticky: p-dst-mapped=1 (offset 0), **p-src-mapped=0**, present-src-unmapped, exec-sum=0. `maps`: primary & t0-аллокация по offset 0, shadow не мапился никогда |
 | .69 | дамп всех GMA900_ALLOC и всех MAP/UNMAP в Gma900Sticky | `allocs`: shadow t2 m0; странная t0 (pitch 0x12000000, size 0); primary t1 m1 o0; `maps`: t0:o0, primary:o0 ×2; shadow нет |
 | .70 | **Present заполняет `pPatchLocationListOut`** (2 записи `D3DDI_PATCHLOCATIONLIST`: src index1 patchoffset 0x70, dst index2 0x74; указатель сдвигается); пакет PRES + `SrcPatchSlot`/`DstPatchSlot`; чтение shadow через `MmGetSystemAddressForMdlSafe` | **shadow замаплен**: p-src-mapped=1, p-src-addr=0x300000, alist[1] f=2 pa=300000, maps: shadow o300. НО `patch=9` (было 681!), трейс: present→submitCommand→dpc — **DxgkDdiPatch перестал вызываться** → блит не выполнялся (exec-sum=0) |
+| .72 | переменный PRES-пакет (заголовок 0x44 + все SubRect, до 512), очередь pending-пакетов (128), SrcAlloc/DstAlloc из pAllocationList, screen-to-screen blit через `.bss`-строку, ColorFill по SubRect, INSUFFICIENT_DMA_BUFFER | **картинка появилась!** (рабочий стол и окна); артефакты при перетаскивании, «шторка» 20-30 Гц |
+| .73 | rep movsl/stosl в support.c и копировании/заливке; обратный порядок SubRect при src==dst; аппаратный курсор 64x64 ARGB (16 KiB contiguous, CURBCNTR/BASE/POS, SetPointerShape/Position); в Gma900Regs добавлены HTOTAL_B/HBLANK_B/VTOTAL_B/PIPESRC_B/PFIT/LVDS | собрано, установлено; `cursor-buf=0x1d816000`, `ptr-shape-flags=0x2` (Color) `ptr-shape-wh=0x400040` (64×64), `ptr-pos-seen=0x17d01fd`. Регистры: HTOTAL_B=0x057f04ff (hdisplay 1280, htotal 1408), VTOTAL_B=0x032f031f (vdisplay 800, vtotal 816), **PIPESRC_B=0x03ff02ff (width 1024, height 768)**, PFIT_CTL=0x80002668 (ENABLE), LVDS=0xc0300300 (PORT_EN|PIPE_SEL=B) — труба работает в родном 1280×800, а источник 1024×768 скейлится панельным фиттером |
 | .71 | блит перенесён в **`DxgkDdiSubmitCommand`** (Present запоминает указатель пакета; Submit читает его и выполняет exec, потом magic=0); exec берёт аллокации из своего трека (t1/t4 dst, t2/t3 src); `MmGetSystemAddressForMdlSafe` на MAP (PASSIVE) сохраняется в `alloc->Va` | собрано, установлено — `present=442 patch=9 submit=450`, `p-src-addr=0x300000 mapped=1`, `src-mdl-ok=0`, `present-exec-flags=1`; `exec-sum=0` (sticky — первое значение, с первого пустого кадра — не показательно). Результат на экране — ждём |
 
 Дампы: `<share>/general/wdbg59.txt`, `wdbg60.txt` (артефакты cdb по
