@@ -74,6 +74,10 @@ typedef struct _GMA900_DEVICE {
     ULONG PanelW, PanelH, PanelHTotal, PanelVTotal;
     ULONG SavedPfit;
     ULONG CurWidth, CurHeight, CurPfit;
+    /* preview.76: VSync interrupt state */
+    ULONG VsyncEnabled;
+    volatile ULONG VsyncCount;
+    ULONG PrimaryOffset;   /* segment offset passed to SetVidPnSourceAddress */
 
     gma900_hal hal;
     gma900_bar_layout bars;

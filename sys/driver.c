@@ -287,16 +287,21 @@ void gma900_trace_dump_registry(void)
 static PVOID gma900_trace_thread_obj; /* PKTHREAD obtained from the handle */
 static volatile LONG gma900_trace_thread_stop_req;
 
+static void gma900_trace_dump_if_changed(void);
+
 static VOID NTAPI gma900_trace_thread_main(PVOID context)
 {
     LARGE_INTEGER interval;
 
     UNREFERENCED_PARAMETER(context);
-    interval.QuadPart = -10000000LL; /* 1 second (relative) */
+    /* preview.76: dump every 5 s and only when something changed - the old
+     * 1 s unconditional rewrite of 5 registry values was noticeable load on
+     * the PATA HDD. */
+    interval.QuadPart = -50000000LL; /* 5 seconds (relative) */
     while (gma900_trace_thread_stop_req == 0) {
         KeDelayExecutionThread(KernelMode, FALSE, &interval);
         if (gma900_trace_thread_stop_req == 0) {
-            gma900_trace_dump_registry();
+            gma900_trace_dump_if_changed();
         }
     }
     PsTerminateSystemThread(STATUS_SUCCESS);
@@ -489,7 +494,7 @@ static ULONG gma900_regs_format(char *out, ULONG cap)
         "VGACNTRL=%08x PIPEACONF=%08x PIPEBCONF=%08x "
         "DPLL_A=%08x DPLL_B=%08x "
         "HTOTAL_B=%08x HBLANK_B=%08x VTOTAL_B=%08x PIPESRC_B=%08x "
-        "PFIT_CTL=%08x PFIT_RATIO=%08x LVDS=%08x\n",
+        "PFIT_CTL=%08x PFIT_RATIO=%08x LVDS=%08x vsync=%lu\n",
         (unsigned long)GMA900_RD(GMA900_DSPACNTR),
         (unsigned long)GMA900_RD(GMA900_DSPAADDR),
         (unsigned long)GMA900_RD(GMA900_DSPASTRIDE),
@@ -509,7 +514,8 @@ static ULONG gma900_regs_format(char *out, ULONG cap)
         (unsigned long)GMA900_RD(GMA900_PIPESRC_B),
         (unsigned long)GMA900_RD(GMA900_PFIT_CONTROL),
         (unsigned long)GMA900_RD(0x61234u),
-        (unsigned long)GMA900_RD(GMA900_LVDS));
+        (unsigned long)GMA900_RD(GMA900_LVDS),
+        (unsigned long)(d != NULL ? d->VsyncCount : 0u));
 }
 
 static const char *const gma900_ms_names[GMA900_MS_COUNT] = {
@@ -562,6 +568,28 @@ ULONG gma900_milestone_format(char *out, ULONG cap)
     }
     return len;
 }
+
+static void gma900_trace_dump_if_changed(void)
+{
+    static ULONG last_seq = 0xFFFFFFFFu;
+    static ULONG last_ms = 0xFFFFFFFFu;
+    static ULONG last_sticky = 0xFFFFFFFFu;
+    ULONG seq = gma900_trace_next;
+    ULONG ms = 0;
+    ULONG i;
+    ULONG sticky = gma900_sticky_count + gma900_sticky_tcount;
+
+    for (i = 0; i < GMA900_MS_COUNT; i++) {
+        ms += gma900_ms_counts[i];
+    }
+    if (seq != last_seq || ms != last_ms || sticky != last_sticky) {
+        last_seq = seq;
+        last_ms = ms;
+        last_sticky = sticky;
+        gma900_trace_dump_registry();
+    }
+}
+
 
 NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject,
                            PUNICODE_STRING RegistryPath)

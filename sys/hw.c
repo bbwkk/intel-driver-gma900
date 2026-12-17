@@ -511,6 +511,16 @@ NTSTATUS gma900_hw_start(GMA900_DEVICE *device)
         }
     }
 
+    /* preview.76: mask all GPU interrupts until the ISR is ready */
+    if (device->MmioBase != NULL) {
+        volatile ULONG *mmio = (volatile ULONG *)device->MmioBase;
+        mmio[0x020A8u / 4] = 0xFFFFFFFFu; /* IMR: mask everything */
+        mmio[0x020A0u / 4] = 0u;          /* IER: disable everything */
+        mmio[0x020A4u / 4] = 0xFFFFFFFFu; /* IIR: clear */
+        mmio[0x71024u / 4] = 0x0000FFFFu; /* PIPEBSTAT: clear status */
+        mmio[0x70024u / 4] = 0x0000FFFFu; /* PIPEASTAT: clear status */
+    }
+
     device->GmadrSize = (ULONG)device->bars.bar[2].size;
     /* preview.67: map only the working window (32 MiB max) - mapping the whole
      * 256 MiB aperture on x86 can exhaust the system PTE pool and return NULL
@@ -611,6 +621,15 @@ NTSTATUS gma900_hw_start(GMA900_DEVICE *device)
 
 VOID gma900_hw_stop(GMA900_DEVICE *device)
 {
+    if (device->MmioBase != NULL) {
+        /* preview.76: mask all interrupts / disable VSync before teardown */
+        volatile ULONG *mmio = (volatile ULONG *)device->MmioBase;
+        mmio[0x020A8u / 4] = 0xFFFFFFFFu; /* IMR */
+        mmio[0x020A0u / 4] = 0u;          /* IER */
+        mmio[0x71024u / 4] = (mmio[0x71024u / 4] & ~0x20000u) | 0x2u;
+        mmio[0x70024u / 4] = (mmio[0x70024u / 4] & ~0x20000u) | 0x2u;
+        device->VsyncEnabled = 0;
+    }
     if (device->MmioBase != NULL) {
         if (device->Simulated) {
             ExFreePoolWithTag(device->MmioBase, GMA900_POOL_TAG);

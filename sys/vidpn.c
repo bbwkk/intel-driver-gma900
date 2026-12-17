@@ -631,13 +631,15 @@ NTSTATUS NTAPI DxgkDdiCommitVidPn(IN const HANDLE hAdapter,
             ULONG dspbase = *(volatile ULONG *)(mmio + GMA900_DSPBADDR);
             ULONG pbconf = *(volatile ULONG *)(mmio + GMA900_PIPECONF_B);
 
+            LARGE_INTEGER wait;
+            wait.QuadPart = -200000LL; /* 20 ms, relative */
             /* 1. plane off + arming write */
             *(volatile ULONG *)(mmio + GMA900_DSPBCNTR) = dspb & ~0x80000000u;
             *(volatile ULONG *)(mmio + GMA900_DSPBADDR) = dspbase;
-            KeStallExecutionProcessor(20000);
+            KeDelayExecutionThread(KernelMode, FALSE, &wait);
             /* 2. pipe off */
             *(volatile ULONG *)(mmio + GMA900_PIPECONF_B) = pbconf & ~0x80000000u;
-            KeStallExecutionProcessor(20000);
+            KeDelayExecutionThread(KernelMode, FALSE, &wait);
             /* 3. pipe source */
             *(volatile ULONG *)(mmio + GMA900_PIPESRC_B) = want;
             /* 4. panel fitter: ratios reset so the auto-scaler recomputes */
@@ -645,9 +647,10 @@ NTSTATUS NTAPI DxgkDdiCommitVidPn(IN const HANDLE hAdapter,
             *(volatile ULONG *)(mmio + GMA900_PFIT_CONTROL) = pfit;
             /* 5. pipe on */
             *(volatile ULONG *)(mmio + GMA900_PIPECONF_B) = pbconf | 0x80000000u;
-            KeStallExecutionProcessor(20000);
+            KeDelayExecutionThread(KernelMode, FALSE, &wait);
             device->PlaneGttAddr = 0;
-        } else {
+        } else if (*(volatile ULONG *)(mmio + GMA900_PFIT_CONTROL) != pfit) {
+            /* same size: touch PFIT only when it really differs */
             *(volatile ULONG *)(mmio + 0x61234u) = 0;
             *(volatile ULONG *)(mmio + GMA900_PFIT_CONTROL) = pfit;
         }

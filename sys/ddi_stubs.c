@@ -60,6 +60,12 @@ typedef struct _GMA900_ABI_NOTIFY_DATA {
             ULONG EngineOrdinal;  /* 0x14 */
         } DmaFaulted;
         struct {
+            ULONG VidPnTargetId;               /* 0x08 */
+            ULONG Pad;                         /* 0x0C */
+            unsigned long long PhysicalAddress; /* 0x10 */
+            ULONG PhysicalAdapterMask;         /* 0x18 */
+        } CrtcVsync;
+        struct {
             ULONG Reserved[16];
         } Reserved;
     } u;          /* 0x08 */
@@ -178,6 +184,12 @@ _Static_assert(offsetof(GMA900_ABI_NOTIFY_DATA, u.DmaPreempted.PreemptionFenceId
                "DmaPreempted.PreemptionFenceId must be at +0x08");
 _Static_assert(offsetof(GMA900_ABI_NOTIFY_DATA, u.DmaPreempted.LastCompletedFenceId) == 0x0C,
                "DmaPreempted.LastCompletedFenceId must be at +0x0C");
+_Static_assert(offsetof(GMA900_ABI_NOTIFY_DATA, u.CrtcVsync.VidPnTargetId) == 0x08,
+               "CrtcVsync.VidPnTargetId must be at +0x08");
+_Static_assert(offsetof(GMA900_ABI_NOTIFY_DATA, u.CrtcVsync.PhysicalAddress) == 0x10,
+               "CrtcVsync.PhysicalAddress must be at +0x10");
+_Static_assert(offsetof(GMA900_ABI_NOTIFY_DATA, u.CrtcVsync.PhysicalAdapterMask) == 0x18,
+               "CrtcVsync.PhysicalAdapterMask must be at +0x18");
 _Static_assert(offsetof(GMA900_ABI_NOTIFY_DATA, u.DmaPreempted.NodeOrdinal) == 0x10,
                "DmaPreempted.NodeOrdinal must be at +0x10");
 _Static_assert(offsetof(GMA900_ABI_NOTIFY_DATA, u.DmaPreempted.EngineOrdinal) == 0x14,
@@ -222,9 +234,47 @@ NTSTATUS NTAPI DxgkDdiDispatchIoRequest(PVOID hAdapter, ULONG VidPnSourceId,
 
 BOOLEAN NTAPI DxgkDdiInterruptRoutine(PVOID hAdapter, ULONG MessageNumber)
 {
-    UNREFERENCED_PARAMETER(hAdapter);
+    GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
+    ULONG iir, ps, event_bit, pipestat_reg;
+    GMA900_ABI_NOTIFY_DATA notify;
+
     UNREFERENCED_PARAMETER(MessageNumber);
-    return FALSE;
+    if (device == NULL || device->MmioBase == NULL) {
+        return FALSE;
+    }
+    /* DIRQL: no DbgPrint / registry here.  Pipe B (LVDS) VBlank event:
+     * I915_DISPLAY_PIPE_B_EVENT_INTERRUPT = bit 5 (0x20); pipe A = bit 4. */
+    event_bit = (device->PipeIndex == 1u) ? 0x20u : 0x10u;
+    pipestat_reg = (device->PipeIndex == 1u) ? 0x71024u : 0x70024u;
+    {
+        volatile ULONG *mmio = (volatile ULONG *)device->MmioBase;
+        iir = mmio[0x020A4u / 4];
+        if ((iir & event_bit) == 0u) {
+            return FALSE; /* not ours: shared IRQ line */
+        }
+        ps = mmio[pipestat_reg / 4];
+        if ((ps & 0x2u) == 0u) { /* PIPE_VBLANK_INTERRUPT_STATUS */
+            return FALSE;
+        }
+        /* write-1-to-clear the status bit, keep the enable bits */
+        mmio[pipestat_reg / 4] = ps | 0x2u;
+        mmio[0x020A4u / 4] = event_bit; /* IIR W1C */
+    }
+    device->VsyncCount++;
+    RtlZeroMemory(&notify, sizeof(notify));
+    notify.InterruptType = 3; /* DXGK_INTERRUPT_CRTC_VSYNC */
+    notify.u.CrtcVsync.VidPnTargetId = 0; /* LVDS uid 0 */
+    notify.u.CrtcVsync.PhysicalAddress = device->PrimaryOffset;
+    notify.u.CrtcVsync.PhysicalAdapterMask = 0;
+    if (device->Interface.DxgkCbNotifyInterrupt != NULL) {
+        ((VOID (NTAPI *)(HANDLE, PVOID))device->Interface.DxgkCbNotifyInterrupt)(
+            device->DxgkDeviceHandle, &notify);
+    }
+    if (device->Interface.DxgkCbQueueDpc != NULL) {
+        ((VOID (NTAPI *)(HANDLE))device->Interface.DxgkCbQueueDpc)(
+            device->DxgkDeviceHandle);
+    }
+    return TRUE;
 }
 
 typedef VOID (NTAPI *GMA900_CB_NOTIFY_DPC)(HANDLE hAdapter);
@@ -548,6 +598,7 @@ NTSTATUS NTAPI DxgkDdiSetVidPnSourceAddress(PVOID hAdapter,
 
         device->PlaneIndex = plane;
         device->PipeIndex = (cntr & 0x01000000u) ? 1u : 0u;
+        device->PrimaryOffset = a[2];
         device->PlaneGttAddr = gttaddr;
         device->PlanePitch = pitch;
         gma900_sticky("disp-plane", plane);
@@ -640,11 +691,26 @@ NTSTATUS NTAPI DxgkDdiRecommendVidPnTopology(PVOID hAdapter,
 
 NTSTATUS NTAPI DxgkDdiGetScanLine(PVOID hAdapter, PVOID pGetScanLine)
 {
+    GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
+    ULONG *a = (ULONG *)pGetScanLine;
+    ULONG dsl = 0;
+    ULONG h;
+
     gma900_milestone(GMA900_MS_GET_SCANLINE);
-    UNREFERENCED_PARAMETER(hAdapter);
-    UNREFERENCED_PARAMETER(pGetScanLine);
-    gma900_mark_stage("get-scanline", 0);
-    return STATUS_NOT_SUPPORTED;
+    if (a == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    /* DXGKARG_GETSCANLINE x86: VidPnTargetId(0), BOOLEAN InVerticalBlank(4),
+     * UINT ScanLine(8). */
+    h = (device != NULL && device->CurHeight != 0) ? device->CurHeight : 768u;
+    if (device != NULL && device->MmioBase != NULL) {
+        volatile ULONG *mmio = (volatile ULONG *)device->MmioBase;
+        ULONG reg = (device->PipeIndex == 1u) ? 0x71000u : 0x70000u;
+        dsl = mmio[reg / 4] & 0xFFFu;
+    }
+    *(UCHAR *)((PUCHAR)a + 4) = (dsl >= h) ? 1 : 0;
+    *(ULONG *)((PUCHAR)a + 8) = dsl;
+    return STATUS_SUCCESS;
 }
 
 /*
@@ -2175,10 +2241,36 @@ GMA900_STUB_1_OK(DxgkDdiDestroyOverlay)
 NTSTATUS NTAPI DxgkDdiControlInterrupt(PVOID a, ULONG InterruptType,
                                        BOOLEAN EnableInterrupt)
 {
+    GMA900_DEVICE *device = (GMA900_DEVICE *)a;
+
     gma900_milestone(GMA900_MS_CONTROL_INTERRUPT);
-    UNREFERENCED_PARAMETER(a);
-    UNREFERENCED_PARAMETER(InterruptType);
-    UNREFERENCED_PARAMETER(EnableInterrupt);
-    gma900_mark_stage("stub-DxgkDdiControlInterrupt", 0);
+    if (device == NULL || device->MmioBase == NULL) {
+        return STATUS_SUCCESS;
+    }
+    if (InterruptType != 3u /* DXGK_INTERRUPT_CRTC_VSYNC */) {
+        return STATUS_SUCCESS;
+    }
+    /* preview.76: hardware VSync on the active pipe (Gen3).
+     * PIPESTAT: bit 1 = PIPE_VBLANK_INTERRUPT_STATUS (W1C),
+     *           bit 17 = PIPE_VBLANK_INTERRUPT_ENABLE.
+     * IMR 0x020A8 (1 = masked) / IER 0x020A0: pipe B event bit 5 (0x20),
+     * pipe A bit 4 (0x10). */
+    {
+        volatile ULONG *mmio = (volatile ULONG *)device->MmioBase;
+        ULONG event_bit = (device->PipeIndex == 1u) ? 0x20u : 0x10u;
+        ULONG pipestat_reg = (device->PipeIndex == 1u) ? 0x71024u : 0x70024u;
+        if (EnableInterrupt) {
+            mmio[pipestat_reg / 4] |= 0x20002u; /* clear status, enable vblank */
+            mmio[0x020A8u / 4] &= ~event_bit;   /* unmask */
+            mmio[0x020A0u / 4] |= event_bit;    /* enable */
+            device->VsyncEnabled = 1;
+        } else {
+            mmio[0x020A8u / 4] |= event_bit;    /* mask */
+            mmio[0x020A0u / 4] &= ~event_bit;   /* disable */
+            mmio[pipestat_reg / 4] &= ~0x20000u; /* vblank off */
+            device->VsyncEnabled = 0;
+        }
+        gma900_sticky("vsync", device->VsyncEnabled);
+    }
     return STATUS_SUCCESS;
 }
