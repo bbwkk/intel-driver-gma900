@@ -19,7 +19,15 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
-- **preview.76 — текущая сборка**: `GetScanLine` (PIPEB_DSL), аппаратный VSync
+- **preview.77 — текущая сборка**: страховка ISR (W1C всех статусов PIPESTAT +
+  IIR + posting read даже вне VBlank; return TRUE), ControlInterrupt через
+  DxgkCbSynchronizeExecution и сброс старого IIR перед размаской,
+  `device->IrqCount`; `GMA900_UMD_ALLOC_PRIV` ('UMLA': Width/Height/Pitch/
+  Format/Usage) в CreateAllocation (type=5), `DxgkDdiRender` (копия pCommand
+  в DMA-буфер + перенос patch-list), Present `Flags.Flip (0x4)` → DSPxADDR,
+  FlipCaps.FlipOnVsyncMmIo (DRIVERCAPS+0x34 = 2). После загрузки: рабочий стол
+  1280×800 стабилен, `vsync=0` (ОС всё ещё не запрашивает VSync).
+- **preview.76**: `GetScanLine` (PIPEB_DSL), аппаратный VSync
   (ControlInterrupt/DxgkDdiInterruptRoutine, CRTC_VSYNC notify), маскирование
   IRQ в hw_start/hw_stop, трейс-поток раз в 5 с и только при изменениях;
   CommitVidPn: PFIT только если отличается, паузы через KeDelayExecutionThread.
