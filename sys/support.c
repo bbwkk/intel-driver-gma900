@@ -85,7 +85,14 @@ void *memmove(void *destination, const void *source, size_t count)
     from += count;
     to += count;
     {
+        unsigned int tail = (unsigned int)(count & 3u);
         unsigned int dwords = (unsigned int)(count >> 2);
+        /* rep movsl with DF=1 works on the DWORD at ESI/EDI: point at the
+         * last DWORD (not one past the end). */
+        from -= tail;
+        to -= tail;
+        from -= 4;
+        to -= 4;
         if (dwords != 0u) {
             __asm__ __volatile__("std\n\t"
                                  "rep movsl\n\t"
@@ -94,8 +101,8 @@ void *memmove(void *destination, const void *source, size_t count)
                                  :
                                  : "memory");
         }
+        count = tail;
     }
-    count &= 3u;
     while (count-- > 0u) {
         *--to = *--from;
     }

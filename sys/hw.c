@@ -532,6 +532,32 @@ NTSTATUS gma900_hw_start(GMA900_DEVICE *device)
     gma900_sticky("gmadr-size", device->GmadrSize);
 
     /*
+     * preview.74: save the panel timing and panel-fitter state the BIOS
+     * programmed on pipe B (LVDS).  HTOTAL: hdisplay-1 in [15:0], htotal-1 in
+     * [31:16]; VTOTAL: vdisplay-1 / vtotal-1.  Aspire 1640: 1280x800 (htotal
+     * 1408, vtotal 816) with PFIT enabled scaling a 1024x768 source.
+     */
+    if (device->MmioBase != NULL) {
+        ULONG htotal = *(volatile ULONG *)((PUCHAR)device->MmioBase + GMA900_HTOTAL_B);
+        ULONG vtotal = *(volatile ULONG *)((PUCHAR)device->MmioBase + GMA900_VTOTAL_B);
+        device->PanelW = (htotal & 0xFFFFu) + 1u;
+        device->PanelH = (vtotal & 0xFFFFu) + 1u;
+        device->PanelHTotal = ((htotal >> 16) & 0xFFFFu) + 1u;
+        device->PanelVTotal = ((vtotal >> 16) & 0xFFFFu) + 1u;
+        device->SavedPfit = *(volatile ULONG *)((PUCHAR)device->MmioBase + GMA900_PFIT_CONTROL);
+        if (device->PanelW < 640 || device->PanelW > 4096 ||
+            device->PanelH < 480 || device->PanelH > 4096) {
+            device->PanelW = 1280;
+            device->PanelH = 800;
+            device->PanelHTotal = 1408;
+            device->PanelVTotal = 816;
+        }
+        gma900_sticky("panel-wh", (device->PanelW << 16) | (device->PanelH & 0xFFFFu));
+        gma900_sticky("panel-total", (device->PanelHTotal << 16) | (device->PanelVTotal & 0xFFFFu));
+        gma900_sticky("pfit-bios", device->SavedPfit);
+    }
+
+    /*
      * preview.65: map BAR3 (GTT, 256 KiB) and reserve the first 8 MiB of the
      * aperture for BIOS stolen memory.  The GTT maps GPU addresses to physical
      * pages; the upper segment bytes are handed to dxgmms1 after the stolen

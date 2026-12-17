@@ -1017,8 +1017,15 @@ _Static_assert(offsetof(GMA900_PRESENT_PACKET, DstPatchSlot) == 0x40, "DstPatchS
 
 #define GMA900_PRESENT_MAX_PENDING 128u
 static ULONG gma900_present_seen;
+/*
+ * preview.74: single-producer / single-consumer ring.  Present (PASSIVE)
+ * only advances tail; run_pending (SubmitCommand at DISPATCH_LEVEL, or Patch)
+ * only advances head - the old count=0 reset could drop a packet that Present
+ * had just appended.
+ */
 static GMA900_PRESENT_PACKET *gma900_pending_pkts[GMA900_PRESENT_MAX_PENDING];
-static ULONG gma900_pending_count;
+static volatile ULONG gma900_pending_head;
+static volatile ULONG gma900_pending_tail;
 static ULONG gma900_parg_dumped;
 static ULONG gma900_alist_dumped;
 
@@ -1149,20 +1156,19 @@ static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk
 
 static void gma900_run_pending(GMA900_DEVICE *device)
 {
-    ULONG i;
-    if (device == NULL) {
-        gma900_pending_count = 0;
-        return;
-    }
-    for (i = 0; i < gma900_pending_count; i++) {
-        GMA900_PRESENT_PACKET *pk = gma900_pending_pkts[i];
-        if (pk != NULL && pk->Magic == GMA900_PRESENT_MAGIC) {
+    while (gma900_pending_head != gma900_pending_tail) {
+        ULONG idx = gma900_pending_head % GMA900_PRESENT_MAX_PENDING;
+        GMA900_PRESENT_PACKET *pk = gma900_pending_pkts[idx];
+        gma900_pending_head++;
+        if (device != NULL && pk != NULL && pk->Magic == GMA900_PRESENT_MAGIC) {
             gma900_exec_present(device, pk);
             pk->Magic = 0;
         }
-        gma900_pending_pkts[i] = NULL;
     }
-    gma900_pending_count = 0;
+#if defined(__i386__)
+    /* make the WC (GMADR) stores visible before the submission completes */
+    __asm__ __volatile__("sfence" ::: "memory");
+#endif
 }
 
 static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk)
@@ -1259,21 +1265,57 @@ static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk
                 gma900_sticky("src-mdl-ok", 0x10000 | src->MdlOffset);
             }
             if (n != 0) {
-                int reverse = 0;
+                static ULONG order[GMA900_PRESENT_MAX_SUBRECTS];
+                int ddy = (int)pk->DstTop - (int)pk->SrcTop;
+                int ddx = (int)pk->DstLeft - (int)pk->SrcLeft;
                 if (same) {
-                    int ddy = (int)pk->DstTop - (int)pk->SrcTop;
-                    int ddx = (int)pk->DstLeft - (int)pk->SrcLeft;
-                    if (ddy > 0 || (ddy == 0 && ddx > 0)) {
-                        reverse = 1;
+                    /* sort subrects by Y-band (top asc if moving up, desc if
+                     * moving down), then X within a band (left asc if moving
+                     * left, desc if moving right) - diagonal window drags no
+                     * longer overwrite not-yet-read sources. */
+                    for (i = 0; i < n; i++) {
+                        ULONG cur = i;
+                        ULONG *rc = subrects + i * 4;
+                        while (cur > 0) {
+                            ULONG *rp = subrects + order[cur - 1] * 4;
+                            int before;
+                            if (ddy <= 0) {
+                                before = (int)rp[1] < (int)rc[1];
+                                if (rp[1] == rc[1]) {
+                                    before = (ddx <= 0) ? (rp[0] < rc[0])
+                                                        : (rp[0] > rc[0]);
+                                }
+                            } else {
+                                before = (int)rp[1] > (int)rc[1];
+                                if (rp[1] == rc[1]) {
+                                    before = (ddx <= 0) ? (rp[0] < rc[0])
+                                                        : (rp[0] > rc[0]);
+                                }
+                            }
+                            if (before) break;
+                            order[cur] = order[cur - 1];
+                            cur--;
+                        }
+                        order[cur] = i;
+                    }
+                } else {
+                    for (i = 0; i < n; i++) {
+                        order[i] = i;
                     }
                 }
                 for (i = 0; i < n; i++) {
-                    ULONG idx = reverse ? (n - 1 - i) : i;
-                    ULONG *r = subrects + idx * 4;
-                    int dx = (int)r[0], dy = (int)r[1];
-                    int w = (int)r[2] - dx, h = (int)r[3] - dy;
+                    ULONG *r = subrects + order[i] * 4;
+                    int x0 = (int)(r[0] > pk->DstLeft ? r[0] : pk->DstLeft);
+                    int y0 = (int)(r[1] > pk->DstTop ? r[1] : pk->DstTop);
+                    int x1 = (int)(r[2] < pk->DstRight ? r[2] : pk->DstRight);
+                    int y1 = (int)(r[3] < pk->DstBottom ? r[3] : pk->DstBottom);
+                    int dx = x0, dy = y0;
+                    int w = x1 - x0, h = y1 - y0;
                     int sx = (int)pk->SrcLeft + (dx - (int)pk->DstLeft);
                     int sy = (int)pk->SrcTop + (dy - (int)pk->DstTop);
+                    if (w <= 0 || h <= 0) {
+                        continue;
+                    }
                     if (same) {
                         gma900_copy_rect_same(dstPix, dst->Width, dst->Height,
                                               dstPitch, dx, dy, sx, sy, w, h);
@@ -1820,13 +1862,15 @@ NTSTATUS NTAPI DxgkDdiPresent(PVOID hContext, PVOID pArg)
             }
         }
         a[0] = (ULONG)(ULONG_PTR)((PUCHAR)pk + total);
-        if (gma900_pending_count >= GMA900_PRESENT_MAX_PENDING) {
-            gma900_run_pending(gma900_device);
+        if (gma900_pending_tail - gma900_pending_head <
+            GMA900_PRESENT_MAX_PENDING) {
+            gma900_pending_pkts[gma900_pending_tail % GMA900_PRESENT_MAX_PENDING] = pk;
+            gma900_pending_tail++;
+        } else {
+            gma900_sticky("pending-full", 1);
         }
-        if (gma900_pending_count < GMA900_PRESENT_MAX_PENDING) {
-            gma900_pending_pkts[gma900_pending_count++] = pk;
-        }
-        gma900_sticky_max("max-pending-pkts", gma900_pending_count);
+        gma900_sticky_max("max-pending-pkts",
+                          gma900_pending_tail - gma900_pending_head);
         gma900_sticky_max("max-subrects", subcnt);
         /*
          * preview.70: dxgmms1 maps the allocations referenced by the output
@@ -1918,6 +1962,7 @@ static void gma900_cursor_flush(PVOID buf, ULONG bytes)
     for (i = 0; i < bytes; i += 64u) {
         __asm__ __volatile__("clflush (%0)" :: "r"(p + i) : "memory");
     }
+    __asm__ __volatile__("mfence" ::: "memory");
 #else
     (void)buf;
     (void)bytes;
@@ -1972,8 +2017,12 @@ NTSTATUS NTAPI DxgkDdiSetPointerShape(PVOID hAdapter, PVOID pArg)
                 for (x = 0; x < w; x++) {
                     int ab = (src[y * pitch + (x >> 3)] >> (7 - (x & 7))) & 1;
                     int xb = (src[andBytes + y * pitch + (x >> 3)] >> (7 - (x & 7))) & 1;
-                    ULONG px = 0;
+                    ULONG px;
+                    /* WDK monochrome cursor: AND=1 XOR=0 transparent,
+                     * AND=1 XOR=1 white, AND=0 XOR=0 black, AND=0 XOR=1 white */
                     if (ab) {
+                        px = xb ? 0xFFFFFFFFu : 0x00000000u;
+                    } else {
                         px = xb ? 0xFFFFFFFFu : 0xFF000000u;
                     }
                     *(ULONG *)(buf + y * 256u + x * 4u) = px;
@@ -2031,6 +2080,9 @@ NTSTATUS NTAPI DxgkDdiSetPointerPosition(PVOID hAdapter, PVOID pArg)
             gma900_sticky("ptr-pos-seen", posval);
         } else {
             gma900_mmio_write(device, cntr, 0u);
+            /* Gen3 needs the arming write (CURxBASE) for the disable to
+             * take effect */
+            gma900_mmio_write(device, base, device->CursorPhys);
         }
     }
     return STATUS_SUCCESS;

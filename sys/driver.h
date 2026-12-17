@@ -70,6 +70,10 @@ typedef struct _GMA900_DEVICE {
     /* preview.73: hardware cursor 64x64 ARGB buffer (16 KiB contiguous) */
     PVOID CursorBuf;
     ULONG CursorPhys;
+    /* preview.74: panel (pipe B) timing / PFIT state saved from the BIOS */
+    ULONG PanelW, PanelH, PanelHTotal, PanelVTotal;
+    ULONG SavedPfit;
+    ULONG CurWidth, CurHeight, CurPfit;
 
     gma900_hal hal;
     gma900_bar_layout bars;

@@ -18,6 +18,7 @@
 #include "driver.h"
 
 #include "../core/display.h"
+#include "../core/regs.h"
 #include "../core/format.h"
 
 #ifndef STATUS_GRAPHICS_CHILD_DESCRIPTOR_NOT_SUPPORTED
@@ -184,8 +185,57 @@ typedef NTSTATUS (NTAPI *GMA900_TOPOLOGY_UPDATE_PATH_SUPPORT)(PVOID hTopology, P
 #define GMA900_VPPS_UNPINNED   254UL
 #define GMA900_VPPR_UNPINNED   254UL
 
+typedef struct _GMA900_MODE_LIST {
+    ULONG Count;
+    ULONG Width[3], Height[3];
+    ULONG TotalW[3], TotalH[3];
+    ULONG VSync[3], HSync[3], PixelRate[3];
+} GMA900_MODE_LIST;
+
+/* preview.74: native panel mode first (from the BIOS pipe timing), then
+ * 1024x768 and 800x600 (scaled by the panel fitter) */
+static void gma900_build_modes(GMA900_DEVICE *device, GMA900_MODE_LIST *m)
+{
+    ULONG pw = device->PanelW ? device->PanelW : 1280u;
+    ULONG ph = device->PanelH ? device->PanelH : 800u;
+    ULONG tw = device->PanelHTotal ? device->PanelHTotal : 1408u;
+    ULONG th = device->PanelVTotal ? device->PanelVTotal : 816u;
+    ULONG n = 0;
+
+    m->Width[n] = pw;
+    m->Height[n] = ph;
+    m->TotalW[n] = tw;
+    m->TotalH[n] = th;
+    m->VSync[n] = 60;
+    m->HSync[n] = th * 60u;
+    m->PixelRate[n] = tw * th * 60u;
+    n++;
+    if (pw != 1024u || ph != 768u) {
+        m->Width[n] = 1024;
+        m->Height[n] = 768;
+        m->TotalW[n] = 1344;
+        m->TotalH[n] = 806;
+        m->VSync[n] = 60;
+        m->HSync[n] = 48363;
+        m->PixelRate[n] = 65000000;
+        n++;
+    }
+    if (pw != 800u || ph != 600u) {
+        m->Width[n] = 800;
+        m->Height[n] = 600;
+        m->TotalW[n] = 1056;
+        m->TotalH[n] = 628;
+        m->VSync[n] = 60;
+        m->HSync[n] = 37680;
+        m->PixelRate[n] = 39790080;
+        n++;
+    }
+    m->Count = n;
+}
+
 static NTSTATUS gma900_enum_source_modes(DXGK_VIDPN_INTERFACE *vi, PVOID hVidPn,
-                                         ULONG source_id, ULONG width, ULONG height)
+                                         ULONG source_id,
+                                         const GMA900_MODE_LIST *modes)
 {
     PVOID set = NULL;
     DXGK_VIDPNSOURCEMODESET_INTERFACE *set_ifc = NULL;
@@ -221,9 +271,16 @@ static NTSTATUS gma900_enum_source_modes(DXGK_VIDPN_INTERFACE *vi, PVOID hVidPn,
         return st;
     }
     {
-        D3DKMDT_VIDPN_SOURCE_MODE *mode = NULL;
-        st = ((GMA900_SET_ACQUIRE_MODE)set_ifc->pfnCreateNewModeInfo)(set, (PVOID *)&mode);
-        if (NT_SUCCESS(st) && mode != NULL) {
+        ULONG mi;
+        st = STATUS_SUCCESS;
+        for (mi = 0; mi < modes->Count; mi++) {
+            D3DKMDT_VIDPN_SOURCE_MODE *mode = NULL;
+            ULONG width = modes->Width[mi];
+            ULONG height = modes->Height[mi];
+            st = ((GMA900_SET_ACQUIRE_MODE)set_ifc->pfnCreateNewModeInfo)(set, (PVOID *)&mode);
+            if (!NT_SUCCESS(st) || mode == NULL) {
+                break;
+            }
             /* Do NOT zero the structure: pfnCreateNewModeInfo already
              * assigned the mode Id; the reference driver only fills the
              * fields it owns. */
@@ -243,6 +300,7 @@ static NTSTATUS gma900_enum_source_modes(DXGK_VIDPN_INTERFACE *vi, PVOID hVidPn,
              */
             if (!NT_SUCCESS(st)) {
                 ((GMA900_SET_RELEASE_MODE)set_ifc->pfnReleaseModeInfo)(set, mode);
+                break;
             }
         }
         if (NT_SUCCESS(st)) {
@@ -265,7 +323,8 @@ static NTSTATUS gma900_enum_source_modes(DXGK_VIDPN_INTERFACE *vi, PVOID hVidPn,
 }
 
 static NTSTATUS gma900_enum_target_modes(DXGK_VIDPN_INTERFACE *vi, PVOID hVidPn,
-                                         ULONG target_id, ULONG width, ULONG height)
+                                         ULONG target_id,
+                                         const GMA900_MODE_LIST *modes)
 {
     PVOID set = NULL;
     DXGK_VIDPNTARGETMODESET_INTERFACE *set_ifc = NULL;
@@ -302,7 +361,12 @@ static NTSTATUS gma900_enum_target_modes(DXGK_VIDPN_INTERFACE *vi, PVOID hVidPn,
         return st;
     }
     {
+        ULONG mi;
+        st = STATUS_SUCCESS;
+        for (mi = 0; mi < modes->Count; mi++) {
         D3DKMDT_VIDPN_TARGET_MODE *mode = NULL;
+        ULONG width = modes->Width[mi];
+        ULONG height = modes->Height[mi];
         st = ((GMA900_SET_ACQUIRE_MODE)set_ifc->pfnCreateNewModeInfo)(set, (PVOID *)&mode);
         gma900_mark_value("Gma900TgtS4", (ULONG)st);
         if (NT_SUCCESS(st) && mode != NULL) {
@@ -317,26 +381,13 @@ static NTSTATUS gma900_enum_target_modes(DXGK_VIDPN_INTERFACE *vi, PVOID hVidPn,
              * Windows 7 evidently does not accept here).
              */
             mode->VideoSignalInfo.VideoStandard = D3DKMDT_VSS_OTHER;
-            if (width == 1024 && height == 768) {
-                mode->VideoSignalInfo.TotalSize.cx = 1344;
-                mode->VideoSignalInfo.TotalSize.cy = 806;
-                mode->VideoSignalInfo.VSyncFreq.Numerator = 60;
-                mode->VideoSignalInfo.VSyncFreq.Denominator = 1;
-                mode->VideoSignalInfo.HSyncFreq.Numerator = 48363;
-                mode->VideoSignalInfo.HSyncFreq.Denominator = 1;
-                mode->VideoSignalInfo.PixelRate = 65000000;
-            } else {
-                mode->VideoSignalInfo.TotalSize.cx = width + width / 16 + 64;
-                mode->VideoSignalInfo.TotalSize.cy = height + height / 20 + 8;
-                mode->VideoSignalInfo.VSyncFreq.Numerator = 60;
-                mode->VideoSignalInfo.VSyncFreq.Denominator = 1;
-                mode->VideoSignalInfo.HSyncFreq.Numerator =
-                    (mode->VideoSignalInfo.TotalSize.cx * 60);
-                mode->VideoSignalInfo.HSyncFreq.Denominator = 1;
-                mode->VideoSignalInfo.PixelRate =
-                    (ULONG)mode->VideoSignalInfo.TotalSize.cx *
-                    (ULONG)mode->VideoSignalInfo.TotalSize.cy * 60;
-            }
+            mode->VideoSignalInfo.TotalSize.cx = modes->TotalW[mi];
+            mode->VideoSignalInfo.TotalSize.cy = modes->TotalH[mi];
+            mode->VideoSignalInfo.VSyncFreq.Numerator = modes->VSync[mi];
+            mode->VideoSignalInfo.VSyncFreq.Denominator = 1;
+            mode->VideoSignalInfo.HSyncFreq.Numerator = modes->HSync[mi];
+            mode->VideoSignalInfo.HSyncFreq.Denominator = 1;
+            mode->VideoSignalInfo.PixelRate = modes->PixelRate[mi];
             mode->VideoSignalInfo.ActiveSize.cx = width;
             mode->VideoSignalInfo.ActiveSize.cy = height;
             mode->VideoSignalInfo.ScanLineOrdering = D3DDDI_VSSLO_PROGRESSIVE;
@@ -350,7 +401,11 @@ static NTSTATUS gma900_enum_target_modes(DXGK_VIDPN_INTERFACE *vi, PVOID hVidPn,
             gma900_mark_value("Gma900TgtS5", (ULONG)st);
             if (!NT_SUCCESS(st)) {
                 ((GMA900_SET_RELEASE_MODE)set_ifc->pfnReleaseModeInfo)(set, mode);
+                break;
             }
+        } else {
+            break;
+        }
         }
         if (NT_SUCCESS(st)) {
             st = ((GMA900_VIDPN_ASSIGN_TARGET_SET)vi->pfnAssignTargetModeSet)(
@@ -388,6 +443,7 @@ NTSTATUS NTAPI DxgkDdiEnumVidPnCofuncModality(IN const HANDLE hAdapter,
     gma900_mode mode;
     ULONG width = 1280, height = 800;
     ULONG path_count = 0;
+    GMA900_MODE_LIST modes;
 
     if (device == NULL || pEnumCofuncModality == NULL) {
         return STATUS_INVALID_PARAMETER;
@@ -429,11 +485,11 @@ NTSTATUS NTAPI DxgkDdiEnumVidPnCofuncModality(IN const HANDLE hAdapter,
         gma900_mark_stage("vidpn-query-fail", (ULONG)st);
         return st;
     }
-    if (gma900_display_bios_mode(&device->display, &mode) &&
-        mode.width != 0 && mode.height != 0) {
-        width = mode.width;
-        height = mode.height;
-    }
+    (void)gma900_display_bios_mode(&device->display, &mode);
+    gma900_build_modes(device, &modes);
+    width = modes.Width[0];
+    height = modes.Height[0];
+    gma900_sticky("enum-modes", (modes.Count << 24) | ((width & 0xFFF) << 12) | (height & 0xFFF));
     st = ((GMA900_VIDPN_GET_TOPOLOGY)vi->pfnGetTopology)(hVidPn, &hTopo, (PVOID *)&topo);
     if (!NT_SUCCESS(st) || topo == NULL) {
         gma900_mark_stage("vidpn-topology-fail", (ULONG)st);
@@ -452,10 +508,10 @@ NTSTATUS NTAPI DxgkDdiEnumVidPnCofuncModality(IN const HANDLE hAdapter,
 
         path_count++;
         if (!(pivot_type == GMA900_EPT_VIDPNSOURCE && pivot_src == source_id)) {
-            s1 = gma900_enum_source_modes(vi, hVidPn, source_id, width, height);
+            s1 = gma900_enum_source_modes(vi, hVidPn, source_id, &modes);
         }
         if (!(pivot_type == GMA900_EPT_VIDPNTARGET && pivot_tgt == target_id)) {
-            s2 = gma900_enum_target_modes(vi, hVidPn, target_id, width, height);
+            s2 = gma900_enum_target_modes(vi, hVidPn, target_id, &modes);
         }
         if (!NT_SUCCESS(s1)) {
             gma900_mark_value("Gma900EnumSourceStatus", (ULONG)s1);
@@ -495,14 +551,71 @@ NTSTATUS NTAPI DxgkDdiCommitVidPn(IN const HANDLE hAdapter,
 {
     gma900_milestone(GMA900_MS_COMMIT_VIDPN);
     GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
+    const ULONG *a = (const ULONG *)pCommitVidPn;
+    PVOID hVidPn;
+    ULONG source_id;
+    ULONG w = 0, h = 0;
 
     if (device == NULL || pCommitVidPn == NULL) {
         return STATUS_INVALID_PARAMETER;
     }
+    /* DXGKARG_COMMITVIDPN x86: hFunctionalVidPn(0),
+     * AffectedVidPnSourceId(4), MonitorConnectivityChecks(8),
+     * hPrimaryAllocation(0xC), Flags(0x10). */
+    hVidPn = (PVOID)(ULONG_PTR)a[0];
+    source_id = a[1];
 
-    /* Stage 1 must not reprogram the chip; accepting the commit keeps the
-     * BIOS mode and avoids a mode set that the driver cannot undo yet. */
-    DbgPrint("gma900: CommitVidPn (no hardware change in Stage 1)\n");
-    gma900_mark_stage("vidpn-commit", 0);
+    /* preview.74: read the pinned source mode (width/height) and switch the
+     * pipe source / panel fitter accordingly; DPLL_B and LVDS are left alone
+     * (erratum #28). */
+    if (hVidPn != NULL && device->Interface.DxgkCbQueryVidPnInterface != NULL) {
+        DXGK_VIDPN_INTERFACE *vi = NULL;
+        NTSTATUS st = ((GMA900_QUERY_VIDPN_INTERFACE)
+                           device->Interface.DxgkCbQueryVidPnInterface)(
+            hVidPn, DXGK_VIDPN_INTERFACE_VERSION_V1, (PVOID *)&vi);
+        if (NT_SUCCESS(st) && vi != NULL) {
+            PVOID set = NULL;
+            DXGK_VIDPNSOURCEMODESET_INTERFACE *set_ifc = NULL;
+            st = ((GMA900_VIDPN_ACQUIRE_SOURCE_SET)vi->pfnAcquireSourceModeSet)(
+                hVidPn, source_id, &set, (PVOID *)&set_ifc);
+            if (NT_SUCCESS(st) && set != NULL) {
+                PVOID pinned = NULL;
+                if (NT_SUCCESS(((GMA900_SET_ACQUIRE_MODE)
+                                    set_ifc->pfnAcquirePinnedModeInfo)(
+                        set, &pinned)) &&
+                    pinned != NULL) {
+                    const D3DKMDT_VIDPN_SOURCE_MODE *sm =
+                        (const D3DKMDT_VIDPN_SOURCE_MODE *)pinned;
+                    if (sm->Type == D3DKMDT_RMT_GRAPHICS) {
+                        w = sm->Format.Graphics.PrimSurfSize.cx;
+                        h = sm->Format.Graphics.PrimSurfSize.cy;
+                    }
+                    ((GMA900_SET_RELEASE_MODE)set_ifc->pfnReleaseModeInfo)(
+                        set, pinned);
+                }
+                ((GMA900_VIDPN_RELEASE_SOURCE_SET)vi->pfnReleaseSourceModeSet)(
+                    hVidPn, set);
+            }
+        }
+    }
+    if (w != 0 && h != 0 && device->MmioBase != NULL) {
+        ULONG pfit;
+        if (w == device->PanelW && h == device->PanelH) {
+            pfit = 0; /* native: 1:1, panel fitter off */
+        } else {
+            pfit = device->SavedPfit; /* scaled by the BIOS PFIT setting */
+        }
+        /* PIPESRC_B: ((width - 1) << 16) | (height - 1) */
+        *(volatile ULONG *)((PUCHAR)device->MmioBase + GMA900_PIPESRC_B) =
+            ((w - 1u) << 16) | (h - 1u);
+        *(volatile ULONG *)((PUCHAR)device->MmioBase + GMA900_PFIT_CONTROL) =
+            pfit;
+        device->CurWidth = w;
+        device->CurHeight = h;
+        device->CurPfit = pfit;
+        gma900_sticky("commit-wh", (w << 16) | (h & 0xFFFFu));
+        gma900_sticky("commit-pfit", pfit);
+    }
+    gma900_mark_stage("vidpn-commit", (w << 16) | h);
     return STATUS_SUCCESS;
 }
