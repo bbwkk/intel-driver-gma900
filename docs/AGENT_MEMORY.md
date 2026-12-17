@@ -13,8 +13,18 @@
 
 - `preview.44 … preview.61` — **закоммичены и запушены** (commit `33d4866`,
   точка отката перед preview.62).
-- **preview.73 — текущая сборка**: быстрые rep-копии, аппаратный курсор, снимок
-  pipe B/PFIT/LVDS. **Картинка есть**; режим 1024×768 скейлится PFIT'ом из
+- **preview.74 — текущая сборка**: очередь pending — SPSC-кольцо (head/tail),
+  subrect'ы Blt пересекаются с DstRect и сортируются по Y-полосам/внутри полосы
+  по X; sfence после WC-записей; курсор: таблица monochrome AND/XOR, mfence,
+  arming-write CURxBASE и при выключении; memmove reverse — с последнего DWORD;
+  **режимы**: Enum отдаёт 3 source/target режима (1280x800, 1024x768, 800x600),
+  CommitVidPn читает pinned source mode → PIPESRC_B = ((w-1)<<16)|(h-1),
+  PFIT_CONTROL=0 для родного 1280x800 / saved (0x80002668) для масштабируемых;
+  hw_start сохраняет panel 1280x800 (htotal 1408, vtotal 816) и PFIT.
+  Sticky: `panel-wh=0x5000320 panel-total=0x5800330 pfit-bios=0x80002668
+  enum-modes=0x3500320 commit-wh=0x4000300 commit-pfit=0x80002668`
+  (ОС после загрузки закоммитила 1024x768; 1280x800 доступен в списке режимов).
+- **preview.73**: быстрые rep-копии, аппаратный курсор, снимок pipe B/PFIT/LVDS. **Картинка есть**; режим 1024×768 скейлится PFIT'ом из
   родного 1280×800 (HTOTAL_B/VTOTAL_B = 1280×800; PIPESRC_B = 1024×768;
   PFIT_ENABLE=1) — родной режим включается заменой PIPESRC/плоскости без
   трогания DPLL/LVDS.
