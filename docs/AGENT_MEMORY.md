@@ -13,9 +13,9 @@
 
 - `preview.44 … preview.61` — **закоммичены и запушены** (commit `33d4866`,
   точка отката перед preview.62).
-- **preview.67 — текущая сборка**: защита от падения pDstSubRects, дамп сырых
-  `DXGKARG_PRESENT` (`parg`) и списка аллокаций (`alist`), окно BAR2 32 MiB,
-  `Visible` байтом, `Flags` SETVIDPNSOURCEADDRESS на +0x11C.
+- **preview.69 — текущая сборка**: диагностика (allocs/maps); preview.67 —
+  защита pDstSubRects, дамп `parg`/`alist`, окно BAR2 32 MiB, `Visible` байтом,
+  `Flags` на +0x11C. Чёрный экран = shadow не мапится (см. §3 п.38).
 - **preview.66**: sticky-диагностика + снимок регистров дисплея; BSOD при
   Present (см. §4); миндампа нет.
 - **preview.65**: Stage 1.5 — реальный вывод пикселей.
@@ -354,12 +354,22 @@ not supported) → `Patch`/`SubmitCommand` → … → `SetPowerState`,
     preview.65 (Flags читались как 0). В preview.67 сырые слова дампятся в
     `Gma900Sticky[parg]` — разобрать и зафиксировать.
 33. **`Visible` в `SETVIDPNSOURCEVISIBILITY` — 1 байт** (BOOLEAN), читать байт.
+    **`DXGKARG_PRESENT` — раскладка WDK 7.1 подтверждена сырым дампом
+    (parg): Shift +4 НЕВЕРЕН** (аудит ошибся; применять его нельзя).
 34. **`SETVIDPNSOURCEADDRESS.Flags` — на +0x11C** (Context[65]: 1+64).
 35. **`DXGK_ALLOCATIONLIST.PhysicalAddress` у нас = 0 у обеих аллокаций**
     (p-src-addr=0, p-dst-addr=0) — разобраться (возможно, из-за отсутствия
     range-alloc в aperture или неправильного чтения).
 36. **`MmMapIoSpace(BAR2)` — окном ≤32 MiB** (256 MiB на x86 может вернуть NULL
     → Present молча ничего не делает).
+38. **Чёрный экран (preview.65-69): shadow-аллокация (Type 2) не мапится в
+    апертуру** — её запись в списке аллокаций имеет SegmentId=0/PhysicalAddress=0;
+    MAP_APERTURE получает только primary (t1) и странная t0-аллокация. Primary
+    нулевой (exec-sum=0), дисплей сканирует именно его → чёрный экран.
+    Дисплей при этом настроен верно: DSPBCNTR=0x99000000, BADDR=0x800000,
+    BSTRIDE=0x1000, BSIZE=0x2ff03ff, PIPEBCONF=0x80000000, DPLL_B=0x98026000.
+    Надо решить, как читать пиксели shadow (вариант: модель сегментов как у
+    VirtualBox — CpuVisible memory segment; или MDL/system-память).
 37. **`mm` BSOD без миндампа**: при BSOD 0x50/0x7E миндамп не создался
     (проверить CrashControl; сейчас в `C:\Windows\Minidump` только старые файлы).
 31. **Плоскость LVDS на 915GM — Pipe B**; писать регистры активной плоскости
@@ -396,7 +406,9 @@ not supported) → `Patch`/`SubmitCommand` → … → `SetPowerState`,
 | .64 | системный поток (PsCreateSystemThread + KeDelayExecutionThread) раз в 1 с дампит кольцо в `Gma900Trace`; кольцо 256 записей, буфер текста 8192 | **завис на «Starting Windows»**; трейс показал живой цикл `present→patch→submitCommand(fence++)→dpc` (тысячи кадров) — ОС работает, экран не обновляется (Present = MI_NOOP) |
 | .65 | фикс `KeWaitForSingleObject` (объект потока через `ObReferenceObjectByHandle`, не HANDLE); BAR3/GTT маппинг + stolen 8 MiB; `BuildPagingBuffer` MAP/UNMAP GTT; `Present` пишет пакет → `Patch` выполняет blit через GMADR (WC); `SetVidPnSourceAddress/Visibility` программируют плоскость (DSPxCNTR/STRIDE/SIZE/BASE), VGACNTRL бит31; милстоуны DDI | «Starting Windows» пройден, но **чёрный экран**. Милстоуны: present=796 patch=803 submit=803 dpc=803, map-aperture=3 unmap=2, set-address=3 set-visibility=5; трейс после старта — только patch/submit/dpc (ранние `disp-*`/`present-exec-*` вытеснены кольцом) |
 | .66 | sticky-диагностика первых срабатываний (`Gma900Sticky`: disp-plane/base/cntr/stride/size, src-arg-*, present-flags, present-exec-*, p-al-*, p-dst-*, p-src-*, gtt-map-*), снимок регистров дисплея `Gma900Regs` (DSPA/B, VGACNTRL, PIPECONF, DPLL) раз в 1 с | **BSOD при Present** (~245 кадров; миндампа нет!). `Gma900Sticky`: gtt-map-off=0 pages=0x300 alloc=0x85a448a0; disp-plane=1 disp-base=0x800000 disp-cntr=0x99000000 disp-stride=0x1000 disp-size=0x2ff03ff; src-arg-addr=0 seg=1 alloc=0x85a448a0 flags=0 vga=0xa2c4008e; vis-first=1; present-flags=1; p-src-type=2 addr=0 pitch=0x1000; p-dst-type=1 addr=0 pitch=0x1000; present-exec-flags=1. `Gma900Regs`: DSPACNTR=0; DSPBCNTR=0x99000000; DSPBADDR=0x800000; DSPBSTRIDE=0x1000; DSPBSIZE=0x02ff03ff; VGACNTRL=0xa2c4008e; PIPEACONF=0; PIPEBCONF=0x80000000; DPLL_A=0x04800000; DPLL_B=0x98026000 |
-| .67 | защита pDstSubRects (только kernel-ptr и SubRectCnt<=16); дамп сырых слов `DXGKARG_PRESENT` в `Gma900Sticky[parg]` и списка аллокаций `[alist]`; `Visible` — байт; `SETVIDPNSOURCEADDRESS.Flags` +0x11C; BAR2 маппится окном 32 MiB; bounds-check в Present; volatile posting read GTT | собрано — результат ожидается |
+| .67 | защита pDstSubRects (только kernel-ptr и SubRectCnt<=16); дамп сырых слов `DXGKARG_PRESENT` в `Gma900Sticky[parg]` и списка аллокаций `[alist]`; `Visible` — байт; `SETVIDPNSOURCEADDRESS.Flags` +0x11C; BAR2 маппится окном 32 MiB; bounds-check в Present; volatile posting read GTT | **загрузился без BSOD**; parg: `20:0 24:0 28:0 2c:400 30:300 34:0 38:0 3c:400 40:300 44:1 48:ffb793c0` — подтверждает раскладку WDK (Color 0x20, DstRect 0x24, SrcRect 0x34, SubRectCnt 0x44=1, pDstSubRects 0x48=яд.). `alist`: [1] shadow h=… f=0 pa=0; [2] primary h=… f=3 pa=0 |
+| .68 | Present берёт адреса из нашего размещения (`al->OffsetInPages<<12`), пропуск близиса для незамапленных, пробы exec-sum | black screen; sticky: p-dst-mapped=1 (offset 0), **p-src-mapped=0**, present-src-unmapped, exec-sum=0. `maps`: primary & t0-аллокация по offset 0, shadow не мапился никогда |
+| .69 | дамп всех GMA900_ALLOC и всех MAP/UNMAP в Gma900Sticky | `allocs`: shadow t2 m0; странная t0 (pitch 0x12000000, size 0); primary t1 m1 o0; `maps`: t0:o0, primary:o0 ×2; shadow нет |
 
 Дампы: `<share>/general/wdbg59.txt`, `wdbg60.txt` (артефакты cdb по
 minidump'ам `121726-22152-01.dmp`, `121726-22027-01.dmp` на ноутбуке),
