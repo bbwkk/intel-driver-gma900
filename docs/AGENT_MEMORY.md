@@ -409,6 +409,8 @@ not supported) → `Patch`/`SubmitCommand` → … → `SetPowerState`,
 | .67 | защита pDstSubRects (только kernel-ptr и SubRectCnt<=16); дамп сырых слов `DXGKARG_PRESENT` в `Gma900Sticky[parg]` и списка аллокаций `[alist]`; `Visible` — байт; `SETVIDPNSOURCEADDRESS.Flags` +0x11C; BAR2 маппится окном 32 MiB; bounds-check в Present; volatile posting read GTT | **загрузился без BSOD**; parg: `20:0 24:0 28:0 2c:400 30:300 34:0 38:0 3c:400 40:300 44:1 48:ffb793c0` — подтверждает раскладку WDK (Color 0x20, DstRect 0x24, SrcRect 0x34, SubRectCnt 0x44=1, pDstSubRects 0x48=яд.). `alist`: [1] shadow h=… f=0 pa=0; [2] primary h=… f=3 pa=0 |
 | .68 | Present берёт адреса из нашего размещения (`al->OffsetInPages<<12`), пропуск близиса для незамапленных, пробы exec-sum | black screen; sticky: p-dst-mapped=1 (offset 0), **p-src-mapped=0**, present-src-unmapped, exec-sum=0. `maps`: primary & t0-аллокация по offset 0, shadow не мапился никогда |
 | .69 | дамп всех GMA900_ALLOC и всех MAP/UNMAP в Gma900Sticky | `allocs`: shadow t2 m0; странная t0 (pitch 0x12000000, size 0); primary t1 m1 o0; `maps`: t0:o0, primary:o0 ×2; shadow нет |
+| .70 | **Present заполняет `pPatchLocationListOut`** (2 записи `D3DDI_PATCHLOCATIONLIST`: src index1 patchoffset 0x70, dst index2 0x74; указатель сдвигается); пакет PRES + `SrcPatchSlot`/`DstPatchSlot`; чтение shadow через `MmGetSystemAddressForMdlSafe` | **shadow замаплен**: p-src-mapped=1, p-src-addr=0x300000, alist[1] f=2 pa=300000, maps: shadow o300. НО `patch=9` (было 681!), трейс: present→submitCommand→dpc — **DxgkDdiPatch перестал вызываться** → блит не выполнялся (exec-sum=0) |
+| .71 | блит перенесён в **`DxgkDdiSubmitCommand`** (Present запоминает указатель пакета; Submit читает его и выполняет exec, потом magic=0); exec берёт аллокации из своего трека (t1/t4 dst, t2/t3 src); `MmGetSystemAddressForMdlSafe` на MAP (PASSIVE) сохраняется в `alloc->Va` | собрано, установлено — `present=442 patch=9 submit=450`, `p-src-addr=0x300000 mapped=1`, `src-mdl-ok=0`, `present-exec-flags=1`; `exec-sum=0` (sticky — первое значение, с первого пустого кадра — не показательно). Результат на экране — ждём |
 
 Дампы: `<share>/general/wdbg59.txt`, `wdbg60.txt` (артефакты cdb по
 minidump'ам `121726-22152-01.dmp`, `121726-22027-01.dmp` на ноутбуке),
@@ -467,6 +469,16 @@ minidump'ам `121726-22152-01.dmp`, `121726-22027-01.dmp` на ноутбуке
 - Коммитить `docs/AGENT_MEMORY.md` вместе с кодом.
 - Факты писать только проверенные (ссылка на источник: маркер, дамп, строка
   WDK-заголовка, i915); сомнительное — помечать как «не проверено».
+
+### Фикс preview.70: patch-location list
+`DxgkDdiPresent` ОБЯЗАН заполнять выходной список `pPatchLocationListOut`
+(`D3DDDI_PATCHLOCATIONLIST` 0x18: AllocationIndex, SlotId:24, DriverId,
+AllocationOffset, PatchOffset, SplitOffset) для каждой используемой
+аллокации (`DXGK_PRESENT_SOURCE_INDEX=1` → src, `DESTINATION_INDEX=2` → dst)
+и сдвигать указатель на count*0x18. Иначе dxgmms1 не мапит shadow в GTT.
+После этого `DxgkDdiPatch` для present-сабмишенов больше НЕ вызывается
+(трейс: present → submitCommand → dpc) — блит надо делать в
+`DxgkDdiSubmitCommand` (DISPATCH_LEVEL; Va для MDL мапить заранее в MAP).
 
 ## 8. Инфраструктура ноутбука (2026-12-17, добавлено при чёрном экране)
 
