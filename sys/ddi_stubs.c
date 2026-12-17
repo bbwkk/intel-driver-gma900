@@ -200,6 +200,17 @@ NTSTATUS NTAPI DxgkDdiIsSupportedVidPn(PVOID hAdapter,
         *(unsigned char *)((char *)pIsSupportedVidPn + 4) = 1;
     }
     gma900_mark_stage("is-supported-vidpn", 1);
+    {
+        static ULONG is_calls;
+        is_calls++;
+        gma900_mark_value("Gma900IsCalls", is_calls);
+        gma900_mark_value("Gma900IsCaller",
+                          (ULONG)(ULONG_PTR)__builtin_return_address(0));
+        gma900_mark_value("Gma900IsDesired",
+                          pIsSupportedVidPn != NULL
+                              ? *(ULONG *)pIsSupportedVidPn
+                              : 0);
+    }
     return STATUS_SUCCESS;
 }
 
@@ -308,25 +319,462 @@ NTSTATUS NTAPI DxgkDdiGetScanLine(PVOID hAdapter, PVOID pGetScanLine)
         return STATUS_SUCCESS;                                               \
     }
 
-GMA900_STUB_2(DxgkDdiCreateDevice)
-GMA900_STUB_2(DxgkDdiCreateAllocation)
-GMA900_STUB_2(DxgkDdiDestroyAllocation)
-GMA900_STUB_2(DxgkDdiDescribeAllocation)
-GMA900_STUB_2(DxgkDdiGetStandardAllocationDriverData)
+NTSTATUS NTAPI DxgkDdiCreateDevice(PVOID hAdapter, PVOID pCreateDevice)
+{
+    UNREFERENCED_PARAMETER(hAdapter);
+    UNREFERENCED_PARAMETER(pCreateDevice);
+    /*
+     * The OS hands us the runtime device handle in pCreateDevice->hDevice and
+     * expects the driver to put its own device context there.  We do not
+     * track per-device state in stage 1, so the handle is left untouched and
+     * the call succeeds.  Returning NOT_SUPPORTED here made dxgkrnl retry the
+     * whole cofunctional-mode-set walk after the target-mode frequencies were
+     * fixed (preview.49 history: stub-DxgkDdiCreateDevice right after the
+     * pinned modes).  hDevice stays the runtime handle, which is all later
+     * DDIs need.
+     */
+    {
+        ULONG info = 0;
+        ULONG hdev = 0;
+        if (pCreateDevice != NULL) {
+            hdev = (ULONG)(ULONG_PTR)((PVOID *)pCreateDevice)[0];
+            info = ((ULONG *)pCreateDevice)[1];
+        }
+        gma900_mark_value("Gma900CreateFlags", info);
+        gma900_mark_value("Gma900CreateHdev", hdev);
+        /* Return our adapter context as the driver device handle (VirtualBox
+         * does the same): later device-scoped DDIs (OpenAllocation, ...) get
+         * it as their first argument, and DxgkCbGetHandleData needs our
+         * interface copy to translate allocation handles. */
+        if (pCreateDevice != NULL) {
+            ((PVOID *)pCreateDevice)[0] = hAdapter;
+        }
+        /*
+         * WDDM 1.0/1.1 dxgkrnl passes a DXGK_DEVICEINFO pointer in the union
+         * (the Flags variant arrived with WDDM 1.2): the value seen in the
+         * preview.51 run was a kernel pool pointer (0x8f0de130), not 1/2.
+         * dxgkrnl then destroyed the freshly created device without calling
+         * another DDI, so the zeroed DEVICEINFO is the likely reason.
+         * Sizes are the classic WDDM minimums for a display-only device.
+         */
+        if (info >= 0x80000000UL) {
+            ULONG fill[6];
+            fill[0] = 0x10000; /* DmaBufferSize */
+            fill[1] = 0;       /* DmaBufferSegmentSet */
+            fill[2] = 0x100;   /* DmaBufferPrivateDataSize */
+            fill[3] = 0x400;   /* AllocationListSize */
+            fill[4] = 0x400;   /* PatchLocationListSize */
+            fill[5] = 0;       /* Flags */
+            RtlCopyMemory((PVOID)(ULONG_PTR)info, fill, sizeof(fill));
+            gma900_mark_value("Gma900CreateFill", 1);
+        }
+        gma900_mark_stage("create-device", info);
+    }
+    return STATUS_SUCCESS;
+}
+
+typedef struct _GMA900_STD_ALLOC_INFO {
+    ULONG Type;
+    ULONG Width;
+    ULONG Height;
+    ULONG Format;
+    ULONG Pitch;
+} GMA900_STD_ALLOC_INFO;
+
+typedef struct _GMA900_ALLOC {
+    ULONG Magic;
+    ULONG Width;
+    ULONG Height;
+    ULONG Format;
+    ULONG Pitch;
+    ULONG Size;
+    ULONG Type;
+} GMA900_ALLOC;
+
+#define GMA900_ALLOC_MAGIC 0x434F4C41u /* 'ALOC' */
+
+/*
+ * DxgkDdiCreateAllocation - WDDM 1.0/1.1 layout of DXGKARG_CREATEALLOCATION:
+ *   +0x00 pPrivateDriverData (resource), +0x04 its size, +0x08 NumAllocations,
+ *   +0x0C pAllocationInfo, +0x10 hResource, +0x14 Flags.
+ * DXGK_ALLOCATIONINFO is 0x3C bytes on x86:
+ *   +0x00 pPrivateDriverData, +0x04 size, +0x08 Alignment, +0x0C Size(out),
+ *   +0x10 PitchAlignedSize(out), +0x14 HintedBank, +0x18 PreferredSegment,
+ *   +0x1C SupportedReadSegmentSet, +0x20 SupportedWriteSegmentSet,
+ *   +0x24 EvictionSegmentSet, +0x28 MaximumRenamingListLength,
+ *   +0x2C hAllocation(out), +0x30 Flags(out), +0x34 UsageHint, +0x38 Priority.
+ * dxgkrnl hands us the GMA900_STD_ALLOC_INFO from GetStandardAllocationDriverData
+ * as the per-allocation private data (preview.54 showed it for the 1024x768
+ * shadow surface).  We describe a CPU-visible allocation in our single
+ * segment (segment 0) and return our own handle; the OS still has to call
+ * CreateContext and start presenting before anything is on screen.
+ */
+NTSTATUS NTAPI DxgkDdiCreateAllocation(PVOID hAdapter, PVOID pArg)
+{
+    ULONG *a = (ULONG *)pArg;
+    ULONG num, i;
+    ULONG *infos;
+
+    UNREFERENCED_PARAMETER(hAdapter);
+    if (a == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    num = a[2];
+    infos = (ULONG *)(ULONG_PTR)a[3];
+    gma900_mark_stage("create-alloc", num);
+    gma900_mark_value("Gma900AllocNum", num);
+    if (infos == NULL || num == 0) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (num > 8) {
+        num = 8;
+    }
+    for (i = 0; i < num; i++) {
+        ULONG *info = infos + i * (0x3C / 4);
+        ULONG psize = info[1];
+        ULONG *ppriv = (ULONG *)(ULONG_PTR)info[0];
+        ULONG width = 0, height = 0, format = 0, pitch = 0, size;
+        GMA900_ALLOC *al;
+
+        if (ppriv != NULL && psize >= sizeof(GMA900_STD_ALLOC_INFO)) {
+            GMA900_STD_ALLOC_INFO *si = (GMA900_STD_ALLOC_INFO *)ppriv;
+            width = si->Width;
+            height = si->Height;
+            format = si->Format;
+            pitch = si->Pitch;
+        }
+        if (pitch == 0 && width != 0) {
+            pitch = width * 4;
+        }
+        size = pitch * height;
+        gma900_mark_value("Gma900AllocW", width);
+        gma900_mark_value("Gma900AllocH", height);
+        gma900_mark_value("Gma900AllocSize", size);
+
+        al = (GMA900_ALLOC *)ExAllocatePoolWithTag(
+            NonPagedPoolNx, sizeof(*al), GMA900_POOL_TAG);
+        if (al == NULL) {
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+        RtlZeroMemory(al, sizeof(*al));
+        al->Magic = GMA900_ALLOC_MAGIC;
+        al->Width = width;
+        al->Height = height;
+        al->Format = format;
+        al->Pitch = pitch;
+        al->Size = size;
+
+        info[0x0C / 4] = size; /* Size */
+        info[0x10 / 4] = size; /* PitchAlignedSize */
+        info[0x18 / 4] = 0;    /* PreferredSegment: segment 0 */
+        info[0x1C / 4] = 1;    /* SupportedReadSegmentSet: segment 0 */
+        info[0x20 / 4] = 1;    /* SupportedWriteSegmentSet: segment 0 */
+        info[0x24 / 4] = 1;    /* EvictionSegmentSet: segment 0 */
+        info[0x2C / 4] = (ULONG)(ULONG_PTR)al; /* hAllocation */
+        info[0x30 / 4] = 1;    /* Flags.CpuVisible */
+        info[0x38 / 4] = 0;    /* AllocationPriority */
+    }
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS NTAPI DxgkDdiDestroyAllocation(PVOID hAdapter, PVOID pArg)
+{
+    ULONG *a = (ULONG *)pArg;
+    ULONG num, i;
+    ULONG *list;
+
+    UNREFERENCED_PARAMETER(hAdapter);
+    if (a == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    num = a[0];
+    list = (ULONG *)(ULONG_PTR)a[1];
+    gma900_mark_stage("destroy-alloc", num);
+    if (list != NULL) {
+        for (i = 0; i < num; i++) {
+            GMA900_ALLOC *al = (GMA900_ALLOC *)(ULONG_PTR)list[i];
+            if (al != NULL && al->Magic == GMA900_ALLOC_MAGIC) {
+                al->Magic = 0;
+                ExFreePoolWithTag(al, GMA900_POOL_TAG);
+            }
+        }
+    }
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS NTAPI DxgkDdiDescribeAllocation(PVOID hAdapter, PVOID pArg)
+{
+    ULONG *a = (ULONG *)pArg;
+    GMA900_ALLOC *al;
+
+    UNREFERENCED_PARAMETER(hAdapter);
+    if (a == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    al = (GMA900_ALLOC *)(ULONG_PTR)a[0];
+    gma900_mark_stage("describe-alloc", 0);
+    /* DXGKARG_DESCRIBEALLOCATION: hAllocation(0), Width(4), Height(8),
+     * Format(0xC), MultisampleMethod(0x10, 8 bytes), RefreshRate(0x18),
+     * PrivateDriverFormatAttribute(0x20). */
+    a[1] = 0;
+    a[2] = 0;
+    a[3] = 0;
+    a[4] = 0;
+    a[5] = 0;
+    a[6] = 0;
+    a[7] = 0;
+    a[8] = 0;
+    if (al == NULL || al->Magic != GMA900_ALLOC_MAGIC) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    a[1] = al->Width;
+    a[2] = al->Height;
+    a[3] = al->Format;
+    return STATUS_SUCCESS;
+}
+NTSTATUS NTAPI DxgkDdiGetStandardAllocationDriverData(PVOID hAdapter,
+                                                       PVOID pArg)
+{
+    ULONG *a = (ULONG *)pArg;
+    ULONG type;
+    UNREFERENCED_PARAMETER(hAdapter);
+
+    if (a == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    /*
+     * DXGKARG_GETSTANDARDALLOCATIONDRIVERDATA (WDK 7.1):
+     *   +0x00 StandardAllocationType, +0x04 pCreate*Data,
+     *   +0x08 pAllocationPrivateDriverData, +0x0C AllocationPrivateDriverDataSize,
+     *   +0x10 pResourcePrivateDriverData, +0x14 ResourcePrivateDriverDataSize.
+     * The OS calls this right after DxgkDdiCreateDevice (preview.52
+     * history) to size/pitch the standard surfaces (primary/shadow/staging/
+     * GDI surface) it wants to allocate.  Return a plain 32-bit pitch and no
+     * private data: the allocation DDIs (Create/Describe/Destroy) still have
+     * to be implemented, and zero-size private data keeps them simple.
+     */
+    type = a[0];
+    gma900_mark_stage("std-alloc", type);
+    {
+        ULONG *p = (ULONG *)(ULONG_PTR)a[1];
+        ULONG width = 0, height = 0, format = 0, pitch = 0;
+        if (p != NULL) {
+            switch (type) {
+            case 1: /* SHAREDPRIMARYSURFACE: Width, Height, Format, RefreshRate{2}, VidPnSourceId */
+                width = p[0];
+                height = p[1];
+                format = p[2];
+                gma900_mark_value("Gma900StdFmt", format);
+                break;
+            case 2: /* SHADOWSURFACE: Width, Height, Format, Pitch(out) */
+                width = p[0];
+                height = p[1];
+                format = p[2];
+                pitch = p[0] * 4;
+                p[3] = pitch;
+                break;
+            case 3: /* STAGINGSURFACE: Width, Height, Pitch(out) */
+                width = p[0];
+                height = p[1];
+                pitch = p[0] * 4;
+                p[2] = pitch;
+                break;
+            case 4: /* GDISURFACEDATA: Width, Height, Format, Type, Flags, Pitch(out) */
+                width = p[0];
+                height = p[1];
+                format = p[2];
+                pitch = p[0] * 4;
+                p[5] = pitch;
+                gma900_mark_value("Gma900StdFmt", format);
+                break;
+            default:
+                break;
+            }
+            gma900_mark_value("Gma900StdW", width);
+            gma900_mark_value("Gma900StdH", height);
+        }
+        /*
+         * dxgkrnl (FUN_00039888) requires at least one of the private-data
+         * sizes to be non-zero: it allocates the buffer, calls this DDI a
+         * second time with pAllocationPrivateDriverData set, then calls
+         * DxgkDdiCreateAllocation with that private data.  Returning both
+         * sizes as zero makes it fail with STATUS_INVALID_PARAMETER
+         * (0xC000000D) and destroy the device - seen in preview.53.
+         */
+        a[3] = sizeof(GMA900_STD_ALLOC_INFO);
+        a[5] = 0;
+        if (a[2] != 0 && a[3] >= sizeof(GMA900_STD_ALLOC_INFO)) {
+            GMA900_STD_ALLOC_INFO *info = (GMA900_STD_ALLOC_INFO *)(ULONG_PTR)a[2];
+            RtlZeroMemory(info, sizeof(*info));
+            info->Type = type;
+            info->Width = width;
+            info->Height = height;
+            info->Format = format;
+            info->Pitch = pitch;
+        }
+    }
+    return STATUS_SUCCESS;
+}
+
 GMA900_STUB_2(DxgkDdiAcquireSwizzlingRange)
 GMA900_STUB_2(DxgkDdiReleaseSwizzlingRange)
-GMA900_STUB_2(DxgkDdiPatch)
-GMA900_STUB_2(DxgkDdiSubmitCommand)
+NTSTATUS NTAPI DxgkDdiPatch(PVOID hContext, PVOID pArg)
+{
+    ULONG *a = (ULONG *)pArg;
+    UNREFERENCED_PARAMETER(hContext);
+    if (a == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    gma900_mark_stage("patch", a[1]);
+    return STATUS_SUCCESS;
+}
+typedef VOID (NTAPI *GMA900_CB_NOTIFY_INTERRUPT)(HANDLE hAdapter, PVOID pData);
+static ULONG gma900_last_fence;
+
+NTSTATUS NTAPI DxgkDdiSubmitCommand(PVOID hAdapter, PVOID pArg)
+{
+    GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
+    ULONG *a = (ULONG *)pArg;
+    ULONG fence;
+
+    if (a == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    /* DXGKARG_SUBMITCOMMAND x86: hDevice/hContext(0), DmaBufferSegmentId(4),
+     * DmaBufferPhysicalAddress(8), DmaBufferSize(0x10), ...,
+     * SubmissionFenceId(0x2C).  SubmitCommand runs at DISPATCH_LEVEL.
+     * The earlier preview.59 returned SUCCESS without ever completing the
+     * fence: the scheduler waited, TDR fired, recovery failed and the box
+     * bugchecked 0x116 VIDEO_TDR_FAILURE (responsible: gma900+0x37C0).
+     * We complete the submission immediately through DxgkCbNotifyInterrupt
+     * (DXGK_INTERRUPT_DMA_COMPLETED) - no GPU ring exists in stage 1. */
+    fence = a[0x2C / 4];
+    gma900_last_fence = fence;
+    if (device != NULL &&
+        device->Interface.DxgkCbNotifyInterrupt != NULL) {
+        ULONG notify[18];
+        RtlZeroMemory(notify, sizeof(notify));
+        notify[0] = 1;     /* DXGK_INTERRUPT_DMA_COMPLETED */
+        notify[1] = fence; /* DmaCompleted.SubmissionFenceId */
+        notify[2] = 0;     /* NodeOrdinal */
+        notify[3] = 0;     /* EngineOrdinal */
+        ((GMA900_CB_NOTIFY_INTERRUPT)
+             device->Interface.DxgkCbNotifyInterrupt)(
+            device->DxgkDeviceHandle, notify);
+    }
+    return STATUS_SUCCESS;
+}
 GMA900_STUB_2(DxgkDdiPreemptCommand)
-GMA900_STUB_2(DxgkDdiBuildPagingBuffer)
+NTSTATUS NTAPI DxgkDdiBuildPagingBuffer(PVOID hAdapter, PVOID pArg)
+{
+    ULONG op;
+    UNREFERENCED_PARAMETER(hAdapter);
+    if (pArg == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    /*
+     * DXGKARG_BUILDPAGINGBUFFER x86: pDmaBuffer(0), DmaSize(4),
+     * pDmaBufferPrivateData(8), DmaBufferPrivateDataSize(0xC),
+     * Operation(0x10), MultipassOffset(0x14), union at 0x18.
+     * Returning STATUS_NOT_SUPPORTED here made dxgmms1 bugcheck 0x10E
+     * (VIDEO_MEMORY_MANAGEMENT_INTERNAL, subcode 0xB: "Driver returned an
+     * invalid error code from BuildPagingBuffer") right after OpenAllocation
+     * (preview.57 minidump 121726-17737-01.dmp).
+     * Stage 1 has no GPU ring: build an empty paging buffer (0 commands) and
+     * report success; the operation type is recorded for the next marker read.
+     */
+    op = *(ULONG *)((char *)pArg + 0x10);
+    gma900_mark_stage("build-paging", op);
+    return STATUS_SUCCESS;
+}
+
 GMA900_STUB_2(DxgkDdiEscape)
 GMA900_STUB_2(DxgkDdiStopCapture)
 GMA900_STUB_2(DxgkDdiCreateOverlay)
-GMA900_STUB_2(DxgkDdiOpenAllocation)
-GMA900_STUB_2(DxgkDdiCloseAllocation)
+/*
+ * DxgkDdiOpenAllocation - DXGKARG_OPENALLOCATION:
+ *   +0x00 NumAllocations, +0x04 pOpenAllocation, +0x08 pPrivateDriverData,
+ *   +0x0C PrivateDriverSize, +0x10 Flags.
+ * DXGK_OPENALLOCATIONINFO (0x10 bytes): hAllocation (in, the handle the
+ * driver returned from CreateAllocation), pPrivateDriverData, its size,
+ * hDeviceSpecificAllocation (out).  preview.55 history showed the OS opening
+ * the freshly created 0x300000-byte shadow surface; we hand back the same
+ * allocation pointer as the device-specific handle.
+ */
+typedef VOID *(NTAPI *GMA900_CB_GETHANDLEDATA)(PVOID pArgs);
+
+NTSTATUS NTAPI DxgkDdiOpenAllocation(PVOID hDevice, PVOID pArg)
+{
+    GMA900_DEVICE *device = (GMA900_DEVICE *)hDevice;
+    ULONG *a = (ULONG *)pArg;
+    ULONG num, i;
+    ULONG *infos;
+
+    if (a == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    num = a[0];
+    infos = (ULONG *)(ULONG_PTR)a[1];
+    gma900_mark_stage("open-alloc", num);
+    if (infos == NULL || device == NULL ||
+        device->Interface.DxgkCbGetHandleData == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    for (i = 0; i < num; i++) {
+        ULONG *oi = infos + i * 4;
+        ULONG gh[3];
+        GMA900_ALLOC *al;
+        /* pOpenAllocation[i].hAllocation is a D3DKMT handle assigned by
+         * dxgkrnl, not our pointer: translate it through the handle table
+         * (VirtualBox does the same via DxgkCbGetHandleData).  Calling the
+         * old direct-deref crashed with 0x7E/0xC0000005 at gma900+0x33F0. */
+        gh[0] = oi[0];
+        gh[1] = 1; /* DXGK_HANDLE_ALLOCATION */
+        gh[2] = 0;
+        al = (GMA900_ALLOC *)((GMA900_CB_GETHANDLEDATA)
+                                  device->Interface.DxgkCbGetHandleData)(gh);
+        if (al == NULL || al->Magic != GMA900_ALLOC_MAGIC) {
+            return STATUS_INVALID_PARAMETER;
+        }
+        oi[3] = (ULONG)(ULONG_PTR)al; /* hDeviceSpecificAllocation */
+    }
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS NTAPI DxgkDdiCloseAllocation(PVOID hDevice, PVOID pArg)
+{
+    ULONG *a = (ULONG *)pArg;
+
+    UNREFERENCED_PARAMETER(hDevice);
+    if (a == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    gma900_mark_stage("close-alloc", a[0]);
+    return STATUS_SUCCESS;
+}
 GMA900_STUB_2(DxgkDdiCreateContext)
 GMA900_STUB_2(DxgkDdiRender)
-GMA900_STUB_2(DxgkDdiPresent)
+NTSTATUS NTAPI DxgkDdiPresent(PVOID hContext, PVOID pArg)
+{
+    ULONG *a = (ULONG *)pArg;
+    UNREFERENCED_PARAMETER(hContext);
+    if (a == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    /*
+     * DXGKARG_PRESENT x86: pDmaBuffer(0), DmaSize(4), pDmaBufferPrivateData(8),
+     * DmaBufferPrivateDataSize(0xC), pAllocationList(0x10), ..., Color(0x20),
+     * DstRect(0x24), SrcRect(0x34), ...
+     * preview.58: after CreateDevice/CreateAllocation/OpenAllocation,
+     * MAP_APERTURE_SEGMENT paging buffer, SetVidPnSourceAddress/Visibility the
+     * OS called DxgkDdiPresent in a tight loop because the stub returned
+     * STATUS_NOT_SUPPORTED ("Starting Windows" hang).  Build an empty present
+     * command and report success: the hardware blit is stage 2 work.
+     */
+    gma900_mark_stage("present", a[1]);
+    gma900_mark_value("Gma900PresentColor", a[0x20 / 4]);
+    return STATUS_SUCCESS;
+}
 GMA900_STUB_2(DxgkDdiUpdateOverlay)
 GMA900_STUB_2(DxgkDdiFlipOverlay)
 GMA900_STUB_2(DxgkDdiSetDisplayPrivateDriverFormat)
@@ -343,7 +791,17 @@ GMA900_STUB_2_OK(DxgkDdiSetPalette)
 GMA900_STUB_2_OK(DxgkDdiSetPointerPosition)
 GMA900_STUB_2_OK(DxgkDdiSetPointerShape)
 GMA900_STUB_2_OK(DxgkDdiCollectDbgInfo)
-GMA900_STUB_2_OK(DxgkDdiQueryCurrentFence)
+NTSTATUS NTAPI DxgkDdiQueryCurrentFence(PVOID hAdapter, PVOID pArg)
+{
+    ULONG *a = (ULONG *)pArg;
+    UNREFERENCED_PARAMETER(hAdapter);
+    if (a == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    /* DXGKARG_QUERYCURRENTFENCE: UINT CurrentFence at offset 0. */
+    a[0] = gma900_last_fence;
+    return STATUS_SUCCESS;
+}
 
 GMA900_STUB_1_OK(DxgkDdiResetFromTimeout)
 GMA900_STUB_1_OK(DxgkDdiRestartFromTimeout)

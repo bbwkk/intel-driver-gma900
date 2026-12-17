@@ -40,7 +40,11 @@
 typedef struct _GMA900_DEVICE {
     PDEVICE_OBJECT PhysicalDeviceObject;
     HANDLE DxgkDeviceHandle;
-    const DXGKRNL_INTERFACE *Interface;
+    /* Copy of the DXGKRNL_INTERFACE dxgkrnl passed to StartDevice.  The
+     * original pointer was found dangling by the time a VidPN DDI ran
+     * (0x8e/0x2 crash in DxgkDdiEnumVidPnCofuncModality calling a garbage
+     * DxgkCbQueryVidPnInterface), so keep our own copy. */
+    DXGKRNL_INTERFACE Interface;
 
     /* Mapped windows (BAR0 / BAR2), see core/bar.h for the layout rules. */
     PVOID MmioBase;

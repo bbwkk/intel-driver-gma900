@@ -12,3 +12,4 @@ ZwSetValueKey
 ZwClose
 RtlInitUnicodeString
 ZwQueryValueKey
+ZwFlushKey

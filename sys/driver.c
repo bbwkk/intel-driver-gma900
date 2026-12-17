@@ -208,6 +208,10 @@ static void gma900_write_stage(const char *stage, ULONG status)
         RtlInitUnicodeString(&value_name, L"Gma900StageSeq");
         ZwSetValueKey(key, &value_name, 0, REG_DWORD, &seq, sizeof(seq));
     }
+    /* Flush so the markers survive a bugcheck: a BSOD loses unflushed hive
+     * changes and the post-mortem marker read showed stale preview.58 data
+     * after the 0x116 TDR failures.  ZwFlushKey is exported by ntoskrnl. */
+    ZwFlushKey(key);
     ZwClose(key);
 }
 
@@ -250,6 +254,7 @@ void gma900_mark_text(const char *name, const char *text)
     RtlInitUnicodeString(&value_name, wide_name);
     ZwSetValueKey(key, &value_name, 0, REG_SZ, wide_text,
                   (ULONG)((text_length + 1) * sizeof(WCHAR)));
+    ZwFlushKey(key);
     ZwClose(key);
 }
 
@@ -305,6 +310,7 @@ void gma900_mark_value(const char *name, ULONG value)
     }
     RtlInitUnicodeString(&value_name, wide);
     ZwSetValueKey(key, &value_name, 0, REG_DWORD, &value, sizeof(value));
+    ZwFlushKey(key);
     ZwClose(key);
 }
 
@@ -490,7 +496,8 @@ NTSTATUS NTAPI DxgkDdiStartDevice(PVOID hAdapter,
         return STATUS_INVALID_PARAMETER;
     }
 
-    device->Interface = pDxgkInterface;
+    RtlCopyMemory(&device->Interface, pDxgkInterface,
+                  sizeof(device->Interface));
     device->DxgkDeviceHandle = pDxgkInterface->DeviceHandle;
     gma900_mark_stage("start-enter", 0);
 

@@ -178,11 +178,10 @@ static NTSTATUS gma900_hw_query_device_info(GMA900_DEVICE *device,
                                             DXGK_DEVICE_INFO *deviceInfo,
                                             ULONG *numberOfChildren)
 {
-    const DXGKRNL_INTERFACE *dxgkInterface = device->Interface;
+    const DXGKRNL_INTERFACE *dxgkInterface = &device->Interface;
     NTSTATUS status;
 
-    if (dxgkInterface == NULL ||
-        dxgkInterface->DxgkCbGetDeviceInformation == NULL) {
+    if (dxgkInterface->DxgkCbGetDeviceInformation == NULL) {
         DbgPrint("gma900: ERROR: DXGKRNL_INTERFACE has no "
                  "DxgkCbGetDeviceInformation\n");
         return STATUS_INVALID_PARAMETER;
