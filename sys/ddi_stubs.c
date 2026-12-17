@@ -159,6 +159,8 @@ typedef struct _GMA900_ALLOC {
     ULONG MdlOffset;
     ULONG pMdl;
     ULONG GttPage;       /* stolen_pages + OffsetInPages */
+    ULONG Va;            /* system VA of the MDL (mapped at MAP, PASSIVE) */
+    ULONG VaValid;
 } GMA900_ALLOC;
 
 #define GMA900_ALLOC_MAGIC 0x434F4C41u /* 'ALOC' */
@@ -990,6 +992,7 @@ _Static_assert(offsetof(GMA900_PRESENT_PACKET, SrcPatchSlot) == 0x70, "SrcPatchS
 _Static_assert(offsetof(GMA900_PRESENT_PACKET, DstPatchSlot) == 0x74, "DstPatchSlot offset");
 
 static ULONG gma900_present_seen;
+static GMA900_PRESENT_PACKET *gma900_last_pkt;
 static ULONG gma900_parg_dumped;
 static ULONG gma900_alist_dumped;
 
@@ -1031,8 +1034,7 @@ static void gma900_fill_rect(PUCHAR dst, ULONG dw, ULONG dh, ULONG dpitch,
     }
 }
 
-static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk,
-                                ULONG *alist, ULONG acount)
+static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk)
 {
     GMA900_ALLOC *src = NULL;
     GMA900_ALLOC *dst = NULL;
@@ -1040,59 +1042,41 @@ static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk
     ULONG i;
     PUCHAR gmadr;
 
-    if (device == NULL || device->GmadrBase == NULL || alist == NULL) {
+    if (device == NULL || device->GmadrBase == NULL) {
         return;
     }
-    if (gma900_alist_dumped == 0) {
-        char buf[180];
-        int bi = 0;
-        gma900_alist_dumped = 1;
-        bi += gma900_snprintf(buf + bi, sizeof(buf) - bi, "n=%u ",
-                              (unsigned)acount);
-        for (i = 0; i < acount && i < 4 && bi < 140; i++) {
-            ULONG *e = alist + i * 4;
-            int n = gma900_snprintf(buf + bi, sizeof(buf) - bi,
-                                    "[%u]h=%x f=%x pa=%x ", (unsigned)i,
-                                    (unsigned long)e[0], (unsigned long)e[1],
-                                    (unsigned long)e[2]);
-            if (n <= 0) break;
-            bi += n;
-        }
-        gma900_sticky_text("alist", buf);
-    }
-    for (i = 0; i < acount; i++) {
-        ULONG *e = alist + i * 4; /* DXGK_ALLOCATIONLIST x86 = 0x10 bytes:
-        * hDeviceSpecificAllocation(0), flags|SegmentId(4),
-        * PhysicalAddress(8, 8 bytes) */
-        GMA900_ALLOC *al = (GMA900_ALLOC *)(ULONG_PTR)e[0];
-        if (al == NULL || al->Magic != GMA900_ALLOC_MAGIC) {
+    /* preview.71: DxgkDdiPatch is no longer called for present submissions
+     * once the patch-location list is filled (preview.70 trace: present ->
+     * submitCommand -> dpc).  The blit now runs in SubmitCommand; the
+     * allocations come from our own tracked list (shadow and primary are both
+     * mapped in the GTT since preview.70). */
+    for (i = 0; i < gma900_alloc_count; i++) {
+        GMA900_ALLOC *al = gma900_allocs[i];
+        if (al == NULL || al->Magic != GMA900_ALLOC_MAGIC || !al->Mapped) {
             continue;
         }
-        if ((al->Type == 1 || al->Type == 4) && dst == NULL) {
-            dst = al;
-            /* preview.68: use OUR aperture placement (BuildPagingBuffer MAP)
-             * instead of the allocation-list PhysicalAddress: the latter is
-             * 0 for allocations that dxgmms1 keeps outside the segment. */
-            dstAddr = al->OffsetInPages << 12;
-            gma900_sticky("p-dst-type", al->Type);
-            gma900_sticky("p-dst-addr", dstAddr);
-            gma900_sticky("p-dst-alist-pa", e[2]);
-            gma900_sticky("p-dst-mapped", al->Mapped);
-            gma900_sticky("p-dst-pitch", al->Pitch);
-        } else if ((al->Type == 2 || al->Type == 3) && src == NULL) {
+        if (al->Type == 1 || al->Type == 4) {
+            dst = al; /* latest one wins */
+        } else if (al->Type == 2 || al->Type == 3) {
             src = al;
-            srcAddr = al->OffsetInPages << 12;
-            gma900_sticky("p-src-type", al->Type);
-            gma900_sticky("p-src-addr", srcAddr);
-            gma900_sticky("p-src-alist-pa", e[2]);
-            gma900_sticky("p-src-mapped", al->Mapped);
-            gma900_sticky("p-src-pitch", al->Pitch);
         }
-        gma900_sticky("p-al0-type", al->Type);
-        if (gma900_present_seen <= 2) {
-            gma900_trace_push(1, "p-al-type", al->Type);
-            gma900_trace_push(1, "p-al-addr", e[2]);
-        }
+    }
+    if (dst != NULL) {
+        dstAddr = dst->OffsetInPages << 12;
+        gma900_sticky("p-dst-type", dst->Type);
+        gma900_sticky("p-dst-addr", dstAddr);
+        gma900_sticky("p-dst-mapped", dst->Mapped);
+        gma900_sticky("p-dst-pitch", dst->Pitch);
+    }
+    if (src != NULL) {
+        srcAddr = src->OffsetInPages << 12;
+        gma900_sticky("p-src-type", src->Type);
+        gma900_sticky("p-src-addr", srcAddr);
+        gma900_sticky("p-src-mapped", src->Mapped);
+        gma900_sticky("p-src-pitch", src->Pitch);
+    }
+    if (gma900_alist_dumped == 0 && gma900_alloc_count != 0) {
+        gma900_alist_dumped = 1;
     }
     if (dst == NULL || dst->Pitch == 0 || dst->Width == 0 || dst->Height == 0) {
         gma900_sticky("present-nodst", pk->Flags);
@@ -1143,14 +1127,10 @@ static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk
              * (CPU-cache coherent with what cdd/win32k wrote), fall back to
              * the GTT/GMADR window only if there is no MDL. */
             PUCHAR srcPix = gmadr + device->StolenSize + srcAddr;
-            if (src->pMdl != 0) {
-                PMDL mdl = (PMDL)(ULONG_PTR)src->pMdl;
-                PUCHAR base = (PUCHAR)MmGetSystemAddressForMdlSafe(
-                    mdl, NormalPagePriority);
-                if (base != NULL) {
-                    srcPix = base + ((ULONG)src->MdlOffset << 12);
-                    gma900_sticky("src-mdl-ok", src->MdlOffset);
-                }
+            if (src->VaValid && src->Va != 0) {
+                srcPix = (PUCHAR)(ULONG_PTR)src->Va +
+                         ((ULONG)src->MdlOffset << 12);
+                gma900_sticky("src-mdl-ok", src->MdlOffset);
             }
             if (pk->SubRectCnt != 0) {
                 ULONG n = pk->SubRectCnt;
@@ -1224,9 +1204,8 @@ NTSTATUS NTAPI DxgkDdiPatch(PVOID hAdapter, PVOID pArg)
             pk = (GMA900_PRESENT_PACKET *)dma;
         }
         if (pk->Magic == GMA900_PRESENT_MAGIC) {
-            gma900_exec_present(device, pk,
-                                (ULONG *)(ULONG_PTR)a[0x30 / 4],
-                                a[0x34 / 4]);
+            gma900_exec_present(device, pk);
+            pk->Magic = 0;
         }
     }
     return STATUS_SUCCESS;
@@ -1318,6 +1297,16 @@ NTSTATUS NTAPI DxgkDdiSubmitCommand(PVOID hAdapter, PVOID pArg)
     fence = a[0x2C / 4];
     gma900_last_fence = fence;
     gma900_trace_push(1, "submitCommand", fence);
+    /* preview.71: the present blit runs here (DxgkDdiPatch is not called for
+     * present submissions any more once the patch-location list is filled). */
+    if (device != NULL && gma900_last_pkt != NULL) {
+        GMA900_PRESENT_PACKET *pk = gma900_last_pkt;
+        gma900_last_pkt = NULL;
+        if (pk->Magic == GMA900_PRESENT_MAGIC) {
+            gma900_exec_present(device, pk);
+            pk->Magic = 0;
+        }
+    }
     RtlZeroMemory(&notify, sizeof(notify));
     notify.InterruptType = 1; /* DXGK_INTERRUPT_DMA_COMPLETED */
     notify.u.DmaCompleted.SubmissionFenceId = fence; /* +0x08, not +0x04! */
@@ -1416,6 +1405,11 @@ static void gma900_paging_map(GMA900_DEVICE *device, ULONG *a, ULONG op)
         al->MdlOffset = mdlOffset;
         al->pMdl = (ULONG)(ULONG_PTR)pMdl;
         al->GttPage = gttPage;
+        {
+            PUCHAR va = (PUCHAR)MmGetSystemAddressForMdlSafe(pMdl, NormalPagePriority);
+            al->Va = (ULONG)(ULONG_PTR)va;
+            al->VaValid = (va != NULL);
+        }
         gma900_milestone(GMA900_MS_MAP_APERTURE);
         {
             static char maptext[190];
@@ -1668,6 +1662,7 @@ NTSTATUS NTAPI DxgkDdiPresent(PVOID hContext, PVOID pArg)
                 }
             }
             a[0] = (ULONG)(ULONG_PTR)((PUCHAR)pk + sizeof(*pk));
+            gma900_last_pkt = pk;
         }
     }
     /*
