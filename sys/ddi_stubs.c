@@ -460,9 +460,12 @@ NTSTATUS NTAPI DxgkDdiQueryAdapterInfo(PVOID hAdapter, PVOID pQueryAdapterInfo)
             *(unsigned long *)((char *)output + 0x14) = 64UL;
             *(unsigned long *)((char *)output + 0x18) = 3UL;
         }
-        /* preview.77: FlipCaps (0x34): FlipOnVSyncMmIo = bit 1 */
+        /* preview.94: DWM flip present needs MaxQueuedFlipOnVSync >= 1
+         * (+0x30) and FlipCaps (+0x34) = FlipOnVSyncWithNoWait (0x1) |
+         * FlipOnVSyncMmIo (0x2) | FlipImmediateMmIo (0x8). */
         if (output_size >= 0x38) {
-            *(unsigned long *)((char *)output + 0x34) = 2UL;
+            *(unsigned long *)((char *)output + 0x30) = 2UL;
+            *(unsigned long *)((char *)output + 0x34) = 0x0BUL;
         }
         /* ApertureSegmentCommitLimit (+0x0C): must be non-zero when an
          * aperture segment is reported - the size of that segment. */
@@ -1542,6 +1545,7 @@ NTSTATUS NTAPI DxgkDdiPatch(PVOID hAdapter, PVOID pArg)
     if (device != NULL) {
         gma900_run_pending(device);
     }
+    gma900_sticky("patch-ret", STATUS_SUCCESS);
     return STATUS_SUCCESS;
 }
 typedef VOID (NTAPI *GMA900_CB_NOTIFY_INTERRUPT)(HANDLE hAdapter, PVOID pData);
@@ -1623,6 +1627,7 @@ NTSTATUS NTAPI DxgkDdiSubmitCommand(PVOID hAdapter, PVOID pArg)
     GMA900_ABI_NOTIFY_DATA notify;
 
     if (a == NULL) {
+        gma900_sticky("submit-ret", STATUS_INVALID_PARAMETER);
         return STATUS_INVALID_PARAMETER;
     }
     /* DXGKARG_SUBMITCOMMAND x86: hDevice/hContext(0), DmaBufferSegmentId(4),
@@ -1643,6 +1648,7 @@ NTSTATUS NTAPI DxgkDdiSubmitCommand(PVOID hAdapter, PVOID pArg)
     notify.u.DmaCompleted.NodeOrdinal = 0;           /* +0x0C */
     notify.u.DmaCompleted.EngineOrdinal = 0;         /* +0x10 */
     gma900_notify_device(device, &notify);
+    gma900_sticky("submit-ret", STATUS_SUCCESS);
     return STATUS_SUCCESS;
 }
 
@@ -1977,6 +1983,7 @@ NTSTATUS NTAPI DxgkDdiPresent(PVOID hContext, PVOID pArg)
     UNREFERENCED_PARAMETER(hContext);
     gma900_milestone(GMA900_MS_PRESENT);
     if (a == NULL) {
+        gma900_sticky("present-ret", STATUS_INVALID_PARAMETER);
         return STATUS_INVALID_PARAMETER;
     }
     /*
@@ -2034,13 +2041,19 @@ NTSTATUS NTAPI DxgkDdiPresent(PVOID hContext, PVOID pArg)
             }
         }
         if (plist != NULL) {
-            if ((flags & 1 /* Blt */) && src_h != 0) need++;
+            /* preview.94: Flip (0x4) needs the same source patch slot as
+             * Blt (0x1). */
+            if (((flags & 1 /* Blt */) || (flags & 4 /* Flip */)) &&
+                src_h != 0) {
+                need++;
+            }
             if (dst_h != 0) need++;
         }
         if (pk == NULL || total > dmasize ||
             (plist != NULL && psize < need * 0x18)) {
             /* dxgkrnl flushes the current DMA buffer and calls us again */
             gma900_sticky("present-dma-full", total);
+            gma900_sticky("present-ret", STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER);
             return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
         }
         RtlZeroMemory(pk, sizeof(*pk));
@@ -2083,7 +2096,8 @@ NTSTATUS NTAPI DxgkDdiPresent(PVOID hContext, PVOID pArg)
          */
         if (plist != NULL && need != 0) {
             ULONG n = 0;
-            if ((flags & 1 /* Blt */) && src_h != 0) {
+            if (((flags & 1 /* Blt */) || (flags & 4 /* Flip */)) &&
+                src_h != 0) {
                 ULONG *pe = plist + n * 6;
                 pe[0] = 1;    /* AllocationIndex: DXGK_PRESENT_SOURCE_INDEX */
                 pe[1] = 1;    /* SlotId */
@@ -2111,6 +2125,7 @@ NTSTATUS NTAPI DxgkDdiPresent(PVOID hContext, PVOID pArg)
         gma900_sticky("patchlist-size", psize);
     }
     gma900_sticky("present-flags", flags);
+    gma900_sticky("present-ret", STATUS_SUCCESS);
     if (gma900_present_seen <= 2) {
         gma900_trace_push(1, "present-flags", flags);
         gma900_trace_push(1, "present-dst",

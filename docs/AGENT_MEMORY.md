@@ -19,6 +19,25 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.94 (Flip-present)**: KMD: `DRIVERCAPS.MaxQueuedFlipOnVSync = 2`
+  (+0x30), `FlipCaps = 0x0B` (FlipOnVSyncWithNoWait|FlipOnVSyncMmIo|
+  FlipImmediateMmIo); в `DxgkDdiPresent` для `Flags.Flip (0x4)` теперь тоже
+  выдаётся patch-location на DXGK_PRESENT_SOURCE_INDEX (1) (было 0 записей);
+  sticky `present-ret`/`patch-ret`/`submit-ret`.  UMD: лог `Present
+  flags=0x%x flipInt=%u srcAlloc=%x dstAlloc=%x hr=0x%lx`; **реализован
+  pfnTexBlt** (LockCb src/dst + копирование SrcRect→DstPoint с учётом Pitch
+  и bpp по формату; bpp: L8/A8=1, 16-бит=2, иначе 4) — **DDI stub вызовов
+  в логе 0**.
+  Итог прогона DWM на железе (Composition=1, uxsms restart, dwm_enable):
+  `Present flags=0x4 flipInt=1 dstAlloc=0 hr=0x80004005` **1022 раза**,
+  CreateDevice=1024/DestroyDevice=1023 (цикл продолжается — DWM всё ещё
+  сносит устройство после неудачного Flip-present).  KMD sticky последние:
+  present-ret=0x0, patch-ret=0x0, submit-ret=0x0, patchlist-n=2,
+  present-flags=0x1, src-arg-addr=0x0; exec-oob отсутствует.
+  Экран после теста возвращён в Basic: Composition=0 в HKLM и HKU, uxsms
+  stop/start, DwmIsCompositionEnabled=0.  Замечание: VNC-хост `windows7`
+  (172.18.0.11) — это НЕ тестовый ноутбук (<laptop-ip>), на нём другой
+  пользователь Docker.
 - **preview.93 (DWM дошёл до Present)**: добавлено логирование UMD с hr и
   аргументами (CreateResource flags/vidpn/surfcount, SetDisplayMode
   hRes/hAlloc/hr, Present hr src/dst alloc, FAILED-строки в Lock/Unlock/

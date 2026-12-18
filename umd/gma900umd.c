@@ -517,8 +517,10 @@ static HRESULT APIENTRY umd_Present(HANDLE h, CONST D3DDDIARG_PRESENT *p)
     pres.hContext = d->hContext;
     {
         HRESULT phr = d->cbs.pfnPresentCb(d->hRTDevice, &pres);
-        umd_log("Present hr=0x%lx srcAlloc=%x dstAlloc=%x", (unsigned long)phr,
-                (unsigned)pres.hSrcAllocation, (unsigned)pres.hDstAllocation);
+        umd_log("Present flags=0x%x flipInt=%u srcAlloc=%x dstAlloc=%x hr=0x%lx",
+                (unsigned)p->Flags.Value, (unsigned)p->FlipInterval,
+                (unsigned)pres.hSrcAllocation, (unsigned)pres.hDstAllocation,
+                (unsigned long)phr);
         return phr;
     }
 }
@@ -699,6 +701,88 @@ static HRESULT APIENTRY umd_IssueQuery(HANDLE h, CONST D3DDDIARG_ISSUEQUERY *p)
     if (p == NULL) {
         return E_INVALIDARG;
     }
+    return S_OK;
+}
+
+static UINT umd_bpp_of(ULONG fmt)
+{
+    switch (fmt) {
+    case 50: /* L8 */
+    case 28: /* A8 */
+        return 1;
+    case 51: /* A8L8 */
+    case 23: /* R5G6B5 */
+    case 24: /* X1R5G5B5 */
+    case 25: /* A1R5G5B5 */
+    case 26: /* A4R4G4B4 */
+    case 30: /* X4R4G4B4 */
+    case 80: /* D16 */
+        return 2;
+    default:
+        return 4;
+    }
+}
+
+static HRESULT APIENTRY umd_TexBlt(HANDLE h, CONST D3DDDIARG_TEXBLT *p)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_RESOURCE *src, *dst;
+    void *sd, *dd;
+    UINT bpp;
+    int sw, sh, y, x;
+
+    UMD_LOG_ONE("TexBlt");
+    if (d == NULL || p == NULL) {
+        umd_log_fail("TexBlt", E_INVALIDARG);
+        return E_INVALIDARG;
+    }
+    src = umd_res_find(p->hSrcResource);
+    dst = umd_res_find(p->hDstResource);
+    if (src == NULL || dst == NULL) {
+        umd_log("TexBlt FAILED hr=0x%lx src=%p dst=%p",
+                (unsigned long)E_INVALIDARG, (void *)p->hSrcResource,
+                (void *)p->hDstResource);
+        return E_INVALIDARG;
+    }
+    sd = umd_lock_alloc(d, src);
+    dd = umd_lock_alloc(d, dst);
+    if (sd == NULL || dd == NULL) {
+        umd_unlock_alloc(d, src);
+        umd_unlock_alloc(d, dst);
+        umd_log_fail("TexBlt", E_FAIL);
+        return E_FAIL;
+    }
+    bpp = umd_bpp_of(dst->Format != 0 ? dst->Format : src->Format);
+    sw = (int)(p->SrcRect.right - p->SrcRect.left);
+    sh = (int)(p->SrcRect.bottom - p->SrcRect.top);
+    for (y = 0; y < sh; y++) {
+        int sy = (int)p->SrcRect.top + y;
+        int ty = (int)p->DstPoint.y + y;
+        if (sy < 0 || sy >= (int)src->Height || ty < 0 ||
+            ty >= (int)dst->Height) {
+            continue;
+        }
+        for (x = 0; x < sw; x++) {
+            int sx = (int)p->SrcRect.left + x;
+            int tx = (int)p->DstPoint.x + x;
+            PUCHAR sp, dp;
+            if (sx < 0 || sx >= (int)src->Width || tx < 0 ||
+                tx >= (int)dst->Width) {
+                continue;
+            }
+            sp = (PUCHAR)sd + (UINT)sy * src->Pitch + (UINT)sx * bpp;
+            dp = (PUCHAR)dd + (UINT)ty * dst->Pitch + (UINT)tx * bpp;
+            if (bpp == 4) {
+                *(UINT *)dp = *(UINT *)sp;
+            } else if (bpp == 2) {
+                *(USHORT *)dp = *(USHORT *)sp;
+            } else {
+                *dp = *sp;
+            }
+        }
+    }
+    umd_unlock_alloc(d, src);
+    umd_unlock_alloc(d, dst);
     return S_OK;
 }
 
@@ -1185,6 +1269,7 @@ static HRESULT APIENTRY umd_CreateDevice(HANDLE hAdapter, D3DDDIARG_CREATEDEVICE
     f->pfnSetStreamSource = umd_SetStreamSource;
     f->pfnSetStreamSourceFreq = umd_SetStreamSourceFreq;
     f->pfnBlt = umd_Blt;
+    f->pfnTexBlt = umd_TexBlt;
     f->pfnColorFill = umd_ColorFill;
     f->pfnSetRenderTarget = umd_SetRenderTarget;
     f->pfnSetDepthStencil = umd_SetDepthStencil;
