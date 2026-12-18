@@ -685,8 +685,11 @@ static HRESULT APIENTRY umd_GetCaps(HANDLE hAdapter, D3DDDIARG_GETCAPS *p)
                   FORMATOP_CONVERT_TO_ARGB | FORMATOP_OFFSCREENPLAIN |
                   FORMATOP_SRGBREAD | FORMATOP_SRGBWRITE |
                   FORMATOP_MEMBEROFGROUP_ARGB, 0, 0, 0 },
-            { D3DDDIFMT_A8R8G8B8, FORMATOP_DISPLAYMODE |
-                  FORMATOP_3DACCELERATION |
+            /* preview.84: d3d9 locks out a driver that reports an alpha
+             * format with DISPLAYMODE or 3DACCELERATION
+             * ("***Driver disabled because it reported an alpha format with
+             * D3DFORMAT_OP_3DACCELERATION", d3d9 0x7541ba8c) */
+            { D3DDDIFMT_A8R8G8B8,
                   FORMATOP_SAME_FORMAT_UP_TO_ALPHA_RENDERTARGET |
                   FORMATOP_OFFSCREEN_RENDERTARGET |
                   FORMATOP_SAME_FORMAT_RENDERTARGET | FORMATOP_TEXTURE |

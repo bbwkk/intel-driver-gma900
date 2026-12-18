@@ -19,6 +19,18 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.84 (Stage 3A, седьмой шаг — снята блокировка HAL)**: в
+  `k_format_ops` у `D3DDDIFMT_A8R8G8B8` убраны `FORMATOP_DISPLAYMODE (0x400)`
+  и `FORMATOP_3DACCELERATION (0x800)` (теперь `0x0018e119`); `X8R8G8B8` остаётся
+  `0x0018ed19` (0x400|0x800), R5G6B5 `0x00006d19`, D24S8/D16 `0x000000c0`.
+  Причина: d3d9.dll (проверка 0x7541ba8c → 0x7545cede → 0x7545cfca, строка
+  `***Driver disabled because it reported an alpha format with
+  D3DFORMAT_OP_3DACCELERATION`) запрещает 0x800 (и 0x800 без 0x400) на
+  альфа-форматах A8R8G8B8(21)/A1R5G5B5(25). Остальные проверки CEnum::CEnum
+  наш D3DCAPS9 уже проходил.
+  Диагностика preview.83 подтвердила: `D3DKMTGetDisplayModeList` в ядре
+  возвращает `count=3` (1280x800/1024x768/800x600, fmt=21, rr=60, scanline=1,
+  orient=1) — `vidpn.c`/`gma900.sys` трогать не нужно.
 - **preview.83 (Stage 3A, шестой шаг, диагностика VidPN-режимов)**: на ноутбуке
   (preview.82) Direct3DCreate9Ex S_OK, GetAdapterIdentifier='gma900umd.dll', но
   GetDeviceCaps/CreateDeviceEx = 0x8876086A; `GetAdapterModeCount(X8R8G8B8)=0`.
