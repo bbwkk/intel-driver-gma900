@@ -7,6 +7,7 @@ static const gma900_pci_device k_devices[] = {
     {GMA900_PCI_DEVICE_915G, "Intel 915G/915GV/910GL (GMA 900)"},
     {GMA900_PCI_DEVICE_E7221, "Intel E7221 (GMA 900)"},
     {GMA900_PCI_DEVICE_915GM, "Intel 915GM/915GMS/910GML (GMA 900)"},
+    {GMA900_PCI_DEVICE_915G_2, "Intel 915G/915GV/910GL (GMA 900)"},
 };
 
 static char ascii_upper(char c)

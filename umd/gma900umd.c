@@ -24,10 +24,23 @@
 
 #define UMD_LOG_FILE "C:\\Users\\Public\\gma900umd.log"
 
-static void umd_log(const char *fmt, ...)
+static int umd_log_enabled(void)
+{
+    static int state = -1;
+    if (state < 0) {
+        DWORD attr = GetFileAttributesA("C:\\Users\\Public\\gma900umd.debug");
+        state = (attr != INVALID_FILE_ATTRIBUTES) ? 1 : 0;
+    }
+    return state;
+}
+
+void umd_log(const char *fmt, ...)
 {
     char buf[512];
     va_list ap;
+    if (!umd_log_enabled()) {
+        return;
+    }
     va_start(ap, fmt);
     _vsnprintf(buf, sizeof(buf) - 1, fmt, ap);
     va_end(ap);

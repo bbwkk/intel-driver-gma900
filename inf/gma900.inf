@@ -46,7 +46,7 @@ Provider    = %ProviderString%
 ; Windows requires a four-part version here; the project version is 1.3.0-preview
 ; (SemVer, see VERSION) and the INF adds the mandatory trailing .0.
 ; inf/inf_lint.py enforces the match.
-DriverVer   = 12/17/2026,8.15.103.87
+DriverVer   = 12/17/2026,8.15.1.0
 ; The catalogue is produced by the signing step.  An INF that names a missing
 ; .cat makes driver package validation fail, so it stays commented out for the
 ; unsigned Stage 1 package.  Uncomment together with gma900.cat when signing.
@@ -54,6 +54,7 @@ DriverVer   = 12/17/2026,8.15.103.87
 
 [DestinationDirs]
 DefaultDestDir = 12
+Gma900.Sys32 = 11
 
 [SourceDisksNames]
 1 = %DiskName%,,,""
@@ -73,6 +74,7 @@ gma900umd.dll = 1,,
 %GMA900.DeviceDesc%  = GMA900_Install, PCI\VEN_8086&DEV_2592
 %GMA900.DeviceDesc%  = GMA900_Install, PCI\VEN_8086&DEV_2582
 %GMA900.DeviceDesc%  = GMA900_Install, PCI\VEN_8086&DEV_258A
+%GMA900.DeviceDesc%  = GMA900_Install, PCI\VEN_8086&DEV_2782
 ; QEMU pci-testdev: VM bring-up only (the driver uses its simulated register
 ; file for this ID instead of touching the BARs).
 %GMA900.DeviceDesc%  = GMA900_Install, PCI\VEN_1B36&DEV_0005
@@ -83,6 +85,7 @@ gma900umd.dll = 1,,
 %GMA900.DeviceDesc%  = GMA900_Install, PCI\VEN_8086&DEV_2592
 %GMA900.DeviceDesc%  = GMA900_Install, PCI\VEN_8086&DEV_2582
 %GMA900.DeviceDesc%  = GMA900_Install, PCI\VEN_8086&DEV_258A
+%GMA900.DeviceDesc%  = GMA900_Install, PCI\VEN_8086&DEV_2782
 %GMA900.DeviceDesc%  = GMA900_Install, PCI\VEN_1B36&DEV_0005
 %GMA900.DeviceDesc%  = GMA900_Install, PCI\VEN_1234&DEV_1111
 
@@ -90,23 +93,27 @@ gma900umd.dll = 1,,
 ; Install section
 ; ---------------------------------------------------------------------------
 [GMA900_Install]
-CopyFiles = Gma900.CopyFiles
+CopyFiles = Gma900.CopyFiles, Gma900.Sys32
 AddReg = GMA900_AddReg
 
 [GMA900_AddReg]
 ; dxgkrnl REQUIRES UserModeDriverName under the adapter's driver key: it
 ; queries it with RTL_QUERY_REGISTRY_REQUIRED while initialising the adapter
-; (dxgkrnl.sys FUN_00065bcc) and fails the start when it is missing.  There
-; is no 3D/DWM user-mode driver of our own yet, so point at the Microsoft
-; Canonical Display Driver that ships with Windows 7.
-HKR,,UserModeDriverName,%REG_MULTI_SZ%,cdd.dll
+; (dxgkrnl.sys FUN_00065bcc) and fails the start when it is missing.
+; v0.1.0: our D3D9Ex UMD (gma900umd.dll, copied to System32 by Gma900.Sys32)
+; is the single entry.  Do NOT add cdd.dll as a second string - Windows 7
+; treats the second entry as the D3D10 UMD.
+HKR,,UserModeDriverName,%REG_MULTI_SZ%,"gma900umd.dll"
+HKR,,InstalledDisplayDrivers,%REG_MULTI_SZ%,"gma900umd"
 
 [GMA900_Install.Services]
 AddService = gma900, 0x00000002, Gma900.Service
 
 [Gma900.CopyFiles]
 gma900.sys,,,0
-; preview.78: D3D9Ex user-mode driver (not registered as UserModeDriverName yet)
+
+[Gma900.Sys32]
+; D3D9Ex user-mode display driver, loaded by dxgkrnl from System32
 gma900umd.dll,,,0
 
 [Gma900.Service]

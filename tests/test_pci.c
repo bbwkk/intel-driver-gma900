@@ -13,7 +13,7 @@ TEST_CASE(test_pci_supported_family)
     const gma900_pci_device *devices = gma900_pci_supported(&count);
 
     CHECK(devices != NULL);
-    CHECK_EQ_U32((uint32_t)count, 3u);
+    CHECK_EQ_U32((uint32_t)count, 4u);
 
     /* Function 0 of every GMA 900 variant is supported. */
     CHECK(gma900_pci_is_supported(GMA900_PCI_VENDOR_INTEL,
@@ -22,6 +22,8 @@ TEST_CASE(test_pci_supported_family)
                                   GMA900_PCI_DEVICE_915G));
     CHECK(gma900_pci_is_supported(GMA900_PCI_VENDOR_INTEL,
                                   GMA900_PCI_DEVICE_E7221));
+    CHECK(gma900_pci_is_supported(GMA900_PCI_VENDOR_INTEL,
+                                  GMA900_PCI_DEVICE_915G_2));
 
     /* Only Intel, and only this display core. */
     CHECK(!gma900_pci_is_supported(0x1234u, GMA900_PCI_DEVICE_915GM));

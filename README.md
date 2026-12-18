@@ -1,314 +1,157 @@
 <div align="center">
-  <img src="docs/assets/logo.svg" width="96" height="96" alt="Intel GMA 900">
-  <h1>gma900</h1>
-  <p><em>WDDM 1.1 display driver for Intel GMA 900 · Windows 7 x86</em></p>
 
-  [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
-  [![Platform](https://img.shields.io/badge/platform-Windows%207%20x86-0078d4?style=flat-square)](#supported-hardware)
-  [![WDDM](https://img.shields.io/badge/WDDM-1.1-2b6cb0?style=flat-square)](#why-wddm-11-and-not-kmdod)
-  [![Stage](https://img.shields.io/badge/stage-1%20of%203-718096?style=flat-square)](#status)
-  [![Release](https://img.shields.io/github/v/release/bbwkk/intel-driver-gma900?style=flat-square)](https://github.com/bbwkk/intel-driver-gma900/releases)
+# gma900
 
-  [Features](#features) · [Build](#quick-start) · [Install](#installing-on-the-target-machine) · [Diagnostics](#diagnostics) · [Architecture](#architecture) · [Docs](#documentation)
+**Open-source WDDM 1.1 display driver for the Intel GMA 900 — Windows 7 x86**
 
-  **English** · [Русский](README.ru.md)
+[![Windows 7 x86](https://img.shields.io/badge/Windows%207-x86-0078d4?style=flat-square)](#supported-hardware)
+[![WDDM 1.1](https://img.shields.io/badge/WDDM-1.1-2b6cb0?style=flat-square)](#architecture)
+[![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
+[![Release](https://img.shields.io/badge/release-v0.1.0-informational?style=flat-square)](../../releases)
+
 </div>
 
-Display driver for the integrated **Intel GMA 900** graphics (Gen 3.0
-"Alviso", 915G / 915GM / 910GL / 910GML and the E7221 server chipset) on
-Windows 7 x86. Development happens on Linux: the platform-independent logic
-and the unit tests are built natively with ASan/UBSan, the kernel driver is
-cross-compiled with MinGW-w64.
+The Intel GMA 900 (Gen 3 "Alviso", 2005) never received a Windows 7 WDDM 1.1
+driver from Intel — the official support stopped at XPDM (Windows XP display
+model). This project is a from-scratch WDDM 1.1 display miniport plus a
+D3D9Ex user-mode display driver for 32-bit Windows 7, developed on Linux with
+MinGW-w64 and tested on a real Acer Aspire 1640 laptop (915GM, 8086:2592).
 
-> The project is not tied to one machine: it supports the whole GMA 900
-> family. The Acer Aspire 1640 laptop is only the reference machine used for
-> testing on real hardware.
-
-> [!WARNING]
-> **1.3.0-preview** opens the ABI gate: `DriverEntry` calls `DxgkInitialize()`
-> and hands dxgkrnl the full DDI table. The WDDM 1.1 structures are verified
-> against the official WDK 10.0.26100 headers, but the DDIs themselves are
-> Stage 1 stubs — the first start can hang or blue-screen the machine. Safe
-> Mode + "Last Known Good Configuration" must be available before installing.
-> The stable 1.2.x package keeps the gate closed and cannot blue-screen.
-> See [docs/WDDM_ABI.md](docs/WDDM_ABI.md).
+The project is not tied to one machine: the whole GMA 900 family is supported.
+The Aspire 1640 is only the reference test machine.
 
 ## Supported hardware
 
-| PCI ID (function 0) | Chipsets | Notes |
-| --- | --- | --- |
-| `PCI\VEN_8086&DEV_2592` | mobile 915GM / 915GMS / 910GML | LVDS + VGA, second function `DEV_2792` is not bound |
-| `PCI\VEN_8086&DEV_2582` | desktop 915G / 915GV / 910GL | VGA / DVI via SDVO |
-| `PCI\VEN_8086&DEV_258A` | server E7221 | same display block |
-
-The device ID list comes from `INTEL_I915G_IDS` / `INTEL_I915GM_IDS` in the
-Linux kernel and lives in [core/pci.h](core/pci.h). The INF linter reads it
-from there, so `.inf` and code cannot drift apart.
-
-## Features
-
-- **One driver for the whole GMA 900 family** — a shared ID list, no
-  `SUBSYS`-specific entries in the INF.
-- **Isolated logic** — register access, BAR validation and display state
-  parsing live in `core/` (plain C11, no OS dependency); the kernel only
-  forwards MMIO through `core/hal.h`.
-- **Testable without hardware** — a 512 KiB mock MMIO with an access log,
-  BIOS fixtures for 1280×800 LVDS and 1024×768 VGA, 152 assertions under
-  ASan/UBSan.
-- **Verified register addresses** — 43 constants from `core/regs.h` are
-  machine-checked against the i915 excerpts on every build.
-- **Safe resource validation** — BAR0 = 512 KiB MMIO, BAR1 = 8 bytes I/O,
-  BAR2 = 256 MiB GMADR, BAR3 = 256 KiB GTT; type, size, alignment, overlaps
-  and "window above 4 GiB on a 32-bit OS" are all checked.
-- **On-target diagnostics** — `gma900-diag.exe` plus `.bat` scripts for
-  install, removal and log collection (including BugCheck and `DbgPrint`).
-- **INF linter** — validates package structure, ClassGUID, hardware IDs, the
-  service section and the ban on binding the legacy `DEV_2792` function.
-
-## Status
-
-| Stage | Scope | State |
-| --- | --- | --- |
-| 1 | Project skeleton, mock tests, minimal WDDM driver, INF, packaging | Done; ABI verified against WDK 10.0.26100; 1.3.0-preview opens the gate |
-| 2 | GMBUS/EDID, DPLL, native modesetting, VidPN | Not started |
-| 3 | S3/S4, hardware cursor, output optimisation | Not started |
-
-The detailed checklist, design decisions and the next step are in
-[STATE.md](STATE.md).
-
-## Quick start
-
-You need Linux x86_64, `bash`, `python3`, a compiler with ASan/UBSan and
-MinGW-w64:
-
-```sh
-# Debian / Ubuntu
-sudo apt-get install build-essential gcc-mingw-w64-i686 gcc-mingw-w64-x86-64 \
-                     osslsigncode python3
-
-# if there is no compiler and no root (e.g. inside a CI sandbox)
-./scripts/bootstrap_toolchain.sh
-
-# the mandatory verification loop
-./scripts/build_and_test.sh
-```
-
-The script builds the tests, cross-compiles the driver for x86 and x64,
-link-checks the ABI variant, verifies the register map, lints the INF and
-packages `dist/`:
-
-```text
-dist/
-├── gma900.sys              WDDM 1.1 miniport, Windows 7 x86
-├── gma900.inf              installation file
-├── gma900-diag.exe         on-target diagnostics
-├── install.bat             install (as Administrator)
-├── uninstall.bat           removal
-├── collect-logs.bat        logs and BugCheck collection
-├── gma900-wddm-1.1.4.tar.gz
-└── README-INSTALL.txt
-```
-
-> [!NOTE]
-> Versions follow [SemVer](https://semver.org/) `MAJOR.MINOR.PATCH` (file
-> `VERSION`). Windows requires a four-part driver version, so the INF carries
-> the same version with a trailing `.0` (`1.1.0` → `1.1.0.0`); the INF linter
-> enforces that match.
-
-### Verification loop
-
-| Step | What is checked |
+| PCI ID (function 0) | Chipsets |
 | --- | --- |
-| Unit tests | `core/` + mock MMIO under ASan/UBSan, 152 assertions |
-| x86 cross-build | driver, PE native subsystem, `-Wall -Wextra -Werror` |
-| x64 cross-build | type portability, `uintptr_t`/`SIZE_T` |
-| ABI variant | `GMA900_WDDM_ABI_CONFIRMED=1` links against `dxgkrnl` |
-| Registers | 43 constants of `core/regs.h` vs `docs/reference/i915_regs_gen3.h` |
-| INF | `inf/inf_lint.py --strict` |
-| Packaging | `dist/` + `sha256sums.txt` + archive |
+| `8086:2592` | mobile 915GM / 915GMS / 910GML (reference machine) |
+| `8086:2582` | desktop 915G / 915GV / 910GL |
+| `8086:258A` | server E7221 |
+| `8086:2782` | desktop 915G / 915GV / 910GL (second device ID) |
 
-## Installing on the target machine
+> **PCI function 1 (`8086:2792`) is intentionally not bound.** It is a legacy
+> XPDM artefact; under WDDM both the LVDS panel and the VGA output are driven
+> through function 0. Binding it would make two driver instances claim
+> overlapping BAR2/GMADR apertures.
 
-Step-by-step instructions with the exact Russian UI labels:
-[docs/INSTALL-ru.md](docs/INSTALL-ru.md).
+The ID list lives in [core/pci.h](core/pci.h) and is the single source of
+truth for both the code and the INF (the INF linter cross-checks it).
 
-1. Copy the contents of `dist/` (or the release archive) to a writable folder
-   on a GMA 900 machine (the reference is the Acer Aspire 1640); a read-only
-   USB stick will not work.
-2. Right-click `install.bat` → **"Run as administrator"**. It enables
-   `TESTSIGNING`, trusts the test certificate when shipped, stages the package
-   (`pnputil -a gma900.inf`) and runs `gma900-bind.exe`, which forces the
-   package onto the adapter (`UpdateDriverForPlugAndPlayDevices` with
-   `INSTALLFLAG_FORCE`, the same API as `devcon update`). Confirm the
-   "install this driver software anyway" prompt.
-3. Reboot.
-4. Install the staged driver from Device Manager: **Display adapters →
-   Intel... → Update driver → Browse my computer → Let me pick → Have Disk →
-   `gma900.inf` → "Intel GMA 900 ..." → "Install this driver software
-   anyway"**.
-5. Reboot and run `collect-logs.bat` (as Administrator).
+## What works in v0.1.0
 
-The same manually:
+- **Native 1280×800 LVDS display** on the 915GM panel, 32 bpp, hardware
+  cursor 64×64 ARGB, and scaled modes 1024×768 / 800×600 via the panel fitter
+  (PFIT). The display path is 1:1 pixel mapping at the native mode.
+- **WDDM 1.1 miniport** (`gma900.sys`): full DDI table, GTT aperture paging
+  (`BuildPagingBuffer` MAP/UNMAP_APERTURE_SEGMENT), `Present` with all dirty
+  subrects (variable-length packet, SPSC ring between Present and
+  SubmitCommand), fast `rep movsl` blits, hardware `GetScanLine`, a VSync
+  interrupt handler skeleton, and a 16 KiB physically contiguous cursor buffer.
+- **D3D9Ex user-mode driver bring-up** (`gma900umd.dll`): `OpenAdapter`,
+  D3D9Ex `D3DCAPS9` (PS 2.0 / VS 2.0, MaxTex 2048), `FORMATOP` table,
+  all 121 `D3DDDI_DEVICEFUNCS` slots populated, software `Clear`, `ColorFill`,
+  `Blt`, `Lock`/`Unlock`, resource create/open/destroy through the runtime
+  callbacks. `Direct3DCreate9Ex → CreateDeviceEx → Clear → PresentEx` returns
+  `S_OK` on the real hardware (`done 20 presents`).
 
-```cmd
-bcdedit /set testsigning on
-certutil -addstore Root gma900-test.crt
-certutil -addstore TrustedPublisher gma900-test.crt
-pnputil -a gma900.inf
-```
+### Known limitations (v0.1.0)
 
-> [!IMPORTANT]
-> Update the adapter under **Display adapters** ("Standard VGA Graphics
-> Adapter"). The separate **"Video Controller"** device with a yellow mark is
-> PCI function 1 (`DEV_2792`) — a legacy XPDM output that this driver
-> intentionally does not bind. Leave it disabled or hidden; it does not affect
-> the display. Pointing the wizard at it only produces "no drivers found".
+- **No Windows Aero / DWM composition yet** — the desktop runs in the Basic
+  theme; the D3D9Ex device is created and presents, but the software
+  rasterizer for `DrawPrimitive*` (needed by milcore/DWM) is not implemented.
+- **No hardware 3D / 2D engine use yet** — no Ring Buffer (`PRB0`), no
+  `XY_SRC_COPY_BLT` / `XY_COLOR_BLT`, no PS 2.0 pipeline. Blits are CPU
+  `rep movsl` into the write-combined BAR2 aperture.
+- **No S3/S4 sleep-resume**, no DPMS.
+- **External VGA output / EDID** are not driven (the VGA child is reported but
+  not enabled); only the internal LVDS panel is active.
+- No 3D acceleration beyond the software fallback path.
 
-> [!WARNING]
-> `pnputil -i -a gma900.inf` cannot install this package. The driver is
-> **unsigned**, and Windows ranks an unsigned package below the signed in-box
-> "Standard VGA" driver, so the automatic device install picks the Microsoft
-> driver instead. Staging (`pnputil -a`) succeeds — binding the driver must be
-> done explicitly from Device Manager ("Have Disk"), which is the step above.
->
-> The INF deliberately carries no `CatalogFile` line while the package is
-> unsigned: naming a missing `.cat` makes the signature check fail. Signing
-> the package with a test certificate (`scripts/gen_cert.sh`,
-> `scripts/sign.sh`) removes the warning and the rank penalty.
-
-Removal is `uninstall.bat` (as Administrator): it deletes the `oem*.inf`
-package containing `gma900.sys` and the `gma900` service. The rollback is
-also documented in `dist/README-INSTALL.txt`.
-
-## Diagnostics
-
-- `gma900-diag.exe` — adapter and hardware ID, bound driver and its version,
-  device problem code, presence and build time of `gma900.sys`, service
-  configuration and the current mode (1280×800 is expected on the reference
-  machine).
-- the driver also leaves a breadcrumb in its service key on every start
-  (`Gma900DriverEntryRan`, `Gma900BuildStage`, `Gma900InterfaceVersion`), which
-  `gma900-diag.exe` prints under `[driver entry marker]` — proof that the image
-  loaded and `DriverEntry` ran, without any debugger;
-- `gma900-report.exe` — **one click**: runs `gma900-diag.exe`, collects the same
-  data as `collect-logs.bat` and packs it into
-  `gma900-report-YYYYMMDD-HHMMSS.zip` next to itself (send that one file).
-- `collect-logs.bat` — writes `systeminfo`, `bcdedit`, BugCheck events
-  (Event ID 1001), `pnputil`, `driverquery`, the service configuration and
-  the diag output into a timestamped folder. Put `dbgview.exe` (Sysinternals)
-  next to it to also capture the driver's `DbgPrint` log (`gma900: ...`).
-- Collected logs go to [logs/](logs/README.txt): a regression test is written
-  from them first, then the fix.
-
-> [!NOTE]
-> GPU registers are not accessible from user mode: MMIO is privileged. The
-> register snapshot is therefore printed by the driver itself through
-> `DbgPrint`, while `gma900-diag.exe` reports the installation state and the
-> current display mode.
+See [ROADMAP.md](ROADMAP.md) for the plan up to v1.0.0 and
+[CHANGELOG.md](CHANGELOG.md) for the history.
 
 ## Architecture
 
-```text
-                    ┌──────────────────────────────┐
-   Windows 7        │  sys/  (WDDM 1.1 miniport)   │
-   dxgkrnl ───────► │  driver.c · hw.c · vidpn.c   │
-                    │         │  gma900_hal        │
-                    └─────────┼────────────────────┘
-                              │ MMIO / delay / log
-                    ┌─────────▼────────────────────┐
-                    │  core/  (C11, no OS deps)    │
-                    │  regs · bar · display · pci  │
-                    └─────────▲────────────────────┘
-                              │ the same HAL
-                    ┌─────────┴────────────────────┐
-                    │  tests/  mock MMIO 512 KiB   │
-                    │  access log, fixtures, ASan  │
-                    └──────────────────────────────┘
+```
+gma900.sys      WDDM 1.1 kernel-mode display miniport (Windows 7 x86)
+gma900umd.dll   D3D9Ex user-mode display driver (System32)
+core/           platform-independent logic (registers, BAR validation, display
+                state parsing) — plain C11, unit-tested under ASan/UBSan
+inf/            driver installation file + INF linter
+tools/          diagnostics (gma900-diag.exe), UMD smoke test, D3D9Ex test
+docs/           technical notes (WDDM ABI, register reference, install guide)
 ```
 
-- **HAL** — the single entry point to the hardware: `read32`/`write32`/
-  `delay_us`/`log`. In the kernel these are volatile MMIO loads/stores and
-  `KeStallExecutionProcessor`; in tests a software simulator. (The WDK's
-  `READ_REGISTER_ULONG` is a macro on x86 and Windows 7's ntoskrnl does not
-  export it — importing it makes the driver fail to load with error 127.)
-- **Registers** — byte offsets taken strictly from `i915_reg.h`; every block
-  names its source `#define` in a comment. No "approximately like this"
-  addresses.
-- **BAR** — the `BAR0/BAR1/BAR2/BAR3` layout is validated before the first
-  hardware access; on mismatch the driver refuses to start instead of
-  guessing.
-- **VidPN (Stage 1)** — the BIOS mode is passed through: the driver only
-  reads the state and reports two outputs (LVDS and VGA) without
-  reprogramming anything.
+Key technical decisions (see [docs/AGENT_MEMORY.md](docs/AGENT_MEMORY.md) for
+the full evidence-backed log):
 
-### Why WDDM 1.1 and not KMDOD
+- **Intel 915GM erratum #28**: `PIPESRC`/`PFIT_CONTROL` must only change while
+  pipe B and plane B are disabled (plane off + arming write to `DSPBADDR`,
+  pipe off, 20 ms, `PIPESRC_B = ((w-1)<<16)|(h-1)`, PFIT ratios reset, pipe on).
+  `DPLL_B`, `LVDS` and the `HTOTAL..VSYNC` timings are never touched.
+- The 915GM cursor reads a **physical** address from `CURBBASE` (Gen3
+  `cursor_needs_physical`); the cursor buffer is 16 KiB physically contiguous
+  (`MmAllocateContiguousMemory`) and flushed with `clflush`/`mfence`.
+- The BIOS already programs the pipe for native 1280×800 (HTotal 1408, VTotal
+  816); a 1024×768 source is scaled by the enabled panel fitter.
+- The `DXGKARGCB_NOTIFY_INTERRUPT_DATA` union is at `+0x08` on x86
+  (`CrtcVsync.PhysicalAddress` at `+0x10`), verified with static asserts.
+- D3D9Ex UMD `D3DCAPS9` rules that are easy to get wrong: `A8R8G8B8` must not
+  claim `FORMATOP_DISPLAYMODE | 3DACCELERATION`; `PrimitiveMiscCaps` needs the
+  `0x2000` bit (and not `0x4`).
 
-KMDOD (`DxgkInitializeDisplayOnlyDriver`) appeared in Windows 8 only and will
-not load on Windows 7. Windows 7 needs the WDDM 1.0/1.1 interface
-(`DXGKDDI_INTERFACE_VERSION_WIN7`, `0x2005`), which is what this driver
-implements.
+## Installing on the target machine
 
-## Repository layout
+The installation is a single step — no manual registry edits:
 
-```text
-core/                platform independent logic (C11, no OS)
-  hal.h              MMIO / delay / log interface
-  regs.h             i915GM (Gen 3) register map with sources
-  pci.h/.c           GMA 900 family device IDs
-  bar.h/.c           PCI BAR decoding and validation
-  display.h/.c       snapshot of the display state left by the BIOS
-  format.h/.c        tiny snprintf for the kernel and tests
-sys/                 Windows kernel driver (MinGW-w64)
-  driver.c           DriverEntry and device lifecycle
-  hw.c               resources → BAR, mapping, HAL over port I/O
-  vidpn.c            Stage 1 VidPN stubs
-  wddm_compat.h      reconstructed WDDM 1.1 (ABI unverified)
-  support.c          memset/memcpy/memmove for the -nostdlib build
-  imports/*.def      ntoskrnl/dxgkrnl import libraries
-inf/                 INF + linter
-tests/               native tests and mock MMIO
-tools/               gma900_diag.c — Windows diagnostics
-docs/                WDDM_ABI.md, reference/ (i915 excerpts), assets/
-logs/                drop BSOD/DbgView logs here
-scripts/             build, signing, certificate, toolchain bootstrap, windows/*.bat
+1. Copy the release archive contents to a writable folder on the target
+   machine.
+2. In Device Manager → **Display adapters** → the GMA 900 device →
+   *Update driver* → *Browse my computer* → *Let me pick* → *Have Disk* →
+   `gma900.inf`, then reboot.
+   (A signed test build with `gma900.cat` can be staged with
+   `pnputil -a gma900.inf` or `install.bat`; the unsigned package is rejected
+   by `pnputil` because it has no Authenticode-signed catalog.)
+
+The INF copies `gma900umd.dll` to `Windows\System32` and writes
+`UserModeDriverName = "gma900umd.dll"` and `InstalledDisplayDrivers =
+"gma900umd"` into the adapter's driver key.
+
+The driver is unsigned (test build). For a signed test build enable test
+signing (`bcdedit /set testsigning on`) and import `gma900-test.crt` into
+Trusted Root and Trusted Publishers. Details: [docs/INSTALL.txt](docs/INSTALL.txt).
+
+Diagnostics: create `C:\Users\Public\gma900umd.debug` to enable the UMD log
+(`C:\Users\Public\gma900umd.log`); set DWORD `Gma900DebugTrace = 1` in
+`HKLM\SYSTEM\CurrentControlSet\Services\gma900` to enable the KMD trace
+(`Gma900Trace` / `Gma900Milestones` / `Gma900Sticky` / `Gma900Regs`).
+
+## Building from source
+
+Linux x86_64 with `bash`, `python3`, GCC (ASan/UBSan for the tests) and
+MinGW-w64:
+
+```sh
+sudo apt-get install build-essential gcc-mingw-w64-i686 gcc-mingw-w64-x86-64 python3
+
+# unit tests + x86/x64 cross builds + register check + INF lint + dist/
+./scripts/build_and_test.sh      # -> BUILD AND TEST OK
+
+# public release archive: dist/gma900-wddm-v0.1.0-win7-x86.zip
+./scripts/package_release.sh
 ```
 
-## Tests
-
-```text
-$ ./scripts/build_and_test.sh
-==> unit tests (ASan + UBSan)
-    152 assertions, 0 failures
-==> cross compile kernel driver (x86, Win7)
-==> cross compile kernel driver (x64, portability check)
-==> cross compile ABI-confirmed variant (x86, compile/link check only)
-==> register map cross-check
-    43 constants verified, 0 mismatch(es), 0 skipped
-==> INF lint
-gma900.inf: OK (0 warning(s))
-BUILD AND TEST OK
-```
+The UMD build needs the WDK 7.1 `d3dumddi.h` extracted into
+`.toolchain/umdinc/` (`d3dumddi.h d3dukmdt.h d3dkmdt.h d3dkmddi.h d3dkmthk.h
+d3d9types.h d3d9caps.h dxgiddi.h wmidata.h`); without it `build_and_test.sh`
+skips `gma900umd.dll` with a warning.
 
 ## Documentation
 
-- [STATE.md](STATE.md) — status, design decisions, limitations, next step.
-- [docs/WDDM_ABI.md](docs/WDDM_ABI.md) — what to verify against the WDK
-  before enabling real driver start-up.
-- [docs/reference/NOTES.md](docs/reference/NOTES.md) — provenance and sha256
-  of the i915 reference excerpts.
-
-## Limitations
-
-- The WDDM 1.1 structures are now verified against Microsoft's official WDK
-  10.0.26100 headers (the WDK NuGet package), and the layout is asserted at
-  compile time; the ABI gate stays on until the first gate-enabled run is
-  tested on hardware.
-- Only a subset of DDIs is registered: `CreateDevice`, `Present`, `Render`,
-  `BuildPagingBuffer`, `SetPowerState` are Stage 2–3.
-- EDID is not read yet (GMBUS is Stage 2), so VidPN does not enumerate modes.
-- The first installation attempt on the reference laptop showed that
-  `pnputil -i -a` cannot install this unsigned package unattended; the driver
-  is staged correctly and must be bound from Device Manager. Installing it
-  should then report code 10 because of the Stage 1 gate — that is expected.
-
-The project is distributed under the MIT licence — see [LICENSE](LICENSE).
+- [ROADMAP.md](ROADMAP.md) — stages up to v1.0.0
+- [CHANGELOG.md](CHANGELOG.md) — release history
+- [docs/RELEASE_v0.1.0.md](docs/RELEASE_v0.1.0.md) — release notes
+- [docs/INSTALL.txt](docs/INSTALL.txt) — installation details
+- [docs/WDDM_ABI.md](docs/WDDM_ABI.md) — WDDM 1.1 ABI notes
+- [docs/AGENT_MEMORY.md](docs/AGENT_MEMORY.md) — evidence-backed engineering log
+- [docs/reference/](docs/reference/) — i915 / datasheet excerpts used as reference

@@ -7,6 +7,7 @@
  *   0x2582  desktop 915G / 915GV / 910GL
  *   0x258A  server E7221 (GMA 900)
  *   0x2592  mobile 915GM / 915GMS / 910GML
+ *   0x2782  desktop 915G / 915GV / 910GL (second device ID)
  *
  * 0x2792 is the *second* PCI function of the mobile parts.  It is a legacy
  * artifact used by XPDM; under WDDM both the LVDS panel and the VGA output are
@@ -28,6 +29,7 @@
 #define GMA900_PCI_DEVICE_915G 0x2582u   /* 915G/915GV/910GL, E7221 sibling below */
 #define GMA900_PCI_DEVICE_E7221 0x258Au  /* E7221 server chipset */
 #define GMA900_PCI_DEVICE_915GM 0x2592u  /* 915GM/915GMS/910GML, function 0 */
+#define GMA900_PCI_DEVICE_915G_2 0x2782u  /* 915G/915GV/910GL, second device ID */
 #define GMA900_PCI_DEVICE_915GM_FUNCTION1 0x2792u /* legacy function 1 */
 
 /*

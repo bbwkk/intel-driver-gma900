@@ -91,6 +91,39 @@ static void gma900_record_entry_marker(PUNICODE_STRING registry_path)
     }
 }
 
+/* preview.88 / v0.1.0: the periodic registry dump (Gma900Trace/Milestones/
+ * Sticky/Regs) runs only when the service key has Gma900DebugTrace != 0
+ * (default 0 in release). */
+ULONG gma900_debug_trace;
+
+static void gma900_read_debug_flag(void)
+{
+    OBJECT_ATTRIBUTES attributes;
+    UNICODE_STRING value_name;
+    HANDLE key = NULL;
+    UCHAR buf[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + 16];
+    PKEY_VALUE_PARTIAL_INFORMATION info =
+        (PKEY_VALUE_PARTIAL_INFORMATION)buf;
+    ULONG len = 0;
+
+    if (!gma900_service_key_valid) {
+        return;
+    }
+    InitializeObjectAttributes(&attributes, &gma900_service_key_string,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL,
+                               NULL);
+    if (!NT_SUCCESS(ZwOpenKey(&key, KEY_QUERY_VALUE, &attributes))) {
+        return;
+    }
+    RtlInitUnicodeString(&value_name, L"Gma900DebugTrace");
+    if (NT_SUCCESS(ZwQueryValueKey(key, &value_name, KeyValuePartialInformation,
+                                   buf, sizeof(buf), &len)) &&
+        info->Type == REG_DWORD && info->DataLength >= sizeof(ULONG)) {
+        gma900_debug_trace = *(ULONG *)info->Data;
+    }
+    ZwClose(key);
+}
+
 static ULONG gma900_regs_format(char *out, ULONG cap);
 
 /* ------------------------------------------------------------------ */
@@ -200,6 +233,9 @@ ULONG gma900_trace_format(char *out, ULONG cap)
 void gma900_trace_dump_registry(void)
 {
     static char text[8192];
+    if (gma900_debug_trace == 0) {
+        return;
+    }
     static WCHAR wide[8192];
     OBJECT_ATTRIBUTES attributes;
     UNICODE_STRING value_name;
@@ -315,6 +351,9 @@ void gma900_trace_thread_start(void)
         return;
     }
     gma900_trace_thread_stop_req = 0;
+    if (gma900_debug_trace == 0) {
+        return;
+    }
     if (!NT_SUCCESS(PsCreateSystemThread(&handle, THREAD_ALL_ACCESS, NULL,
                                           NULL, NULL,
                                           gma900_trace_thread_main, NULL))) {
@@ -607,6 +646,7 @@ NTSTATUS NTAPI DriverEntry(PDRIVER_OBJECT DriverObject,
              (int)GMA900_WDDM_ABI_CONFIRMED);
 
     gma900_record_entry_marker(RegistryPath);
+    gma900_read_debug_flag();
 
     if (DriverObject == NULL) {
         return STATUS_INVALID_PARAMETER;
