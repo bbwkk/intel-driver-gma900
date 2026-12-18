@@ -27,6 +27,9 @@
   **hr=0x80004002 (E_NOINTERFACE)**, `dev=NULL`; WARP FL9_1 — 0x80070057.
   Лог UMD при этом: OpenAdapter -> `GetCaps 13,3,4,6,7` (6 теперь =1,
   7 = EVENT) -> CloseAdapter, без CreateDevice — тот же паттерн, что у dwm.
+  Добавлены форматы FL9.1 в FORMATOP (A8=28, L8=50, A8L8=51, DXT1/3/5;
+  теперь 11 форматов, GetCaps type=4 size=220) — не помогло, всё ещё
+  E_NOINTERFACE. `d3d10level9.dll` на Win7 присутствует (System32).
   d3d9_test после изменений по-прежнему зелёный (CreateDeviceEx/Clear/
   PresentEx S_OK, done 20 presents).
 - **preview.88 (Stage 3, VSync IRQ проверен)**: `Gma900Regs` дополнен
