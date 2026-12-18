@@ -83,6 +83,10 @@ int sw_rast_collect_opcodes(const uint32_t *code, int len,
 /* Formats the opcode sequence ("31,31,1,1,65535") for diagnostics. */
 int sw_rast_format_opcodes(const uint32_t *code, int len, char *buf, int cap);
 
+/* Test hook: when non-zero all fast paths (quad, blur, light) are bypassed
+ * and the generic float interpreter is used. */
+extern int sw_rast_no_fast_override;
+
 /* Transforms one vertex and returns its clip position and t0 (diagnostics). */
 int sw_rast_debug_vertex(const sw_rast_context *c, int vtx, float pos[4],
                          float t0[4], float vin[4][4]);

@@ -19,6 +19,18 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.109 (фикс склейки квадов — диагональные полосы на углах/кнопках)**:
+  `sw_rast_draw`: при сборке уникальных вершин пары треугольников 5-я/6-я
+  уникальная вершина больше не игнорируется (n=5 → отказ от квада), плюс
+  проверка что 2 вершины встречаются дважды, 2 — по разу (диагональ квада);
+  `sw_try_fast_quad`: явные 4 угла (tl/tr/bl/br, все найдены и различны),
+  проверка площади двух треугольников = 2*rect (±1%), проверка согласованности
+  UV на всех 4 углах (du/dy==0, dv/dx==0, BR согласуется с TR/BL; иначе
+  fallback в sw_light_tri), константность d0/t0 для solid-видов; в тесты
+  добавлен hook `sw_rast_no_fast_override` (принудительный float-эталон) и
+  регрессионные тесты: две несвязанные вершины (не склеиваются, зазор пуст),
+  повёрнутые на 90° UV, разорванный UV в BR, градиентный t2 в sw_light_tri
+  (сравнение с эталоном ≤2) — 282 assertions PASS.
 - **preview.108 live-стресс Aero (без watchdog, без debug-логов)**: debug
   выключен (`gma900umd.debug` удалён, `Gma900DebugTrace=0`), `enable_aero.cmd`
   (Composition=1, CompositionPolicy=2, UseMachineCheck=0, Aero-тема, рестарт

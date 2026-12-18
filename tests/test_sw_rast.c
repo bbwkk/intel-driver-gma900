@@ -349,6 +349,184 @@ TEST_CASE(test_sw_rast_blur8) { sw_test_blur(0, 0); }
 TEST_CASE(test_sw_rast_blur8_glass) { sw_test_blur(1, 0); }
 TEST_CASE(test_sw_rast_blur8_tap0_t1zw) { sw_test_blur(0, 1); }
 
+
+/* ---- preview.109: quad validation regression tests ---- */
+static void sw_render(uint32_t *rt, int W, int H, const uint32_t *vs, int vslen,
+                      const uint32_t *ps, int pslen, const void *vb,
+                      const sw_rast_element *els, int nels, int stride,
+                      const uint32_t *texdata, int tw, int th,
+                      const uint32_t *idx, int ptype, int pcount,
+                      unsigned long *stat_fast, unsigned long *stat_px)
+{
+    sw_rast_context c;
+    memset(rt, 0, (size_t)W * (size_t)H * 4u);
+    memset(&c, 0, sizeof(c));
+    c.rt = (uint8_t *)rt; c.rt_width = W; c.rt_height = H;
+    c.rt_pitch = W * 4; c.rt_format = 21;
+    c.vp_x = 0; c.vp_y = 0; c.vp_w = W; c.vp_h = H;
+    c.color_write_enable = 0xF;
+    c.vs_code = vs; c.vs_len = vslen;
+    c.ps_code = ps; c.ps_len = pslen;
+    c.streams[0].base = (const uint8_t *)vb;
+    c.streams[0].stride = stride;
+    memcpy(c.elements, els, sizeof(sw_rast_element) * (size_t)nels);
+    c.element_count = nels;
+    if (texdata != NULL) {
+        c.tex[0].data = (const uint8_t *)texdata;
+        c.tex[0].width = tw; c.tex[0].height = th;
+        c.tex[0].pitch = tw * 4; c.tex[0].format = 21;
+        c.tex[0].addr_u = 0; c.tex[0].addr_v = 0;
+    }
+    sw_rast_draw(&c, ptype, pcount, idx, 0);
+    if (stat_fast != NULL) *stat_fast = c.stat_fast;
+    if (stat_px != NULL) *stat_px = c.stat_pixels;
+}
+
+static int sw_max_diff(const uint32_t *a, const uint32_t *b, int n)
+{
+    int i, mx = 0;
+    for (i = 0; i < n; i++) {
+        int ch;
+        for (ch = 0; ch < 4; ch++) {
+            int d = (int)((a[i] >> (ch * 8)) & 0xFFu) -
+                    (int)((b[i] >> (ch * 8)) & 0xFFu);
+            if (d < 0) d = -d;
+            if (d > mx) mx = d;
+        }
+    }
+    return mx;
+}
+
+static void sw_set_vertex(test_vertex *v, float ndc_x, float ndc_y, float u, float v2)
+{
+    memset(v, 0, sizeof(*v));
+    v->x = ndc_x; v->y = ndc_y; v->z = 0.0f; v->w = 1.0f;
+    v->u = u; v->v = v2;
+}
+
+TEST_CASE(test_sw_rast_unrelated_triangles_not_merged)
+{
+    enum { W = 8, H = 8 };
+    uint32_t rt[W * H], ref[W * H];
+    uint32_t tex[4] = { 0xFFFF0000u, 0xFF00FF00u, 0xFF0000FFu, 0xFFFFFFFFu };
+    test_vertex vb[6];
+    sw_rast_element els[2];
+    unsigned long fast = 0, px = 0;
+    int i;
+    /* two separate triangles: (0,0)-(3,0)-(0,3) and (6,6)-(8,6)-(8,8) */
+    sw_set_vertex(&vb[0], -1.0f, 1.0f, 0.0f, 0.0f);
+    sw_set_vertex(&vb[1], -0.25f, 1.0f, 1.0f, 0.0f);
+    sw_set_vertex(&vb[2], -1.0f, 0.25f, 0.0f, 1.0f);
+    sw_set_vertex(&vb[3], 0.5f, -0.5f, 0.0f, 0.0f);
+    sw_set_vertex(&vb[4], 1.0f, -0.5f, 1.0f, 0.0f);
+    sw_set_vertex(&vb[5], 1.0f, -1.0f, 1.0f, 1.0f);
+    memset(els, 0, sizeof(els));
+    els[0].stream = 0; els[0].offset = 0; els[0].type = 3; els[0].usage = 0; els[0].usage_index = 0;
+    els[1].stream = 0; els[1].offset = 16; els[1].type = 1; els[1].usage = 5; els[1].usage_index = 0;
+    sw_render(rt, W, H, g_vs, (int)(sizeof(g_vs) / 4), g_ps, (int)(sizeof(g_ps) / 4),
+              vb, els, 2, (int)sizeof(test_vertex), tex, 2, 2, NULL, 4, 2, &fast, &px);
+    sw_rast_no_fast_override = 1;
+    sw_render(ref, W, H, g_vs, (int)(sizeof(g_vs) / 4), g_ps, (int)(sizeof(g_ps) / 4),
+              vb, els, 2, (int)sizeof(test_vertex), tex, 2, 2, NULL, 4, 2, NULL, NULL);
+    sw_rast_no_fast_override = 0;
+    /* the gap between the triangles must stay untouched */
+    CHECK_EQ_U32(rt[5 + 2 * W], 0u);
+    CHECK_EQ_U32(rt[3 + 4 * W], 0u);
+    CHECK(rt[1 + 1 * W] != 0u);
+    CHECK(rt[7 + 7 * W] != 0u);
+    /* normal result must equal the float reference */
+    CHECK(sw_max_diff(rt, ref, W * H) <= 2);
+    (void)i; (void)fast; (void)px;
+}
+
+TEST_CASE(test_sw_rast_rotated_uv_quad_rejected)
+{
+    enum { W = 8, H = 8 };
+    uint32_t rt[W * H], ref[W * H];
+    uint32_t tex[4] = { 0xFFFF0000u, 0xFF00FF00u, 0xFF0000FFu, 0xFFFFFFFFu };
+    test_vertex vb[4];
+    sw_rast_element els[2];
+    /* strip TL, TR, BL, BR with u varying along y and v along x */
+    sw_set_vertex(&vb[0], -1.0f, 1.0f, 0.0f, 0.0f);   /* TL u=0 v=0 */
+    sw_set_vertex(&vb[1], 1.0f, 1.0f, 0.0f, 1.0f);    /* TR u=0 v=1 */
+    sw_set_vertex(&vb[2], -1.0f, -1.0f, 1.0f, 0.0f);  /* BL u=1 v=0 */
+    sw_set_vertex(&vb[3], 1.0f, -1.0f, 1.0f, 1.0f);   /* BR u=1 v=1 */
+    memset(els, 0, sizeof(els));
+    els[0].stream = 0; els[0].offset = 0; els[0].type = 3; els[0].usage = 0; els[0].usage_index = 0;
+    els[1].stream = 0; els[1].offset = 16; els[1].type = 1; els[1].usage = 5; els[1].usage_index = 0;
+    sw_render(rt, W, H, g_vs, (int)(sizeof(g_vs) / 4), g_ps, (int)(sizeof(g_ps) / 4),
+              vb, els, 2, (int)sizeof(test_vertex), tex, 2, 2, NULL, 5, 2, NULL, NULL);
+    sw_rast_no_fast_override = 1;
+    sw_render(ref, W, H, g_vs, (int)(sizeof(g_vs) / 4), g_ps, (int)(sizeof(g_ps) / 4),
+              vb, els, 2, (int)sizeof(test_vertex), tex, 2, 2, NULL, 5, 2, NULL, NULL);
+    sw_rast_no_fast_override = 0;
+    CHECK(sw_max_diff(rt, ref, W * H) <= 2);
+    /* u = y/8 -> texel column, v = x/8 -> texel row:
+     * texdata[row*2 + col] with row = x>>2, col = y>>2 */
+    CHECK_EQ_U32(rt[2 + 2 * W], tex[0]); /* red   */
+    CHECK_EQ_U32(rt[6 + 2 * W], tex[2]); /* blue  */
+    CHECK_EQ_U32(rt[2 + 6 * W], tex[1]); /* green */
+    CHECK_EQ_U32(rt[6 + 6 * W], tex[3]); /* white */
+}
+
+TEST_CASE(test_sw_rast_broken_br_uv_quad_rejected)
+{
+    enum { W = 8, H = 8 };
+    uint32_t rt[W * H], ref[W * H];
+    uint32_t tex[4] = { 0xFFFF0000u, 0xFF00FF00u, 0xFF0000FFu, 0xFFFFFFFFu };
+    test_vertex vb[4];
+    sw_rast_element els[2];
+    sw_set_vertex(&vb[0], -1.0f, 1.0f, 0.0f, 0.0f);
+    sw_set_vertex(&vb[1], 1.0f, 1.0f, 1.0f, 0.0f);
+    sw_set_vertex(&vb[2], -1.0f, -1.0f, 0.0f, 1.0f);
+    sw_set_vertex(&vb[3], 1.0f, -1.0f, 1.0f, 0.3f); /* BR v broken (was 1.0) */
+    memset(els, 0, sizeof(els));
+    els[0].stream = 0; els[0].offset = 0; els[0].type = 3; els[0].usage = 0; els[0].usage_index = 0;
+    els[1].stream = 0; els[1].offset = 16; els[1].type = 1; els[1].usage = 5; els[1].usage_index = 0;
+    sw_render(rt, W, H, g_vs, (int)(sizeof(g_vs) / 4), g_ps, (int)(sizeof(g_ps) / 4),
+              vb, els, 2, (int)sizeof(test_vertex), tex, 2, 2, NULL, 5, 2, NULL, NULL);
+    sw_rast_no_fast_override = 1;
+    sw_render(ref, W, H, g_vs, (int)(sizeof(g_vs) / 4), g_ps, (int)(sizeof(g_ps) / 4),
+              vb, els, 2, (int)sizeof(test_vertex), tex, 2, 2, NULL, 5, 2, NULL, NULL);
+    sw_rast_no_fast_override = 0;
+    CHECK(sw_max_diff(rt, ref, W * H) <= 2);
+}
+
+TEST_CASE(test_sw_rast_light_tri_gradient_t2)
+{
+    enum { W = 8, H = 8 };
+    struct gv { float x, y, z, w, u, v, r, g, b, a; };
+    struct gv vb[3];
+    uint32_t rt[W * H], ref[W * H];
+    uint32_t tex[4] = { 0xFFFF0000u, 0xFF00FF00u, 0xFF0000FFu, 0xFFFFFFFFu };
+    sw_rast_element els[3];
+    int i;
+    for (i = 0; i < 3; i++) {
+        memset(&vb[i], 0, sizeof(vb[i]));
+        vb[i].w = 1.0f;
+    }
+    /* one triangle with per-vertex t2 colour (gradient) */
+    vb[0].x = -1.0f; vb[0].y = 1.0f; vb[0].u = 0.0f; vb[0].v = 0.0f;
+    vb[0].r = 1.0f; vb[0].g = 0.0f; vb[0].b = 0.0f; vb[0].a = 1.0f;
+    vb[1].x = 1.0f; vb[1].y = 1.0f; vb[1].u = 1.0f; vb[1].v = 0.0f;
+    vb[1].r = 0.0f; vb[1].g = 1.0f; vb[1].b = 0.0f; vb[1].a = 1.0f;
+    vb[2].x = 1.0f; vb[2].y = -1.0f; vb[2].u = 1.0f; vb[2].v = 1.0f;
+    vb[2].r = 0.0f; vb[2].g = 0.0f; vb[2].b = 1.0f; vb[2].a = 1.0f;
+    memset(els, 0, sizeof(els));
+    els[0].stream = 0; els[0].offset = 0; els[0].type = 3; els[0].usage = 0; els[0].usage_index = 0;
+    els[1].stream = 0; els[1].offset = 16; els[1].type = 1; els[1].usage = 5; els[1].usage_index = 0;
+    els[2].stream = 0; els[2].offset = 24; els[2].type = 3; els[2].usage = 5; els[2].usage_index = 1;
+    sw_render(rt, W, H, g_vs_t2, (int)(sizeof(g_vs_t2) / 4), g_ps_t2,
+              (int)(sizeof(g_ps_t2) / 4), vb, els, 3, (int)sizeof(vb[0]),
+              tex, 2, 2, NULL, 4, 1, NULL, NULL);
+    sw_rast_no_fast_override = 1;
+    sw_render(ref, W, H, g_vs_t2, (int)(sizeof(g_vs_t2) / 4), g_ps_t2,
+              (int)(sizeof(g_ps_t2) / 4), vb, els, 3, (int)sizeof(vb[0]),
+              tex, 2, 2, NULL, 4, 1, NULL, NULL);
+    sw_rast_no_fast_override = 0;
+    CHECK(sw_max_diff(rt, ref, W * H) <= 2);
+}
+
 TEST_CASE(test_sw_rast_classify)
 {
     CHECK_EQ_U32((uint32_t)sw_rast_ps_classify(g_ps, (int)(sizeof(g_ps) / 4)),

@@ -1370,6 +1370,8 @@ static void sw_shade_vertex(sw_rast_context *c, int vtx,
     }
 }
 
+int sw_rast_no_fast_override = 0;
+
 int sw_rast_debug_vertex(const sw_rast_context *c, int vtx, float pos[4],
                          float t0[4], float vin[4][4])
 {
@@ -2154,7 +2156,8 @@ static void sw_fast_quad(sw_rast_context *c, const sw_fast_ps *fp,
 
 static int sw_try_fast_quad(sw_rast_context *c, const sw_fast_ps *fp,
                             const sw_vertex_out *v0, const sw_vertex_out *v1,
-                            const sw_vertex_out *v2, const sw_vertex_out *v3)
+                            const sw_vertex_out *v2, const sw_vertex_out *v3,
+                            const sw_vertex_out *const q6[6])
 {
     const sw_vertex_out *vs[4];
     float sx[4], sy[4];
@@ -2208,39 +2211,60 @@ static int sw_try_fast_quad(sw_rast_context *c, const sw_fast_ps *fp,
     }
     /* affine mapping from the corner vertices */
     {
-        float ux = 0.0f, uy = 0.0f, vx2 = 0.0f, vy2 = 0.0f;
-        int ax = -1, ay = -1;
-        /* find a vertex at (xmin, ymin) and neighbours along the edges */
+        float ux, vy2;
+        int idx_tl = -1, idx_tr = -1, idx_bl = -1, idx_br = -1;
+        int k;
+        /* preview.109: identify all four corners explicitly */
         for (i = 0; i < 4; i++) {
-            if (fabsf(sx[i] - xmin) < 0.01f && fabsf(sy[i] - ymin) < 0.01f) {
-                ax = i;
-            }
-            if (fabsf(sx[i] - xmin) < 0.01f && fabsf(sy[i] - ymax) < 0.01f) {
-                ay = i;
-            }
+            int atx0 = fabsf(sx[i] - xmin) < 0.01f;
+            int atx1 = fabsf(sx[i] - xmax) < 0.01f;
+            int aty0 = fabsf(sy[i] - ymin) < 0.01f;
+            int aty1 = fabsf(sy[i] - ymax) < 0.01f;
+            if (atx0 && aty0) idx_tl = i;
+            if (atx1 && aty0) idx_tr = i;
+            if (atx0 && aty1) idx_bl = i;
+            if (atx1 && aty1) idx_br = i;
         }
-        if (ax < 0 || ay < 0) {
+        if (idx_tl < 0 || idx_tr < 0 || idx_bl < 0 || idx_br < 0) {
             return 0;
         }
-        for (i = 0; i < 4; i++) {
-            if (fabsf(sy[i] - sy[ax]) < 0.01f && fabsf(sx[i] - xmin) > 0.01f) {
-                ux = (u[i] - u[ax]) / (sx[i] - sx[ax]);
-                vx2 = (vv[i] - vv[ax]) / (sx[i] - sx[ax]);
+        if (idx_tl == idx_tr || idx_tl == idx_bl || idx_tl == idx_br ||
+            idx_tr == idx_bl || idx_tr == idx_br || idx_bl == idx_br) {
+            return 0;
+        }
+        /* the two triangles must cover exactly the rectangle */
+        if (q6 != NULL) {
+            float s6x[6], s6y[6];
+            float cross0, cross1, rect2;
+            for (k = 0; k < 6; k++) {
+                s6x[k] = vx + (q6[k]->pos[0] * 0.5f + 0.5f) * vw;
+                s6y[k] = vy + (0.5f - q6[k]->pos[1] * 0.5f) * vh;
+            }
+            cross0 = (s6x[1] - s6x[0]) * (s6y[2] - s6y[0]) -
+                     (s6y[1] - s6y[0]) * (s6x[2] - s6x[0]);
+            cross1 = (s6x[4] - s6x[3]) * (s6y[5] - s6y[3]) -
+                     (s6y[4] - s6y[3]) * (s6x[5] - s6x[3]);
+            rect2 = 2.0f * (xmax - xmin) * (ymax - ymin);
+            if (fabsf(fabsf(cross0) + fabsf(cross1) - rect2) >
+                0.01f * rect2) {
+                return 0;
             }
         }
-        for (i = 0; i < 4; i++) {
-            if (fabsf(sx[i] - sx[ax]) < 0.01f && fabsf(sy[i] - sy[ax]) > 0.01f) {
-                uy = (u[i] - u[ax]) / (sy[i] - sy[ax]);
-                vy2 = (vv[i] - vv[ax]) / (sy[i] - sy[ax]);
-            }
+        /* texture coordinates must be axis aligned and consistent at all
+         * four corners (no rotation, no shear, no diagonal UV seam) */
+        if (fp->kind >= 3) {
+            if (fabsf(u[idx_bl] - u[idx_tl]) >= 1e-4f) return 0;
+            if (fabsf(vv[idx_tr] - vv[idx_tl]) >= 1e-4f) return 0;
+            if (fabsf(u[idx_br] - u[idx_tr]) >= 1e-4f) return 0;
+            if (fabsf(vv[idx_br] - vv[idx_bl]) >= 1e-4f) return 0;
         }
-        /* 2D quads have no cross dependency; reject rotated/sheared ones */
+        ux = (u[idx_tr] - u[idx_tl]) / (sx[idx_tr] - sx[idx_tl]);
+        vy2 = (vv[idx_bl] - vv[idx_tl]) / (sy[idx_bl] - sy[idx_tl]);
         if (fabsf(ux) < 1e-9f || fabsf(vy2) < 1e-9f) {
             return 0;
         }
         dudx = ux;
         dvdy = vy2;
-        (void)uy; (void)vx2;
         {
             float vc[4];
             sw_fast_ps fp2 = *fp;
@@ -2258,17 +2282,35 @@ static int sw_try_fast_quad(sw_rast_context *c, const sw_fast_ps *fp,
                 memcpy(fp2.mul_rgba, vs[0]->t[fp->mul_t & 7],
                        sizeof(fp2.mul_rgba));
             }
+            /* vertex colours must be constant across the quad */
+            if (fp->kind == 2 || fp->kind == 5 || fp->kind == 6) {
+                for (k = 1; k < 4; k++) {
+                    if (fp->kind == 6) {
+                        if (fabsf(vs[k]->t[0][0] - vs[0]->t[0][0]) > 1e-4f ||
+                            fabsf(vs[k]->t[0][1] - vs[0]->t[0][1]) > 1e-4f ||
+                            fabsf(vs[k]->t[0][2] - vs[0]->t[0][2]) > 1e-4f ||
+                            fabsf(vs[k]->t[0][3] - vs[0]->t[0][3]) > 1e-4f) {
+                            return 0;
+                        }
+                    } else if (fabsf(vs[k]->d0[0] - vs[0]->d0[0]) > 1e-4f ||
+                               fabsf(vs[k]->d0[1] - vs[0]->d0[1]) > 1e-4f ||
+                               fabsf(vs[k]->d0[2] - vs[0]->d0[2]) > 1e-4f ||
+                               fabsf(vs[k]->d0[3] - vs[0]->d0[3]) > 1e-4f) {
+                        return 0;
+                    }
+                }
+            }
             if (fp->kind == 6) {
                 /* t0 carries the colour in BGR order -> swap R/B */
-                vc[0] = vs[ax]->t[0][2];
-                vc[1] = vs[ax]->t[0][1];
-                vc[2] = vs[ax]->t[0][0];
-                vc[3] = vs[ax]->t[0][3];
+                vc[0] = vs[idx_tl]->t[0][2];
+                vc[1] = vs[idx_tl]->t[0][1];
+                vc[2] = vs[idx_tl]->t[0][0];
+                vc[3] = vs[idx_tl]->t[0][3];
             } else {
-                memcpy(vc, vs[ax]->d0, sizeof(vc));
+                memcpy(vc, vs[idx_tl]->d0, sizeof(vc));
             }
-            sw_fast_quad(c, &fp2, xmin, xmax, ymin, ymax, u[ax], vv[ax], dudx,
-                         0.0f, 0.0f, dvdy, vc);
+            sw_fast_quad(c, &fp2, xmin, xmax, ymin, ymax, u[idx_tl],
+                         vv[idx_tl], dudx, 0.0f, 0.0f, dvdy, vc);
         }
     }
     return 1;
@@ -2331,6 +2373,10 @@ int sw_rast_draw(sw_rast_context *c, int primitive_type, int primitive_count,
         if (bi.active) {
             fp.kind = 0; /* the 8-tap blur shaders use the blur fast path */
         }
+        if (sw_rast_no_fast_override) {
+            fp.kind = 0;
+            bi.active = 0;
+        }
         for (i = 0; i < primitive_count; i++) {
             int i0, i1, i2;
             if (primitive_type == 4) {
@@ -2366,16 +2412,41 @@ int sw_rast_draw(sw_rast_context *c, int primitive_type, int primitive_count,
                 q6[n6++] = indices ? &vo[(int)indices[j0]] : &vo[j0];
                 q6[n6++] = indices ? &vo[(int)indices[j1]] : &vo[j1];
                 q6[n6++] = indices ? &vo[(int)indices[j2]] : &vo[j2];
-                for (k = 0; k < 6; k++) {
+                        for (k = 0; k < 6; k++) {
                     for (m = 0; m < nq; m++) {
                         if (uq[m] == q6[k]) break;
                     }
-                    if (m == nq && nq < 4) {
+                    if (m == nq) {
+                        if (nq == 4) {
+                            nq = 5; /* 5th unique vertex: not a quad */
+                            break;
+                        }
                         uq[nq++] = q6[k];
                     }
                 }
+                if (nq == 4) {
+                    /* the two triangles must share exactly the diagonal:
+                     * 2 vertices appear twice, 2 appear once */
+                    int counts[4] = { 0, 0, 0, 0 };
+                    int n2 = 0, n1 = 0;
+                    for (k = 0; k < 6; k++) {
+                        for (m = 0; m < 4; m++) {
+                            if (uq[m] == q6[k]) {
+                                counts[m]++;
+                                break;
+                            }
+                        }
+                    }
+                    for (m = 0; m < 4; m++) {
+                        if (counts[m] == 2) n2++;
+                        else if (counts[m] == 1) n1++;
+                    }
+                    if (n2 != 2 || n1 != 2) {
+                        nq = 5;
+                    }
+                }
                 if (nq == 4 && sw_try_fast_quad(c, &fp, uq[0], uq[1], uq[2],
-                                                uq[3])) {
+                                                uq[3], q6)) {
                     c->stat_triangles += 2;
                     c->stat_fast++;
                     i++;
