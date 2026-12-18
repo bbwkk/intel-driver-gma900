@@ -57,6 +57,13 @@ void umd_log(const char *fmt, ...)
     }
 }
 
+static void umd_log_fail(const char *what, HRESULT hr)
+{
+    if (FAILED(hr)) {
+        umd_log("%s FAILED hr=0x%lx", what, (unsigned long)hr);
+    }
+}
+
 typedef struct _UMD_ADAPTER {
     UINT Magic;
     D3DDDIARG_OPENADAPTER open;
@@ -66,7 +73,16 @@ typedef struct _UMD_ADAPTER {
 
 void umd_log_stub(const char *name);
 
+static void umd_log_stub_hr(const char *name, HRESULT hr);
 #include "umd_stubs_gen.h"
+
+static void umd_log_stub_hr(const char *name, HRESULT hr)
+{
+    /* preview.93: generated stubs return S_OK, but report any change loudly */
+    if (hr != S_OK) {
+        umd_log("DDI stub %s returned hr=0x%lx", name, (unsigned long)hr);
+    }
+}
 
 static void umd_log_stub_impl(const char *name)
 {
@@ -264,14 +280,19 @@ static HRESULT APIENTRY umd_Lock(HANDLE h, D3DDDIARG_LOCK *p)
 
     UMD_LOG_ONE("Lock");
     if (d == NULL || p == NULL) {
+        umd_log_fail("Lock", E_INVALIDARG);
         return E_INVALIDARG;
     }
     r = umd_res_find(p->hResource);
     if (r == NULL) {
+        umd_log("Lock FAILED hr=0x%lx res=%p", (unsigned long)E_INVALIDARG,
+                (void *)p->hResource);
         return E_INVALIDARG;
     }
     data = umd_lock_alloc(d, r);
     if (data == NULL) {
+        umd_log("Lock FAILED hr=0x%lx res=%p", (unsigned long)E_FAIL,
+                (void *)p->hResource);
         return E_FAIL;
     }
     p->pSurfData = data;
@@ -287,6 +308,7 @@ static HRESULT APIENTRY umd_Unlock(HANDLE h, CONST D3DDDIARG_UNLOCK *p)
 
     UMD_LOG_ONE("Unlock");
     if (d == NULL || p == NULL) {
+        umd_log_fail("Unlock", E_INVALIDARG);
         return E_INVALIDARG;
     }
     r = umd_res_find(p->hResource);
@@ -351,7 +373,9 @@ static HRESULT APIENTRY umd_CreateResource(HANDLE h, D3DDDIARG_CREATERESOURCE *p
         hr = d->cbs.pfnAllocateCb(d->hRTDevice, &alloc);
     }
     if (FAILED(hr)) {
-        umd_log("AllocateCb failed hr=0x%lx", (unsigned long)hr);
+        umd_log("CreateResource FAILED hr=0x%lx flags=0x%x %ux%u fmt=%lu",
+                (unsigned long)hr, (unsigned)p->Flags.Value, w, hgt,
+                (unsigned long)p->Format);
         umd_res_free(r);
         return hr;
     }
@@ -361,10 +385,11 @@ static HRESULT APIENTRY umd_CreateResource(HANDLE h, D3DDDIARG_CREATERESOURCE *p
     if (p->Flags.Primary) {
         d->primary = r;
     }
-    umd_log("CreateResource %p %ux%u fmt=%lu usage=%lu hAlloc=%x kmres=%x",
+    umd_log("CreateResource %p %ux%u fmt=%lu usage=%lu flags=0x%x vidpn=%u surfcount=%u hAlloc=%x kmres=%x",
             p->hResource, w, hgt, (unsigned long)p->Format,
-            (unsigned long)r->Usage, (unsigned)r->hAllocation,
-            (unsigned)r->hKMResource);
+            (unsigned long)r->Usage, (unsigned)p->Flags.Value,
+            (unsigned)p->VidPnSourceId, (unsigned)p->SurfCount,
+            (unsigned)r->hAllocation, (unsigned)r->hKMResource);
     return S_OK;
 }
 
@@ -404,10 +429,13 @@ static HRESULT APIENTRY umd_OpenResource(HANDLE h, D3DDDIARG_OPENRESOURCE *p)
 
     UMD_LOG_ONE("OpenResource");
     if (d == NULL || p == NULL) {
+        umd_log_fail("OpenResource", E_INVALIDARG);
         return E_INVALIDARG;
     }
     n = p->NumAllocations;
     if (n == 0 || p->pOpenAllocationInfo == NULL) {
+        umd_log("OpenResource FAILED hr=0x%lx num=%u", (unsigned long)E_INVALIDARG,
+                (unsigned)n);
         return E_INVALIDARG;
     }
     if (n > 8) {
@@ -415,6 +443,7 @@ static HRESULT APIENTRY umd_OpenResource(HANDLE h, D3DDDIARG_OPENRESOURCE *p)
     }
     r = umd_res_new();
     if (r == NULL) {
+        umd_log_fail("OpenResource", E_OUTOFMEMORY);
         return E_OUTOFMEMORY;
     }
     n = 1; /* preview.79: single allocation (level 0) only */
@@ -470,10 +499,13 @@ static HRESULT APIENTRY umd_Present(HANDLE h, CONST D3DDDIARG_PRESENT *p)
 
     UMD_LOG_ONE("Present");
     if (d == NULL || p == NULL) {
+        umd_log_fail("Present", E_INVALIDARG);
         return E_INVALIDARG;
     }
     src = umd_res_find(p->hSrcResource);
     if (src == NULL) {
+        umd_log("Present FAILED hr=0x%lx src=%p", (unsigned long)E_INVALIDARG,
+                (void *)p->hSrcResource);
         return E_INVALIDARG;
     }
     dst = umd_res_find(p->hDstResource);
@@ -483,7 +515,12 @@ static HRESULT APIENTRY umd_Present(HANDLE h, CONST D3DDDIARG_PRESENT *p)
                               ? dst->hAllocation
                               : 0;
     pres.hContext = d->hContext;
-    return d->cbs.pfnPresentCb(d->hRTDevice, &pres);
+    {
+        HRESULT phr = d->cbs.pfnPresentCb(d->hRTDevice, &pres);
+        umd_log("Present hr=0x%lx srcAlloc=%x dstAlloc=%x", (unsigned long)phr,
+                (unsigned)pres.hSrcAllocation, (unsigned)pres.hDstAllocation);
+        return phr;
+    }
 }
 
 static void umd_fill(UMD_RESOURCE *r, void *data, int x0, int y0, int x1, int y1,
@@ -513,6 +550,7 @@ static HRESULT APIENTRY umd_Clear(HANDLE h, CONST D3DDDIARG_CLEAR *p,
 
     UMD_LOG_ONE("Clear");
     if (d == NULL || p == NULL) {
+        umd_log_fail("Clear", E_INVALIDARG);
         return E_INVALIDARG;
     }
     if ((p->Flags & 1u /* D3DCLEAR_TARGET */) == 0) {
@@ -524,6 +562,7 @@ static HRESULT APIENTRY umd_Clear(HANDLE h, CONST D3DDDIARG_CLEAR *p,
     }
     data = umd_lock_alloc(d, rt);
     if (data == NULL) {
+        umd_log_fail("Clear", E_FAIL);
         return E_FAIL;
     }
     if (rect_count == 0 || rects == NULL) {
@@ -571,11 +610,14 @@ static HRESULT APIENTRY umd_Blt(HANDLE h, CONST D3DDDIARG_BLT *p)
 
     UMD_LOG_ONE("Blt");
     if (d == NULL || p == NULL) {
+        umd_log_fail("Blt", E_INVALIDARG);
         return E_INVALIDARG;
     }
     src = umd_res_find(p->hSrcResource);
     dst = umd_res_find(p->hDstResource);
     if (src == NULL || dst == NULL) {
+        umd_log("Blt FAILED hr=0x%lx src=%p dst=%p", (unsigned long)E_INVALIDARG,
+                (void *)p->hSrcResource, (void *)p->hDstResource);
         return E_INVALIDARG;
     }
     sd = umd_lock_alloc(d, src);
@@ -583,6 +625,7 @@ static HRESULT APIENTRY umd_Blt(HANDLE h, CONST D3DDDIARG_BLT *p)
     if (sd == NULL || dd == NULL) {
         umd_unlock_alloc(d, src);
         umd_unlock_alloc(d, dst);
+        umd_log_fail("Blt", E_FAIL);
         return E_FAIL;
     }
     {
@@ -627,10 +670,12 @@ static HRESULT APIENTRY umd_CreateQuery(HANDLE h, D3DDDIARG_CREATEQUERY *p)
     UMD_QUERY *q;
     UMD_LOG_ONE("CreateQuery");
     if (h == NULL || p == NULL) {
+        umd_log_fail("CreateQuery", E_INVALIDARG);
         return E_INVALIDARG;
     }
     q = (UMD_QUERY *)malloc(sizeof(*q));
     if (q == NULL) {
+        umd_log_fail("CreateQuery", E_OUTOFMEMORY);
         return E_OUTOFMEMORY;
     }
     q->Type = p->QueryType;
@@ -657,12 +702,13 @@ static HRESULT APIENTRY umd_IssueQuery(HANDLE h, CONST D3DDDIARG_ISSUEQUERY *p)
     return S_OK;
 }
 
-static HRESULT APIENTRY umd_GetQueryData(HANDLE h, D3DDDIARG_GETQUERYDATA *p)
+static HRESULT APIENTRY umd_GetQueryData(HANDLE h, CONST D3DDDIARG_GETQUERYDATA *p)
 {
     UMD_QUERY *q;
     UMD_LOG_ONE("GetQueryData");
     (void)h;
     if (p == NULL) {
+        umd_log_fail("GetQueryData", E_INVALIDARG);
         return E_INVALIDARG;
     }
     q = (UMD_QUERY *)p->hQuery;
@@ -671,6 +717,9 @@ static HRESULT APIENTRY umd_GetQueryData(HANDLE h, D3DDDIARG_GETQUERYDATA *p)
         *(BOOL *)p->pData = TRUE;
         return S_OK;
     }
+    umd_log("GetQueryData FAILED hr=0x%lx q=%p type=%lu data=%p",
+            (unsigned long)E_INVALIDARG, (void *)q,
+            q != NULL ? (unsigned long)q->Type : 0u, (void *)p->pData);
     return E_INVALIDARG;
 }
 
@@ -703,17 +752,27 @@ static HRESULT APIENTRY umd_SetDisplayMode(HANDLE h, CONST D3DDDIARG_SETDISPLAYM
     UMD_DEVICE *d = (UMD_DEVICE *)h;
     UMD_RESOURCE *r;
     D3DDDICB_SETDISPLAYMODE sdm;
+    HRESULT hr;
     UMD_LOG_ONE("SetDisplayMode");
     if (d == NULL || p == NULL) {
+        umd_log_fail("SetDisplayMode", E_INVALIDARG);
         return E_INVALIDARG;
     }
     r = umd_res_find(p->hResource);
+    umd_log("SetDisplayMode hRes=%p hAlloc=%x sub=%u found=%p",
+            (void *)p->hResource, (unsigned)(r != NULL ? r->hAllocation : 0u),
+            (unsigned)p->SubResourceIndex, (void *)r);
     if (r == NULL || d->cbs.pfnSetDisplayModeCb == NULL) {
+        umd_log("SetDisplayMode FAILED hr=0x%lx", (unsigned long)E_INVALIDARG);
         return E_INVALIDARG;
     }
     memset(&sdm, 0, sizeof(sdm));
     sdm.hPrimaryAllocation = r->hAllocation;
-    return d->cbs.pfnSetDisplayModeCb(d->hRTDevice, &sdm);
+    hr = d->cbs.pfnSetDisplayModeCb(d->hRTDevice, &sdm);
+    umd_log("SetDisplayMode hr=0x%lx hPrimaryAllocation=%x privFmt=%lu",
+            (unsigned long)hr, (unsigned)sdm.hPrimaryAllocation,
+            (unsigned long)sdm.PrivateDriverFormatAttribute);
+    return hr;
 }
 
 static HRESULT APIENTRY umd_Flush(HANDLE h)
@@ -793,14 +852,14 @@ static HRESULT APIENTRY umd_GetCaps(HANDLE hAdapter, D3DDDIARG_GETCAPS *p)
     switch (p->Type) {
     case D3DDDICAPS_GETFORMATCOUNT:
         if (p->pData != NULL && p->DataSize >= sizeof(UINT)) {
-            *(UINT *)p->pData = 23;
+            *(UINT *)p->pData = 24;
             return S_OK;
         }
         return E_INVALIDARG;
     case D3DDDICAPS_GETFORMATDATA: {
         /* preview.81: WDK 7.1 passes pInfo == NULL and pData pointing at
          * the whole array of count FORMATOP structures. */
-        static const FORMATOP ops[23] = {
+        static const FORMATOP ops[24] = {
             { D3DDDIFMT_X8R8G8B8, FORMATOP_DISPLAYMODE |
                   FORMATOP_3DACCELERATION |
                   FORMATOP_SAME_FORMAT_UP_TO_ALPHA_RENDERTARGET |

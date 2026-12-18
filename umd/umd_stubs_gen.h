@@ -7,6 +7,7 @@ static HRESULT APIENTRY umd_g_pfnSetRenderState(HANDLE hDevice, CONST D3DDDIARG_
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnSetRenderState");
+    umd_log_stub_hr("pfnSetRenderState", S_OK);
     return S_OK;
 }
 
@@ -15,6 +16,7 @@ static HRESULT APIENTRY umd_g_pfnUpdateWInfo(HANDLE hDevice, CONST D3DDDIARG_WIN
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnUpdateWInfo");
+    umd_log_stub_hr("pfnUpdateWInfo", S_OK);
     return S_OK;
 }
 
@@ -23,6 +25,7 @@ static HRESULT APIENTRY umd_g_pfnValidateDevice(HANDLE hDevice, D3DDDIARG_VALIDA
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnValidateDevice");
+    umd_log_stub_hr("pfnValidateDevice", S_OK);
     return S_OK;
 }
 
@@ -31,6 +34,7 @@ static HRESULT APIENTRY umd_g_pfnSetTextureStageState(HANDLE hDevice, CONST D3DD
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnSetTextureStageState");
+    umd_log_stub_hr("pfnSetTextureStageState", S_OK);
     return S_OK;
 }
 
@@ -40,6 +44,7 @@ static HRESULT APIENTRY umd_g_pfnSetTexture(HANDLE hDevice, UINT a1, HANDLE a2)
     (void)a1;
     (void)a2;
     umd_log_stub("pfnSetTexture");
+    umd_log_stub_hr("pfnSetTexture", S_OK);
     return S_OK;
 }
 
@@ -48,6 +53,7 @@ static HRESULT APIENTRY umd_g_pfnSetPixelShader(HANDLE hDevice, HANDLE a1)
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnSetPixelShader");
+    umd_log_stub_hr("pfnSetPixelShader", S_OK);
     return S_OK;
 }
 
@@ -57,6 +63,7 @@ static HRESULT APIENTRY umd_g_pfnSetPixelShaderConst(HANDLE hDevice, CONST D3DDD
     (void)a1;
     (void)a2;
     umd_log_stub("pfnSetPixelShaderConst");
+    umd_log_stub_hr("pfnSetPixelShaderConst", S_OK);
     return S_OK;
 }
 
@@ -66,6 +73,7 @@ static HRESULT APIENTRY umd_g_pfnSetStreamSourceUm(HANDLE hDevice, CONST D3DDDIA
     (void)a1;
     (void)a2;
     umd_log_stub("pfnSetStreamSourceUm");
+    umd_log_stub_hr("pfnSetStreamSourceUm", S_OK);
     return S_OK;
 }
 
@@ -74,6 +82,7 @@ static HRESULT APIENTRY umd_g_pfnSetIndices(HANDLE hDevice, CONST D3DDDIARG_SETI
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnSetIndices");
+    umd_log_stub_hr("pfnSetIndices", S_OK);
     return S_OK;
 }
 
@@ -83,6 +92,7 @@ static HRESULT APIENTRY umd_g_pfnSetIndicesUm(HANDLE hDevice, UINT a1, CONST VOI
     (void)a1;
     (void)a2;
     umd_log_stub("pfnSetIndicesUm");
+    umd_log_stub_hr("pfnSetIndicesUm", S_OK);
     return S_OK;
 }
 
@@ -92,6 +102,7 @@ static HRESULT APIENTRY umd_g_pfnDrawPrimitive(HANDLE hDevice, CONST D3DDDIARG_D
     (void)a1;
     (void)a2;
     umd_log_stub("pfnDrawPrimitive");
+    umd_log_stub_hr("pfnDrawPrimitive", S_OK);
     return S_OK;
 }
 
@@ -100,6 +111,7 @@ static HRESULT APIENTRY umd_g_pfnDrawIndexedPrimitive(HANDLE hDevice, CONST D3DD
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnDrawIndexedPrimitive");
+    umd_log_stub_hr("pfnDrawIndexedPrimitive", S_OK);
     return S_OK;
 }
 
@@ -110,6 +122,7 @@ static HRESULT APIENTRY umd_g_pfnDrawRectPatch(HANDLE hDevice, CONST D3DDDIARG_D
     (void)a2;
     (void)a3;
     umd_log_stub("pfnDrawRectPatch");
+    umd_log_stub_hr("pfnDrawRectPatch", S_OK);
     return S_OK;
 }
 
@@ -120,6 +133,7 @@ static HRESULT APIENTRY umd_g_pfnDrawTriPatch(HANDLE hDevice, CONST D3DDDIARG_DR
     (void)a2;
     (void)a3;
     umd_log_stub("pfnDrawTriPatch");
+    umd_log_stub_hr("pfnDrawTriPatch", S_OK);
     return S_OK;
 }
 
@@ -128,6 +142,7 @@ static HRESULT APIENTRY umd_g_pfnDrawPrimitive2(HANDLE hDevice, CONST D3DDDIARG_
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnDrawPrimitive2");
+    umd_log_stub_hr("pfnDrawPrimitive2", S_OK);
     return S_OK;
 }
 
@@ -139,6 +154,7 @@ static HRESULT APIENTRY umd_g_pfnDrawIndexedPrimitive2(HANDLE hDevice, CONST D3D
     (void)a3;
     (void)a4;
     umd_log_stub("pfnDrawIndexedPrimitive2");
+    umd_log_stub_hr("pfnDrawIndexedPrimitive2", S_OK);
     return S_OK;
 }
 
@@ -147,6 +163,7 @@ static HRESULT APIENTRY umd_g_pfnVolBlt(HANDLE hDevice, CONST D3DDDIARG_VOLUMEBL
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnVolBlt");
+    umd_log_stub_hr("pfnVolBlt", S_OK);
     return S_OK;
 }
 
@@ -155,6 +172,7 @@ static HRESULT APIENTRY umd_g_pfnBufBlt(HANDLE hDevice, CONST D3DDDIARG_BUFFERBL
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnBufBlt");
+    umd_log_stub_hr("pfnBufBlt", S_OK);
     return S_OK;
 }
 
@@ -163,6 +181,7 @@ static HRESULT APIENTRY umd_g_pfnTexBlt(HANDLE hDevice, CONST D3DDDIARG_TEXBLT* 
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnTexBlt");
+    umd_log_stub_hr("pfnTexBlt", S_OK);
     return S_OK;
 }
 
@@ -171,6 +190,7 @@ static HRESULT APIENTRY umd_g_pfnStateSet(HANDLE hDevice, D3DDDIARG_STATESET* a1
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnStateSet");
+    umd_log_stub_hr("pfnStateSet", S_OK);
     return S_OK;
 }
 
@@ -179,6 +199,7 @@ static HRESULT APIENTRY umd_g_pfnSetPriority(HANDLE hDevice, CONST D3DDDIARG_SET
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnSetPriority");
+    umd_log_stub_hr("pfnSetPriority", S_OK);
     return S_OK;
 }
 
@@ -189,6 +210,7 @@ static HRESULT APIENTRY umd_g_pfnClear(HANDLE hDevice, CONST D3DDDIARG_CLEAR* a1
     (void)a2;
     (void)a3;
     umd_log_stub("pfnClear");
+    umd_log_stub_hr("pfnClear", S_OK);
     return S_OK;
 }
 
@@ -198,6 +220,7 @@ static HRESULT APIENTRY umd_g_pfnUpdatePalette(HANDLE hDevice, CONST D3DDDIARG_U
     (void)a1;
     (void)a2;
     umd_log_stub("pfnUpdatePalette");
+    umd_log_stub_hr("pfnUpdatePalette", S_OK);
     return S_OK;
 }
 
@@ -206,6 +229,7 @@ static HRESULT APIENTRY umd_g_pfnSetPalette(HANDLE hDevice, CONST D3DDDIARG_SETP
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnSetPalette");
+    umd_log_stub_hr("pfnSetPalette", S_OK);
     return S_OK;
 }
 
@@ -215,6 +239,7 @@ static HRESULT APIENTRY umd_g_pfnSetVertexShaderConst(HANDLE hDevice, CONST D3DD
     (void)a1;
     (void)a2;
     umd_log_stub("pfnSetVertexShaderConst");
+    umd_log_stub_hr("pfnSetVertexShaderConst", S_OK);
     return S_OK;
 }
 
@@ -223,6 +248,7 @@ static HRESULT APIENTRY umd_g_pfnMultiplyTransform(HANDLE hDevice, CONST D3DDDIA
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnMultiplyTransform");
+    umd_log_stub_hr("pfnMultiplyTransform", S_OK);
     return S_OK;
 }
 
@@ -231,6 +257,7 @@ static HRESULT APIENTRY umd_g_pfnSetTransform(HANDLE hDevice, CONST D3DDDIARG_SE
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnSetTransform");
+    umd_log_stub_hr("pfnSetTransform", S_OK);
     return S_OK;
 }
 
@@ -239,6 +266,7 @@ static HRESULT APIENTRY umd_g_pfnSetViewport(HANDLE hDevice, CONST D3DDDIARG_VIE
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnSetViewport");
+    umd_log_stub_hr("pfnSetViewport", S_OK);
     return S_OK;
 }
 
@@ -247,6 +275,7 @@ static HRESULT APIENTRY umd_g_pfnSetZRange(HANDLE hDevice, CONST D3DDDIARG_ZRANG
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnSetZRange");
+    umd_log_stub_hr("pfnSetZRange", S_OK);
     return S_OK;
 }
 
@@ -255,6 +284,7 @@ static HRESULT APIENTRY umd_g_pfnSetMaterial(HANDLE hDevice, CONST D3DDDIARG_SET
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnSetMaterial");
+    umd_log_stub_hr("pfnSetMaterial", S_OK);
     return S_OK;
 }
 
@@ -264,6 +294,7 @@ static HRESULT APIENTRY umd_g_pfnSetLight(HANDLE hDevice, CONST D3DDDIARG_SETLIG
     (void)a1;
     (void)a2;
     umd_log_stub("pfnSetLight");
+    umd_log_stub_hr("pfnSetLight", S_OK);
     return S_OK;
 }
 
@@ -272,6 +303,7 @@ static HRESULT APIENTRY umd_g_pfnCreateLight(HANDLE hDevice, CONST D3DDDIARG_CRE
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnCreateLight");
+    umd_log_stub_hr("pfnCreateLight", S_OK);
     return S_OK;
 }
 
@@ -280,6 +312,7 @@ static HRESULT APIENTRY umd_g_pfnDestroyLight(HANDLE hDevice, CONST D3DDDIARG_DE
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnDestroyLight");
+    umd_log_stub_hr("pfnDestroyLight", S_OK);
     return S_OK;
 }
 
@@ -288,6 +321,7 @@ static HRESULT APIENTRY umd_g_pfnSetClipPlane(HANDLE hDevice, CONST D3DDDIARG_SE
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnSetClipPlane");
+    umd_log_stub_hr("pfnSetClipPlane", S_OK);
     return S_OK;
 }
 
@@ -298,6 +332,7 @@ static HRESULT APIENTRY umd_g_pfnGetInfo(HANDLE hDevice, UINT a1, VOID* a2, UINT
     (void)a2;
     (void)DevInfoSize;
     umd_log_stub("pfnGetInfo");
+    umd_log_stub_hr("pfnGetInfo", S_OK);
     return S_OK;
 }
 
@@ -306,6 +341,7 @@ static HRESULT APIENTRY umd_g_pfnLock(HANDLE hDevice, D3DDDIARG_LOCK* a1)
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnLock");
+    umd_log_stub_hr("pfnLock", S_OK);
     return S_OK;
 }
 
@@ -314,6 +350,7 @@ static HRESULT APIENTRY umd_g_pfnUnlock(HANDLE hDevice, CONST D3DDDIARG_UNLOCK* 
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnUnlock");
+    umd_log_stub_hr("pfnUnlock", S_OK);
     return S_OK;
 }
 
@@ -322,6 +359,7 @@ static HRESULT APIENTRY umd_g_pfnCreateResource(HANDLE hDevice, D3DDDIARG_CREATE
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnCreateResource");
+    umd_log_stub_hr("pfnCreateResource", S_OK);
     return S_OK;
 }
 
@@ -330,6 +368,7 @@ static HRESULT APIENTRY umd_g_pfnDestroyResource(HANDLE hDevice, HANDLE a1)
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnDestroyResource");
+    umd_log_stub_hr("pfnDestroyResource", S_OK);
     return S_OK;
 }
 
@@ -338,6 +377,7 @@ static HRESULT APIENTRY umd_g_pfnSetDisplayMode(HANDLE hDevice, CONST D3DDDIARG_
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnSetDisplayMode");
+    umd_log_stub_hr("pfnSetDisplayMode", S_OK);
     return S_OK;
 }
 
@@ -346,6 +386,7 @@ static HRESULT APIENTRY umd_g_pfnPresent(HANDLE hDevice, CONST D3DDDIARG_PRESENT
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnPresent");
+    umd_log_stub_hr("pfnPresent", S_OK);
     return S_OK;
 }
 
@@ -353,6 +394,7 @@ static HRESULT APIENTRY umd_g_pfnFlush(HANDLE hDevice)
 {
     (void)hDevice;
     umd_log_stub("pfnFlush");
+    umd_log_stub_hr("pfnFlush", S_OK);
     return S_OK;
 }
 
@@ -362,6 +404,7 @@ static HRESULT APIENTRY umd_g_pfnCreateVertexShaderFunc(HANDLE hDevice, D3DDDIAR
     (void)a1;
     (void)a2;
     umd_log_stub("pfnCreateVertexShaderFunc");
+    umd_log_stub_hr("pfnCreateVertexShaderFunc", S_OK);
     return S_OK;
 }
 
@@ -370,6 +413,7 @@ static HRESULT APIENTRY umd_g_pfnDeleteVertexShaderFunc(HANDLE hDevice, HANDLE a
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnDeleteVertexShaderFunc");
+    umd_log_stub_hr("pfnDeleteVertexShaderFunc", S_OK);
     return S_OK;
 }
 
@@ -378,6 +422,7 @@ static HRESULT APIENTRY umd_g_pfnSetVertexShaderFunc(HANDLE hDevice, HANDLE a1)
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnSetVertexShaderFunc");
+    umd_log_stub_hr("pfnSetVertexShaderFunc", S_OK);
     return S_OK;
 }
 
@@ -387,6 +432,7 @@ static HRESULT APIENTRY umd_g_pfnCreateVertexShaderDecl(HANDLE hDevice, D3DDDIAR
     (void)a1;
     (void)a2;
     umd_log_stub("pfnCreateVertexShaderDecl");
+    umd_log_stub_hr("pfnCreateVertexShaderDecl", S_OK);
     return S_OK;
 }
 
@@ -395,6 +441,7 @@ static HRESULT APIENTRY umd_g_pfnDeleteVertexShaderDecl(HANDLE hDevice, HANDLE a
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnDeleteVertexShaderDecl");
+    umd_log_stub_hr("pfnDeleteVertexShaderDecl", S_OK);
     return S_OK;
 }
 
@@ -403,6 +450,7 @@ static HRESULT APIENTRY umd_g_pfnSetVertexShaderDecl(HANDLE hDevice, HANDLE a1)
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnSetVertexShaderDecl");
+    umd_log_stub_hr("pfnSetVertexShaderDecl", S_OK);
     return S_OK;
 }
 
@@ -412,6 +460,7 @@ static HRESULT APIENTRY umd_g_pfnSetVertexShaderConstI(HANDLE hDevice, CONST D3D
     (void)a1;
     (void)a2;
     umd_log_stub("pfnSetVertexShaderConstI");
+    umd_log_stub_hr("pfnSetVertexShaderConstI", S_OK);
     return S_OK;
 }
 
@@ -421,6 +470,7 @@ static HRESULT APIENTRY umd_g_pfnSetVertexShaderConstB(HANDLE hDevice, CONST D3D
     (void)a1;
     (void)a2;
     umd_log_stub("pfnSetVertexShaderConstB");
+    umd_log_stub_hr("pfnSetVertexShaderConstB", S_OK);
     return S_OK;
 }
 
@@ -429,6 +479,7 @@ static HRESULT APIENTRY umd_g_pfnSetScissorRect(HANDLE hDevice, CONST RECT* a1)
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnSetScissorRect");
+    umd_log_stub_hr("pfnSetScissorRect", S_OK);
     return S_OK;
 }
 
@@ -437,6 +488,7 @@ static HRESULT APIENTRY umd_g_pfnSetStreamSource(HANDLE hDevice, CONST D3DDDIARG
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnSetStreamSource");
+    umd_log_stub_hr("pfnSetStreamSource", S_OK);
     return S_OK;
 }
 
@@ -445,6 +497,7 @@ static HRESULT APIENTRY umd_g_pfnSetStreamSourceFreq(HANDLE hDevice, CONST D3DDD
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnSetStreamSourceFreq");
+    umd_log_stub_hr("pfnSetStreamSourceFreq", S_OK);
     return S_OK;
 }
 
@@ -453,6 +506,7 @@ static HRESULT APIENTRY umd_g_pfnSetConvolutionKernelMono(HANDLE hDevice, CONST 
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnSetConvolutionKernelMono");
+    umd_log_stub_hr("pfnSetConvolutionKernelMono", S_OK);
     return S_OK;
 }
 
@@ -461,6 +515,7 @@ static HRESULT APIENTRY umd_g_pfnComposeRects(HANDLE hDevice, CONST D3DDDIARG_CO
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnComposeRects");
+    umd_log_stub_hr("pfnComposeRects", S_OK);
     return S_OK;
 }
 
@@ -469,6 +524,7 @@ static HRESULT APIENTRY umd_g_pfnBlt(HANDLE hDevice, CONST D3DDDIARG_BLT* a1)
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnBlt");
+    umd_log_stub_hr("pfnBlt", S_OK);
     return S_OK;
 }
 
@@ -477,6 +533,7 @@ static HRESULT APIENTRY umd_g_pfnColorFill(HANDLE hDevice, CONST D3DDDIARG_COLOR
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnColorFill");
+    umd_log_stub_hr("pfnColorFill", S_OK);
     return S_OK;
 }
 
@@ -485,6 +542,7 @@ static HRESULT APIENTRY umd_g_pfnDepthFill(HANDLE hDevice, CONST D3DDDIARG_DEPTH
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnDepthFill");
+    umd_log_stub_hr("pfnDepthFill", S_OK);
     return S_OK;
 }
 
@@ -493,6 +551,7 @@ static HRESULT APIENTRY umd_g_pfnCreateQuery(HANDLE hDevice, D3DDDIARG_CREATEQUE
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnCreateQuery");
+    umd_log_stub_hr("pfnCreateQuery", S_OK);
     return S_OK;
 }
 
@@ -501,6 +560,7 @@ static HRESULT APIENTRY umd_g_pfnDestroyQuery(HANDLE hDevice, CONST HANDLE a1)
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnDestroyQuery");
+    umd_log_stub_hr("pfnDestroyQuery", S_OK);
     return S_OK;
 }
 
@@ -509,6 +569,7 @@ static HRESULT APIENTRY umd_g_pfnIssueQuery(HANDLE hDevice, CONST D3DDDIARG_ISSU
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnIssueQuery");
+    umd_log_stub_hr("pfnIssueQuery", S_OK);
     return S_OK;
 }
 
@@ -517,6 +578,7 @@ static HRESULT APIENTRY umd_g_pfnGetQueryData(HANDLE hDevice, CONST D3DDDIARG_GE
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnGetQueryData");
+    umd_log_stub_hr("pfnGetQueryData", S_OK);
     return S_OK;
 }
 
@@ -525,6 +587,7 @@ static HRESULT APIENTRY umd_g_pfnSetRenderTarget(HANDLE hDevice, CONST D3DDDIARG
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnSetRenderTarget");
+    umd_log_stub_hr("pfnSetRenderTarget", S_OK);
     return S_OK;
 }
 
@@ -533,6 +596,7 @@ static HRESULT APIENTRY umd_g_pfnSetDepthStencil(HANDLE hDevice, CONST D3DDDIARG
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnSetDepthStencil");
+    umd_log_stub_hr("pfnSetDepthStencil", S_OK);
     return S_OK;
 }
 
@@ -541,6 +605,7 @@ static HRESULT APIENTRY umd_g_pfnGenerateMipSubLevels(HANDLE hDevice, CONST D3DD
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnGenerateMipSubLevels");
+    umd_log_stub_hr("pfnGenerateMipSubLevels", S_OK);
     return S_OK;
 }
 
@@ -550,6 +615,7 @@ static HRESULT APIENTRY umd_g_pfnSetPixelShaderConstI(HANDLE hDevice, CONST D3DD
     (void)a1;
     (void)a2;
     umd_log_stub("pfnSetPixelShaderConstI");
+    umd_log_stub_hr("pfnSetPixelShaderConstI", S_OK);
     return S_OK;
 }
 
@@ -559,6 +625,7 @@ static HRESULT APIENTRY umd_g_pfnSetPixelShaderConstB(HANDLE hDevice, CONST D3DD
     (void)a1;
     (void)a2;
     umd_log_stub("pfnSetPixelShaderConstB");
+    umd_log_stub_hr("pfnSetPixelShaderConstB", S_OK);
     return S_OK;
 }
 
@@ -568,6 +635,7 @@ static HRESULT APIENTRY umd_g_pfnCreatePixelShader(HANDLE hDevice, D3DDDIARG_CRE
     (void)a1;
     (void)a2;
     umd_log_stub("pfnCreatePixelShader");
+    umd_log_stub_hr("pfnCreatePixelShader", S_OK);
     return S_OK;
 }
 
@@ -576,6 +644,7 @@ static HRESULT APIENTRY umd_g_pfnDeletePixelShader(HANDLE hDevice, HANDLE a1)
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnDeletePixelShader");
+    umd_log_stub_hr("pfnDeletePixelShader", S_OK);
     return S_OK;
 }
 
@@ -584,6 +653,7 @@ static HRESULT APIENTRY umd_g_pfnCreateDecodeDevice(HANDLE hDevice, D3DDDIARG_CR
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnCreateDecodeDevice");
+    umd_log_stub_hr("pfnCreateDecodeDevice", S_OK);
     return S_OK;
 }
 
@@ -592,6 +662,7 @@ static HRESULT APIENTRY umd_g_pfnDestroyDecodeDevice(HANDLE hDevice, HANDLE a1)
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnDestroyDecodeDevice");
+    umd_log_stub_hr("pfnDestroyDecodeDevice", S_OK);
     return S_OK;
 }
 
@@ -600,6 +671,7 @@ static HRESULT APIENTRY umd_g_pfnSetDecodeRenderTarget(HANDLE hDevice, CONST D3D
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnSetDecodeRenderTarget");
+    umd_log_stub_hr("pfnSetDecodeRenderTarget", S_OK);
     return S_OK;
 }
 
@@ -608,6 +680,7 @@ static HRESULT APIENTRY umd_g_pfnDecodeBeginFrame(HANDLE hDevice, D3DDDIARG_DECO
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnDecodeBeginFrame");
+    umd_log_stub_hr("pfnDecodeBeginFrame", S_OK);
     return S_OK;
 }
 
@@ -616,6 +689,7 @@ static HRESULT APIENTRY umd_g_pfnDecodeEndFrame(HANDLE hDevice, D3DDDIARG_DECODE
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnDecodeEndFrame");
+    umd_log_stub_hr("pfnDecodeEndFrame", S_OK);
     return S_OK;
 }
 
@@ -624,6 +698,7 @@ static HRESULT APIENTRY umd_g_pfnDecodeExecute(HANDLE hDevice, CONST D3DDDIARG_D
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnDecodeExecute");
+    umd_log_stub_hr("pfnDecodeExecute", S_OK);
     return S_OK;
 }
 
@@ -632,6 +707,7 @@ static HRESULT APIENTRY umd_g_pfnDecodeExtensionExecute(HANDLE hDevice, CONST D3
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnDecodeExtensionExecute");
+    umd_log_stub_hr("pfnDecodeExtensionExecute", S_OK);
     return S_OK;
 }
 
@@ -640,6 +716,7 @@ static HRESULT APIENTRY umd_g_pfnCreateVideoProcessDevice(HANDLE hDevice, D3DDDI
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnCreateVideoProcessDevice");
+    umd_log_stub_hr("pfnCreateVideoProcessDevice", S_OK);
     return S_OK;
 }
 
@@ -648,6 +725,7 @@ static HRESULT APIENTRY umd_g_pfnDestroyVideoProcessDevice(HANDLE hDevice, HANDL
     (void)hDevice;
     (void)hVideoProcessor;
     umd_log_stub("pfnDestroyVideoProcessDevice");
+    umd_log_stub_hr("pfnDestroyVideoProcessDevice", S_OK);
     return S_OK;
 }
 
@@ -656,6 +734,7 @@ static HRESULT APIENTRY umd_g_pfnVideoProcessBeginFrame(HANDLE hDevice, HANDLE h
     (void)hDevice;
     (void)hVideoProcess;
     umd_log_stub("pfnVideoProcessBeginFrame");
+    umd_log_stub_hr("pfnVideoProcessBeginFrame", S_OK);
     return S_OK;
 }
 
@@ -664,6 +743,7 @@ static HRESULT APIENTRY umd_g_pfnVideoProcessEndFrame(HANDLE hDevice, D3DDDIARG_
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnVideoProcessEndFrame");
+    umd_log_stub_hr("pfnVideoProcessEndFrame", S_OK);
     return S_OK;
 }
 
@@ -672,6 +752,7 @@ static HRESULT APIENTRY umd_g_pfnSetVideoProcessRenderTarget(HANDLE hDevice, CON
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnSetVideoProcessRenderTarget");
+    umd_log_stub_hr("pfnSetVideoProcessRenderTarget", S_OK);
     return S_OK;
 }
 
@@ -680,6 +761,7 @@ static HRESULT APIENTRY umd_g_pfnVideoProcessBlt(HANDLE hDevice, CONST D3DDDIARG
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnVideoProcessBlt");
+    umd_log_stub_hr("pfnVideoProcessBlt", S_OK);
     return S_OK;
 }
 
@@ -688,6 +770,7 @@ static HRESULT APIENTRY umd_g_pfnCreateExtensionDevice(HANDLE hDevice, D3DDDIARG
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnCreateExtensionDevice");
+    umd_log_stub_hr("pfnCreateExtensionDevice", S_OK);
     return S_OK;
 }
 
@@ -696,6 +779,7 @@ static HRESULT APIENTRY umd_g_pfnDestroyExtensionDevice(HANDLE hDevice, HANDLE h
     (void)hDevice;
     (void)hExtension;
     umd_log_stub("pfnDestroyExtensionDevice");
+    umd_log_stub_hr("pfnDestroyExtensionDevice", S_OK);
     return S_OK;
 }
 
@@ -704,6 +788,7 @@ static HRESULT APIENTRY umd_g_pfnExtensionExecute(HANDLE hDevice, CONST D3DDDIAR
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnExtensionExecute");
+    umd_log_stub_hr("pfnExtensionExecute", S_OK);
     return S_OK;
 }
 
@@ -712,6 +797,7 @@ static HRESULT APIENTRY umd_g_pfnCreateOverlay(HANDLE hDevice, D3DDDIARG_CREATEO
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnCreateOverlay");
+    umd_log_stub_hr("pfnCreateOverlay", S_OK);
     return S_OK;
 }
 
@@ -720,6 +806,7 @@ static HRESULT APIENTRY umd_g_pfnUpdateOverlay(HANDLE hDevice, CONST D3DDDIARG_U
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnUpdateOverlay");
+    umd_log_stub_hr("pfnUpdateOverlay", S_OK);
     return S_OK;
 }
 
@@ -728,6 +815,7 @@ static HRESULT APIENTRY umd_g_pfnFlipOverlay(HANDLE hDevice, CONST D3DDDIARG_FLI
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnFlipOverlay");
+    umd_log_stub_hr("pfnFlipOverlay", S_OK);
     return S_OK;
 }
 
@@ -736,6 +824,7 @@ static HRESULT APIENTRY umd_g_pfnGetOverlayColorControls(HANDLE hDevice, D3DDDIA
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnGetOverlayColorControls");
+    umd_log_stub_hr("pfnGetOverlayColorControls", S_OK);
     return S_OK;
 }
 
@@ -744,6 +833,7 @@ static HRESULT APIENTRY umd_g_pfnSetOverlayColorControls(HANDLE hDevice, CONST D
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnSetOverlayColorControls");
+    umd_log_stub_hr("pfnSetOverlayColorControls", S_OK);
     return S_OK;
 }
 
@@ -752,6 +842,7 @@ static HRESULT APIENTRY umd_g_pfnDestroyOverlay(HANDLE hDevice, CONST D3DDDIARG_
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnDestroyOverlay");
+    umd_log_stub_hr("pfnDestroyOverlay", S_OK);
     return S_OK;
 }
 
@@ -759,6 +850,7 @@ static HRESULT APIENTRY umd_g_pfnDestroyDevice(HANDLE hDevice)
 {
     (void)hDevice;
     umd_log_stub("pfnDestroyDevice");
+    umd_log_stub_hr("pfnDestroyDevice", S_OK);
     return S_OK;
 }
 
@@ -767,6 +859,7 @@ static HRESULT APIENTRY umd_g_pfnQueryResourceResidency(HANDLE hDevice, CONST D3
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnQueryResourceResidency");
+    umd_log_stub_hr("pfnQueryResourceResidency", S_OK);
     return S_OK;
 }
 
@@ -775,6 +868,7 @@ static HRESULT APIENTRY umd_g_pfnOpenResource(HANDLE hDevice, D3DDDIARG_OPENRESO
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnOpenResource");
+    umd_log_stub_hr("pfnOpenResource", S_OK);
     return S_OK;
 }
 
@@ -783,6 +877,7 @@ static HRESULT APIENTRY umd_g_pfnGetCaptureAllocationHandle(HANDLE hDevice, D3DD
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnGetCaptureAllocationHandle");
+    umd_log_stub_hr("pfnGetCaptureAllocationHandle", S_OK);
     return S_OK;
 }
 
@@ -791,6 +886,7 @@ static HRESULT APIENTRY umd_g_pfnCaptureToSysMem(HANDLE hDevice, CONST D3DDDIARG
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnCaptureToSysMem");
+    umd_log_stub_hr("pfnCaptureToSysMem", S_OK);
     return S_OK;
 }
 
@@ -799,6 +895,7 @@ static HRESULT APIENTRY umd_g_pfnLockAsync(HANDLE hDevice, D3DDDIARG_LOCKASYNC* 
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnLockAsync");
+    umd_log_stub_hr("pfnLockAsync", S_OK);
     return S_OK;
 }
 
@@ -807,6 +904,7 @@ static HRESULT APIENTRY umd_g_pfnUnlockAsync(HANDLE hDevice, CONST D3DDDIARG_UNL
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnUnlockAsync");
+    umd_log_stub_hr("pfnUnlockAsync", S_OK);
     return S_OK;
 }
 
@@ -815,6 +913,7 @@ static HRESULT APIENTRY umd_g_pfnRename(HANDLE hDevice, CONST D3DDDIARG_RENAME* 
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnRename");
+    umd_log_stub_hr("pfnRename", S_OK);
     return S_OK;
 }
 
@@ -823,6 +922,7 @@ static HRESULT APIENTRY umd_g_pfnCreateVideoProcessor(HANDLE a0, D3DDDIARG_DXVAH
     (void)a0;
     (void)a1;
     umd_log_stub("pfnCreateVideoProcessor");
+    umd_log_stub_hr("pfnCreateVideoProcessor", S_OK);
     return S_OK;
 }
 
@@ -831,6 +931,7 @@ static HRESULT APIENTRY umd_g_pfnSetVideoProcessBltState(HANDLE a0, CONST D3DDDI
     (void)a0;
     (void)a1;
     umd_log_stub("pfnSetVideoProcessBltState");
+    umd_log_stub_hr("pfnSetVideoProcessBltState", S_OK);
     return S_OK;
 }
 
@@ -839,6 +940,7 @@ static HRESULT APIENTRY umd_g_pfnGetVideoProcessBltStatePrivate(HANDLE a0, D3DDD
     (void)a0;
     (void)a1;
     umd_log_stub("pfnGetVideoProcessBltStatePrivate");
+    umd_log_stub_hr("pfnGetVideoProcessBltStatePrivate", S_OK);
     return S_OK;
 }
 
@@ -847,6 +949,7 @@ static HRESULT APIENTRY umd_g_pfnSetVideoProcessStreamState(HANDLE a0, CONST D3D
     (void)a0;
     (void)a1;
     umd_log_stub("pfnSetVideoProcessStreamState");
+    umd_log_stub_hr("pfnSetVideoProcessStreamState", S_OK);
     return S_OK;
 }
 
@@ -855,6 +958,7 @@ static HRESULT APIENTRY umd_g_pfnGetVideoProcessStreamStatePrivate(HANDLE a0, D3
     (void)a0;
     (void)a1;
     umd_log_stub("pfnGetVideoProcessStreamStatePrivate");
+    umd_log_stub_hr("pfnGetVideoProcessStreamStatePrivate", S_OK);
     return S_OK;
 }
 
@@ -863,6 +967,7 @@ static HRESULT APIENTRY umd_g_pfnVideoProcessBltHD(HANDLE a0, CONST D3DDDIARG_DX
     (void)a0;
     (void)a1;
     umd_log_stub("pfnVideoProcessBltHD");
+    umd_log_stub_hr("pfnVideoProcessBltHD", S_OK);
     return S_OK;
 }
 
@@ -871,6 +976,7 @@ static HRESULT APIENTRY umd_g_pfnDestroyVideoProcessor(HANDLE a0, HANDLE a1)
     (void)a0;
     (void)a1;
     umd_log_stub("pfnDestroyVideoProcessor");
+    umd_log_stub_hr("pfnDestroyVideoProcessor", S_OK);
     return S_OK;
 }
 
@@ -879,6 +985,7 @@ static HRESULT APIENTRY umd_g_pfnCreateAuthenticatedChannel(HANDLE hDevice, D3DD
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnCreateAuthenticatedChannel");
+    umd_log_stub_hr("pfnCreateAuthenticatedChannel", S_OK);
     return S_OK;
 }
 
@@ -887,6 +994,7 @@ static HRESULT APIENTRY umd_g_pfnAuthenticatedChannelKeyExchange(HANDLE hDevice,
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnAuthenticatedChannelKeyExchange");
+    umd_log_stub_hr("pfnAuthenticatedChannelKeyExchange", S_OK);
     return S_OK;
 }
 
@@ -895,6 +1003,7 @@ static HRESULT APIENTRY umd_g_pfnQueryAuthenticatedChannel(HANDLE hDevice, CONST
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnQueryAuthenticatedChannel");
+    umd_log_stub_hr("pfnQueryAuthenticatedChannel", S_OK);
     return S_OK;
 }
 
@@ -903,6 +1012,7 @@ static HRESULT APIENTRY umd_g_pfnConfigureAuthenticatedChannel(HANDLE hDevice, C
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnConfigureAuthenticatedChannel");
+    umd_log_stub_hr("pfnConfigureAuthenticatedChannel", S_OK);
     return S_OK;
 }
 
@@ -911,6 +1021,7 @@ static HRESULT APIENTRY umd_g_pfnDestroyAuthenticatedChannel(HANDLE hDevice, CON
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnDestroyAuthenticatedChannel");
+    umd_log_stub_hr("pfnDestroyAuthenticatedChannel", S_OK);
     return S_OK;
 }
 
@@ -919,6 +1030,7 @@ static HRESULT APIENTRY umd_g_pfnCreateCryptoSession(HANDLE hDevice, D3DDDIARG_C
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnCreateCryptoSession");
+    umd_log_stub_hr("pfnCreateCryptoSession", S_OK);
     return S_OK;
 }
 
@@ -927,6 +1039,7 @@ static HRESULT APIENTRY umd_g_pfnCryptoSessionKeyExchange(HANDLE hDevice, D3DDDI
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnCryptoSessionKeyExchange");
+    umd_log_stub_hr("pfnCryptoSessionKeyExchange", S_OK);
     return S_OK;
 }
 
@@ -935,6 +1048,7 @@ static HRESULT APIENTRY umd_g_pfnDestroyCryptoSession(HANDLE hDevice, CONST D3DD
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnDestroyCryptoSession");
+    umd_log_stub_hr("pfnDestroyCryptoSession", S_OK);
     return S_OK;
 }
 
@@ -943,6 +1057,7 @@ static HRESULT APIENTRY umd_g_pfnEncryptionBlt(HANDLE hDevice, CONST D3DDDIARG_E
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnEncryptionBlt");
+    umd_log_stub_hr("pfnEncryptionBlt", S_OK);
     return S_OK;
 }
 
@@ -951,6 +1066,7 @@ static HRESULT APIENTRY umd_g_pfnGetPitch(HANDLE hDevice, D3DDDIARG_GETPITCH* a1
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnGetPitch");
+    umd_log_stub_hr("pfnGetPitch", S_OK);
     return S_OK;
 }
 
@@ -959,6 +1075,7 @@ static HRESULT APIENTRY umd_g_pfnStartSessionKeyRefresh(HANDLE hDevice, CONST D3
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnStartSessionKeyRefresh");
+    umd_log_stub_hr("pfnStartSessionKeyRefresh", S_OK);
     return S_OK;
 }
 
@@ -967,6 +1084,7 @@ static HRESULT APIENTRY umd_g_pfnFinishSessionKeyRefresh(HANDLE hDevice, CONST D
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnFinishSessionKeyRefresh");
+    umd_log_stub_hr("pfnFinishSessionKeyRefresh", S_OK);
     return S_OK;
 }
 
@@ -975,6 +1093,7 @@ static HRESULT APIENTRY umd_g_pfnGetEncryptionBltKey(HANDLE hDevice, CONST D3DDD
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnGetEncryptionBltKey");
+    umd_log_stub_hr("pfnGetEncryptionBltKey", S_OK);
     return S_OK;
 }
 
@@ -983,6 +1102,7 @@ static HRESULT APIENTRY umd_g_pfnDecryptionBlt(HANDLE hDevice, CONST D3DDDIARG_D
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnDecryptionBlt");
+    umd_log_stub_hr("pfnDecryptionBlt", S_OK);
     return S_OK;
 }
 
@@ -991,6 +1111,7 @@ static HRESULT APIENTRY umd_g_pfnResolveSharedResource(HANDLE hDevice, CONST D3D
     (void)hDevice;
     (void)a1;
     umd_log_stub("pfnResolveSharedResource");
+    umd_log_stub_hr("pfnResolveSharedResource", S_OK);
     return S_OK;
 }
 

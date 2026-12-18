@@ -954,8 +954,19 @@ NTSTATUS NTAPI DxgkDdiCreateAllocation(PVOID hAdapter, PVOID pArg)
             }
         }
 
+        info[0x08 / 4] = 4096; /* Alignment (preview.93: was 0) */
         info[0x0C / 4] = size; /* Size */
         info[0x10 / 4] = size; /* PitchAlignedSize */
+        if (width == 1280 && height == 800) {
+            gma900_sticky("alloc1280x800-size", size);
+            gma900_sticky("alloc1280x800-fmt", format);
+            gma900_sticky("alloc1280x800-usage", type);
+            gma900_trace_push(1, "alloc1280x800", size);
+        }
+        gma900_sticky("alloc-last-w", width);
+        gma900_sticky("alloc-last-h", height);
+        gma900_sticky("alloc-last-size", size);
+        gma900_sticky("alloc-last-type", type);
         /* Segment ids are 1-based: our only segment is segment 1, so
          * PreferredSegment.SegmentId0 = 1 and bit 0 of the segment-set
          * masks is set (1 << (1 - 1)). */
@@ -1023,8 +1034,8 @@ NTSTATUS NTAPI DxgkDdiDescribeAllocation(PVOID hAdapter, PVOID pArg)
     a[3] = 0;
     a[4] = 0;
     a[5] = 0;
-    a[6] = 0;
-    a[7] = 0;
+    a[6] = 60;   /* RefreshRate.Numerator (preview.93: was 0/0) */
+    a[7] = 1;    /* RefreshRate.Denominator */
     a[8] = 0;
     if (al == NULL || al->Magic != GMA900_ALLOC_MAGIC) {
         return STATUS_INVALID_PARAMETER;
@@ -2111,7 +2122,15 @@ NTSTATUS NTAPI DxgkDdiPresent(PVOID hContext, PVOID pArg)
 }
 GMA900_STUB_2(DxgkDdiUpdateOverlay)
 GMA900_STUB_2(DxgkDdiFlipOverlay)
-GMA900_STUB_2(DxgkDdiSetDisplayPrivateDriverFormat)
+NTSTATUS NTAPI DxgkDdiSetDisplayPrivateDriverFormat(PVOID hAdapter, PVOID pArg)
+{
+    /* preview.93: dxgkrnl calls this during SetDisplayMode; NOT_SUPPORTED
+     * made the mode set fail. */
+    UNREFERENCED_PARAMETER(hAdapter);
+    UNREFERENCED_PARAMETER(pArg);
+    gma900_mark_stage("set-private-driver-format", 0);
+    return STATUS_SUCCESS;
+}
 GMA900_STUB_2(DxgkDdiDescribePageTable)
 GMA900_STUB_2(DxgkDdiUpdatePageTable)
 GMA900_STUB_2(DxgkDdiUpdatePageDirectory)

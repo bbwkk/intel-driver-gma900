@@ -19,6 +19,27 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.93 (DWM дошёл до Present)**: добавлено логирование UMD с hr и
+  аргументами (CreateResource flags/vidpn/surfcount, SetDisplayMode
+  hRes/hAlloc/hr, Present hr src/dst alloc, FAILED-строки в Lock/Unlock/
+  CreateResource/OpenResource/Present/Blt/Clear/GetQueryData/CreateQuery,
+  stub-функции логируют ненулевой hr).  KMD: `DescribeAllocation` теперь
+  RefreshRate 60/1 (было 0/0), `SetDisplayPrivateDriverFormat` →
+  STATUS_SUCCESS, `CreateAllocation` Alignment=4096 + Gma900Sticky записи
+  alloc1280x800-*/alloc-last-*.
+  Результат на ноутбуке: **`SetDisplayMode hr=0x0`** (стало проходить),
+  `DwmIsCompositionEnabled = 1` после рестарта uxsms (композиция
+  ВКЛЮЧАЕТСЯ).  DWM создаёт устройство, три RT 1280×800 (fmt 21, usage 1,
+  flags 0x10081), рисует (DrawPrimitive, DrawIndexedPrimitive, Blt,
+  SetShader/SetTexture, CreateResource текстур, Clear), Flush, Present —
+  но **`Present hr=0x80004005 (E_FAIL)` от pfnPresentCb** — после чего
+  `DeletePixelShader ×3 → DestroyDevice` и цикл `CreateDevice → … →
+  DestroyDevice` повторяется (логи 923 КБ–13 МБ).  Стубы: только
+  `pfnTexBlt` (сотни вызовов).  KMD-милстоуны за прогон: present=857,
+  patch=4743, submit=5168, dpc=12113, control-interrupt=2585; sticky
+  present-flags=0x1 (Blt), patchlist-n=2, exec-oob отсутствует.
+  Registry DWM Composition переставлено в 0 (загрузка в Basic, пока Present
+  не починен).
 - **preview.92 (FL 9_1 ДОСТИГНУТ)**: по разбору d3d10level9 (`0x1780f34a`
   сдвигает младшие 3 бита FORMATOP.Operations <<5; `0x1780f513` srgb-пары
   при SRGBREAD; маппинг `0x17864e40` — BC2/BC3 это DXT2/DXT4, не DXT3/5)
