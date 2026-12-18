@@ -49,10 +49,14 @@
   На железе (preview.99, Composition=1+uxsms): DWM рисует (draw#1..10 —
   type 5-strip/4-list, ps generic из-за несовпадения классификации),
   `Present hr=0x0` без DestroyDevice, но **`stats: pixels=0 tris=0`** —
-  растеризатор не выдал треугольников (шейдерные программы DWM содержат
-  COMMENT-токены с длиной в bits16..30 — исправлено в последней правке,
-  ещё не проверено на железе; после теста ноутбук на время стал недоступен,
-  Composition=0/ Basic).
+  растеризатор не выдал треугольников.  Исправлено: пропуск version-токена
+  (0xFFFE/0xFFFF) и COMMENT (длина в bits 16..30); опкоды DWM теперь видны
+  (VS: defi/mov/…, PS: def/dcl/texld/mov…, 0x2048-подобные параметры), но
+  `stats: pixels=0 tris=0` сохраняется — интерпретатор на реальных байткодах
+  DWM ещё не отрабатывает (нужна отладка разбора токенов/регистров на
+  настоящем шейдере).  Composition=0, Basic восстановлен; ноутбук периодически
+  пропадал из сети после тестов Aero (возможен сбой/перезагрузка при
+  композиции).
 - **preview.98 (Flip Present РАБОТАЕТ)**: `tools/flip_test.c` доработан:
   `D3DKMTSetVidPnSourceOwner(EXCLUSIVE)` перед SetDisplayMode, валидные
   `ScanLineOrdering=1`, `DisplayOrientation=1`, `Flags.CreateResource=1` →
