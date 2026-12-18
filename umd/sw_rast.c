@@ -962,6 +962,26 @@ static int sw_fast_addr_i(int mode, int i, int size);
 static uint32_t sw_fast_blend(uint32_t s, uint32_t d, const sw_rast_context *c);
 static void sw_ps_detect_blur(const sw_rast_context *c, sw_blur_info *bi);
 
+typedef struct sw_fast_ps {
+    int kind;      /* 0 generic, 1 solid const, 2 solid v0, 3 tex copy,
+                      4 tex * const, 5 tex * vertex colour,
+                      6 solid from t0 (68B), 7 tex * tN constant colour */
+    int sampler;
+    int texcoord_idx;  /* tN register read by texld */
+    int const_idx;
+    int mul_t;         /* kind 7: the tN register multiplied in */
+    int alpha_override; /* -1 none, else 0..255 (96B mov r0.w, c0.x) */
+    float const_rgba[4];
+    float mul_rgba[4];
+} sw_fast_ps;
+
+static void sw_ps_fast_analyze(const sw_rast_context *c, sw_fast_ps *fp);
+static int sw_light_tri(sw_rast_context *c, const sw_fast_ps *fp,
+                        const sw_tri_vertex *a, const sw_tri_vertex *b,
+                        const sw_tri_vertex *d, float ax, float ay, float bx,
+                        float by, float cx, float cy, float area, int minx,
+                        int miny, int maxx, int maxy);
+
 static void sw_raster_triangle(sw_rast_context *c, const sw_vertex_out *va,
                                const sw_vertex_out *vb, const sw_vertex_out *vc,
                                int ps_class, const sw_blur_info *bi)
@@ -1017,6 +1037,137 @@ static void sw_raster_triangle(sw_rast_context *c, const sw_vertex_out *va,
         return;
     }
     c->stat_triangles++;
+    /* preview.107: fixed-point integer 8-tap blur loop (no float / no
+     * per-pixel barycentric interpolation of the 8 texture pairs) */
+    if (bi != NULL && bi->active) {
+        const sw_rast_tex *tx = &c->tex[0];
+        if (tx->data != NULL && tx->width > 0 && tx->height > 0 &&
+            (tx->format == 22 || tx->format == 21) &&
+            tx->addr_u == 2 && tx->addr_v == 2) {
+            static const int bt[8][2] = {
+                { 1, 2 }, { 1, 0 }, { 2, 0 }, { 2, 2 },
+                { 3, 0 }, { 3, 2 }, { 4, 0 }, { 4, 2 }
+            };
+            float inv = 1.0f / area;
+            float w0dx = (by - cy) * inv, w0dy = (cx - bx) * inv;
+            float w1dx = (cy - ay) * inv, w1dy = (ax - cx) * inv;
+            int32_t ufp[8], vfp[8], dudx[8], dvdx[8], dudy[8], dvdy[8];
+            int tw = tx->width, th = tx->height;
+            int k, x, y;
+            float fx0 = (float)minx, fy0 = (float)miny;
+            float w0m = ((bx - fx0) * (cy - fy0) - (by - fy0) * (cx - fx0)) * inv;
+            float w1m = ((cx - fx0) * (ay - fy0) - (cy - fy0) * (ax - fx0)) * inv;
+            float w2m = 1.0f - w0m - w1m;
+            for (k = 0; k < 8; k++) {
+                int ti = 2 + bt[k][0], c0 = bt[k][1];
+                float ua = a.attr[ti][c0], va = a.attr[ti][c0 + 1];
+                float ub = b.attr[ti][c0], vb = b.attr[ti][c0 + 1];
+                float uc = d.attr[ti][c0], vc = d.attr[ti][c0 + 1];
+                float um = w0m * ua + w1m * ub + w2m * uc;
+                float vm = w0m * va + w1m * vb + w2m * vc;
+                float gudx = w0dx * ua + w1dx * ub - (w0dx + w1dx) * uc;
+                float gvdx = w0dx * va + w1dx * vb - (w0dx + w1dx) * vc;
+                float gudy = w0dy * ua + w1dy * ub - (w0dy + w1dy) * uc;
+                float gvdy = w0dy * va + w1dy * vb - (w0dy + w1dy) * vc;
+                ufp[k] = (int32_t)(um * (float)tw * 65536.0f);
+                vfp[k] = (int32_t)(vm * (float)th * 65536.0f);
+                dudx[k] = (int32_t)(gudx * (float)tw * 65536.0f);
+                dvdx[k] = (int32_t)(gvdx * (float)th * 65536.0f);
+                dudy[k] = (int32_t)(gudy * (float)tw * 65536.0f);
+                dvdy[k] = (int32_t)(gvdy * (float)th * 65536.0f);
+            }
+            {
+                float w0 = w0m, w1 = w1m;
+                for (y = miny; y <= maxy; y++) {
+                    float w0r = w0, w1r = w1;
+                    int32_t u[8], v[8];
+                    for (k = 0; k < 8; k++) {
+                        u[k] = ufp[k];
+                        v[k] = vfp[k];
+                    }
+                    for (x = minx; x <= maxx; x++, w0r += w0dx, w1r += w1dx) {
+                        int ar = 0, ag = 0, ab = 0, r, g, bl;
+                        uint32_t s;
+                        if (w0r >= 0.0f && w1r >= 0.0f && w0r + w1r <= 1.0f) {
+                            for (k = 0; k < 8; k++) {
+                                int sx = u[k] >> 16;
+                                int sy = v[k] >> 16;
+                                uint32_t p;
+                                if (sx < 0) sx = 0;
+                                else if (sx >= tw) sx = tw - 1;
+                                if (sy < 0) sy = 0;
+                                else if (sy >= th) sy = th - 1;
+                                p = *(const uint32_t *)(tx->data +
+                                    (size_t)sy * (size_t)tx->pitch +
+                                    (size_t)sx * 4u);
+                                if (tx->format == 22) {
+                                    p |= 0xFF000000u;
+                                }
+                                ar += (int)((p >> 16) & 0xFFu) * bi->w[k][0];
+                                ag += (int)((p >> 8) & 0xFFu) * bi->w[k][1];
+                                ab += (int)(p & 0xFFu) * bi->w[k][2];
+                            }
+                            r = ar >> 8;
+                            g = ag >> 8;
+                            bl = ab >> 8;
+                            if (bi->active == 2) {
+                                int luma = (54 * r + 183 * g + 19 * bl) >> 8;
+                                if (luma < 0) luma = 0;
+                                if (luma > 255) luma = 255;
+                                r = ((r * bi->k9r + luma * bi->k8r) >> 8) + bi->k10r;
+                                g = ((g * bi->k9g + luma * bi->k8g) >> 8) + bi->k10g;
+                                bl = ((bl * bi->k9b + luma * bi->k8b) >> 8) + bi->k10b;
+                            }
+                            if (r < 0) r = 0;
+                            if (r > 255) r = 255;
+                            if (g < 0) g = 0;
+                            if (g > 255) g = 255;
+                            if (bl < 0) bl = 0;
+                            if (bl > 255) bl = 255;
+                            s = 0xFF000000u | ((uint32_t)r << 16) |
+                                ((uint32_t)g << 8) | (uint32_t)bl;
+                            {
+                                uint32_t *dst = (uint32_t *)(c->rt +
+                                    (size_t)y * (size_t)c->rt_pitch) + x;
+                                if (c->blend_enable) {
+                                    *dst = sw_fast_blend(s, *dst, c);
+                                } else {
+                                    *dst = s;
+                                }
+                            }
+                            c->stat_pixels++;
+                            c->stat_fast++;
+                        }
+                        for (k = 0; k < 8; k++) {
+                            u[k] += dudx[k];
+                            v[k] += dvdx[k];
+                        }
+                    }
+                    for (k = 0; k < 8; k++) {
+                        ufp[k] += dudy[k];
+                        vfp[k] += dvdy[k];
+                    }
+                    w0 += w0dy;
+                    w1 += w1dy;
+                }
+            }
+            free(ps);
+            return;
+        }
+    }
+    /* preview.107: light fixed-point path for the other fast PS kinds
+     * (copy / tex*const / tex*t2 / solid) on triangles that did not form an
+     * axis-aligned quad */
+    if (bi == NULL || !bi->active) {
+        sw_fast_ps fp;
+        sw_ps_fast_analyze(c, &fp);
+        if (fp.kind != 0 &&
+            sw_light_tri(c, &fp, &a, &b, &d, ax, ay, bx, by, cx, cy, area,
+                         minx, miny, maxx, maxy)) {
+            free(ps);
+            return;
+        }
+    }
     for (y = miny; y <= maxy; y++) {
         for (x = minx; x <= maxx; x++) {
             float px = (float)x, py = (float)y;
@@ -1046,7 +1197,7 @@ static void sw_raster_triangle(sw_rast_context *c, const sw_vertex_out *va,
             if (bi != NULL && bi->active) {
                 /* preview.106: integer 8-tap Aero Glass blur (496B / 604B) */
                 static const int btap[8][2] = {
-                    { 0, 0 }, { 1, 0 }, { 2, 0 }, { 2, 2 },
+                    { 1, 2 }, { 1, 0 }, { 2, 0 }, { 2, 2 },
                     { 3, 0 }, { 3, 2 }, { 4, 0 }, { 4, 2 }
                 };
                 const sw_rast_tex *tx = &c->tex[0];
@@ -1246,18 +1397,7 @@ int sw_rast_debug_vertex(const sw_rast_context *c, int vtx, float pos[4],
 /* ------------------------------------------------------------------ */
 /* preview.103: fast integer scanline paths for axis-aligned quads     */
 /* ------------------------------------------------------------------ */
-typedef struct sw_fast_ps {
-    int kind;      /* 0 generic, 1 solid const, 2 solid v0, 3 tex copy,
-                      4 tex * const, 5 tex * vertex colour,
-                      6 solid from t0 (68B), 7 tex * tN constant colour */
-    int sampler;
-    int texcoord_idx;  /* tN register read by texld */
-    int const_idx;
-    int mul_t;         /* kind 7: the tN register multiplied in */
-    int alpha_override; /* -1 none, else 0..255 (96B mov r0.w, c0.x) */
-    float const_rgba[4];
-    float mul_rgba[4];
-} sw_fast_ps;
+
 
 static void sw_ps_fast_analyze(const sw_rast_context *c, sw_fast_ps *fp)
 {
@@ -1472,6 +1612,211 @@ static uint32_t sw_fast_blend(uint32_t s, uint32_t d, const sw_rast_context *c)
     return (a << 24) | (r << 16) | (g << 8) | b;
 }
 
+static int sw_light_tri(sw_rast_context *c, const sw_fast_ps *fp,
+                        const sw_tri_vertex *a, const sw_tri_vertex *b,
+                        const sw_tri_vertex *d, float ax, float ay, float bx,
+                        float by, float cx, float cy, float area, int minx,
+                        int miny, int maxx, int maxy)
+{
+    const sw_rast_tex *tx = &c->tex[fp->sampler & 7];
+    int kind = fp->kind;
+    int is_solid = (kind == 1 || kind == 2 || kind == 6);
+    int is_tex = (kind == 3 || kind == 4 || kind == 5 || kind == 7);
+    int is_mul = (kind == 4 || kind == 5 || kind == 7);
+    int tex32;
+    float inv = 1.0f / area;
+    float w0dx = (by - cy) * inv, w0dy = (cx - bx) * inv;
+    float w1dx = (cy - ay) * inv, w1dy = (ax - cx) * inv;
+    float fx0 = (float)minx, fy0 = (float)miny;
+    float w0m = ((bx - fx0) * (cy - fy0) - (by - fy0) * (cx - fx0)) * inv;
+    float w1m = ((cx - fx0) * (ay - fy0) - (cy - fy0) * (ax - fx0)) * inv;
+    float w2m = 1.0f - w0m - w1m;
+    int tw = 0, th = 0;
+    int32_t ufp = 0, vfp = 0, dudx = 0, dvdx = 0, dudy = 0, dvdy = 0;
+    int32_t cfp[4], cdx[4], cdy[4];
+    int k, x, y;
+    int aov = fp->alpha_override;
+    uint32_t solid = 0;
+
+    if (!is_solid && !is_tex) {
+        return 0;
+    }
+    if (is_tex) {
+        if (tx->data == NULL || tx->width <= 0 || tx->height <= 0 ||
+            !(tx->format == 21 || tx->format == 22) ||
+            tx->addr_u != 2 || tx->addr_v != 2) {
+            return 0;
+        }
+        tw = tx->width;
+        th = tx->height;
+    }
+    (void)tex32;
+    if (is_solid) {
+        float col[4];
+        int ch;
+        if (kind == 1) {
+            memcpy(col, fp->const_rgba, sizeof(col));
+        } else if (kind == 6) {
+            col[0] = a->attr[2][2];
+            col[1] = a->attr[2][1];
+            col[2] = a->attr[2][0];
+            col[3] = a->attr[2][3];
+        } else {
+            memcpy(col, a->attr[0], sizeof(col));
+        }
+        for (ch = 0; ch < 4; ch++) {
+            int v = (int)(col[ch] * 255.0f + 0.5f);
+            if (v < 0) v = 0;
+            if (v > 255) v = 255;
+            cfp[ch] = v;
+        }
+        solid = ((uint32_t)cfp[3] << 24) | ((uint32_t)cfp[0] << 16) |
+                ((uint32_t)cfp[1] << 8) | (uint32_t)cfp[2];
+        for (y = miny; y <= maxy; y++) {
+            float w0 = w0m + w0dy * (float)(y - miny);
+            float w1 = w1m + w1dy * (float)(y - miny);
+            for (x = minx; x <= maxx; x++, w0 += w0dx, w1 += w1dx) {
+                uint32_t s;
+                uint32_t *dst;
+                if (!(w0 >= 0.0f && w1 >= 0.0f && w0 + w1 <= 1.0f)) {
+                    continue;
+                }
+                dst = (uint32_t *)(c->rt + (size_t)y * (size_t)c->rt_pitch) + x;
+                s = solid;
+                if (c->blend_enable) {
+                    *dst = sw_fast_blend(s, *dst, c);
+                } else {
+                    *dst = s;
+                }
+                c->stat_pixels++;
+                c->stat_fast++;
+            }
+        }
+        return 1;
+    }
+
+    /* textured: uv from t[texcoord_idx].xy */
+    {
+        int ti = 2 + (fp->texcoord_idx & 7);
+        float ua = a->attr[ti][0], va = a->attr[ti][1];
+        float ub = b->attr[ti][0], vb = b->attr[ti][1];
+        float uc = d->attr[ti][0], vc = d->attr[ti][1];
+        float um = w0m * ua + w1m * ub + w2m * uc;
+        float vm = w0m * va + w1m * vb + w2m * vc;
+        float gudx = w0dx * ua + w1dx * ub - (w0dx + w1dx) * uc;
+        float gvdx = w0dx * va + w1dx * vb - (w0dx + w1dx) * vc;
+        float gudy = w0dy * ua + w1dy * ub - (w0dy + w1dy) * uc;
+        float gvdy = w0dy * va + w1dy * vb - (w0dy + w1dy) * vc;
+        ufp = (int32_t)(um * (float)tw * 65536.0f);
+        vfp = (int32_t)(vm * (float)th * 65536.0f);
+        dudx = (int32_t)(gudx * (float)tw * 65536.0f);
+        dvdx = (int32_t)(gvdx * (float)th * 65536.0f);
+        dudy = (int32_t)(gudy * (float)tw * 65536.0f);
+        dvdy = (int32_t)(gvdy * (float)th * 65536.0f);
+    }
+    /* multiply colour (0..256 fixed, 16.16) */
+    for (k = 0; k < 4; k++) {
+        cfp[k] = 0; cdx[k] = 0; cdy[k] = 0;
+    }
+    if (is_mul) {
+        float ca[4], cb[4], cc[4];
+        int ch;
+        if (kind == 4) {
+            memcpy(ca, fp->const_rgba, sizeof(ca));
+            memcpy(cb, ca, sizeof(cb));
+            memcpy(cc, ca, sizeof(cc));
+        } else if (kind == 5) {
+            memcpy(ca, a->attr[0], sizeof(ca));
+            memcpy(cb, b->attr[0], sizeof(cb));
+            memcpy(cc, d->attr[0], sizeof(cc));
+        } else {
+            int ti = 2 + (fp->mul_t & 7);
+            memcpy(ca, a->attr[ti], sizeof(ca));
+            memcpy(cb, b->attr[ti], sizeof(cb));
+            memcpy(cc, d->attr[ti], sizeof(cc));
+        }
+        for (ch = 0; ch < 4; ch++) {
+            float cm = w0m * ca[ch] + w1m * cb[ch] + w2m * cc[ch];
+            float gx = w0dx * ca[ch] + w1dx * cb[ch] - (w0dx + w1dx) * cc[ch];
+            float gy = w0dy * ca[ch] + w1dy * cb[ch] - (w0dy + w1dy) * cc[ch];
+            cfp[ch] = (int32_t)(cm * 65536.0f);
+            cdx[ch] = (int32_t)(gx * 65536.0f);
+            cdy[ch] = (int32_t)(gy * 65536.0f);
+        }
+    }
+    {
+        float w0 = w0m, w1 = w1m;
+        for (y = miny; y <= maxy; y++) {
+            float w0r = w0, w1r = w1;
+            int32_t u = ufp, v = vfp;
+            int32_t cc[4];
+            for (k = 0; k < 4; k++) {
+                cc[k] = cfp[k];
+            }
+            for (x = minx; x <= maxx; x++, w0r += w0dx, w1r += w1dx,
+                 u += dudx, v += dvdx) {
+                int sx, sy;
+                uint32_t s, p;
+                uint32_t *dst;
+                if (!(w0r >= 0.0f && w1r >= 0.0f && w0r + w1r <= 1.0f)) {
+                    for (k = 0; k < 4; k++) cc[k] += cdx[k];
+                    continue;
+                }
+                sx = u >> 16;
+                sy = v >> 16;
+                if (sx < 0) sx = 0;
+                else if (sx >= tw) sx = tw - 1;
+                if (sy < 0) sy = 0;
+                else if (sy >= th) sy = th - 1;
+                p = *(const uint32_t *)(tx->data + (size_t)sy * (size_t)tx->pitch +
+                                        (size_t)sx * 4u);
+                s = p;
+                if (tx->format == 22) {
+                    s |= 0xFF000000u;
+                }
+                if (is_mul) {
+                    uint32_t kr, kg, kb, ka;
+                    kr = (uint32_t)(cc[0] >> 8);
+                    kg = (uint32_t)(cc[1] >> 8);
+                    kb = (uint32_t)(cc[2] >> 8);
+                    ka = (uint32_t)(cc[3] >> 8);
+                    if (kr > 256) kr = 256;
+                    if (kg > 256) kg = 256;
+                    if (kb > 256) kb = 256;
+                    if (ka > 256) ka = 256;
+                    {
+                        uint32_t sr = (s >> 16) & 0xFF, sg = (s >> 8) & 0xFF;
+                        uint32_t sb = s & 0xFF, sa = s >> 24;
+                        sr = (sr * kr + 128) >> 8;
+                        sg = (sg * kg + 128) >> 8;
+                        sb = (sb * kb + 128) >> 8;
+                        sa = (sa * ka + 128) >> 8;
+                        s = (sa << 24) | (sr << 16) | (sg << 8) | sb;
+                    }
+                }
+                if (aov >= 0) {
+                    s = (s & 0x00FFFFFFu) | ((uint32_t)aov << 24);
+                }
+                dst = (uint32_t *)(c->rt + (size_t)y * (size_t)c->rt_pitch) + x;
+                if (c->blend_enable) {
+                    *dst = sw_fast_blend(s, *dst, c);
+                } else {
+                    *dst = s;
+                }
+                c->stat_pixels++;
+                c->stat_fast++;
+                for (k = 0; k < 4; k++) cc[k] += cdx[k];
+            }
+            ufp += dudy;
+            vfp += dvdy;
+            for (k = 0; k < 4; k++) cfp[k] += cdy[k];
+            w0 += w0dy;
+            w1 += w1dy;
+        }
+    }
+    return 1;
+}
+
 static void sw_ps_detect_blur(const sw_rast_context *c, sw_blur_info *bi)
 {
     const uint32_t *code = c->ps_code;
@@ -1526,9 +1871,10 @@ static void sw_ps_detect_blur(const sw_rast_context *c, sw_blur_info *bi)
         }
     }
     if (bi->active == 2) {
+        /* mul r0.xyz, r0, c9.x  - c9.x broadcast to all three channels */
         bi->k9r = (int)(c->ps_const[9][0] * 256.0f + 0.5f);
-        bi->k9g = (int)(c->ps_const[9][1] * 256.0f + 0.5f);
-        bi->k9b = (int)(c->ps_const[9][2] * 256.0f + 0.5f);
+        bi->k9g = bi->k9r;
+        bi->k9b = bi->k9r;
         bi->k8r = (int)(c->ps_const[8][0] * 256.0f + 0.5f);
         bi->k8g = (int)(c->ps_const[8][1] * 256.0f + 0.5f);
         bi->k8b = (int)(c->ps_const[8][2] * 256.0f + 0.5f);

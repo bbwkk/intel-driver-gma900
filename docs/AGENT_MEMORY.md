@@ -19,6 +19,21 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.107 (цвет blur исправлен + fixed-point циклы)**: 1) tap0 в
+  blur — это **t1.zw** (было t0.xy): таблица `{1,2},{1,0},{2,0},{2,2},
+  {3,0},{3,2},{4,0},{4,2}` весов c1,c0,c2..c7; 2) `mul r0.xyz, r0, c9.x` —
+  k9 берётся из c9[0] для всех каналов (было c9[1]/c9[2]=0 → терялся зелёный/
+  синий).  В `sw_raster_triangle` ДО общей барицентрики: (a) fixed-point цикл
+  blur (8 пар t1..t4 в 16.16 текселях, clamp inline, без float/fldcw/функций);
+  (b) `sw_light_tri` для остальных fast-видов PS (copy/tex*const/tex*t2/
+  solid) — та же fixed-point интерполяция 1 uv + t2/d0, целочисленный blend.
+  Тесты: 604B с c9=(0.6,0,0,0); отельный тест tap0=t1.zw (VS пишет oT1);
+  clamp-адресация → fixed-point blur-цикл; 270 assertions PASS.
+  Aero (watchdog): draw#1 16 мс, #2 0, #3 0, #4 0, #5 0, #6 0 (26616 px blur),
+  #7 16 мс (66141 px blur), **#8 16 мс (208250 px, fast=109391)**, #9 0,
+  #10 0 → **суммарно 48 мс на кадр** (было ~327 мс в 106).  Сравнение
+  aero_screen107 vs 105: whole 0.28, window 0.21, **taskbar 3.65** (max 237 —
+  часы 01:19 vs 01:33), 99.48% ненулевых, zero rows/cols 0.
 - **preview.106 (целочисленный 8-tap Aero Glass blur)**: `sw_ps_detect_blur`
   распознаёт 496B (`8×mov, 8×texld, mul, 7×mad, mov, mov`) и 604B
   (+ `mul,mad,mad,mul,mad,add,mov,mov` = glass tint) и при совпадении

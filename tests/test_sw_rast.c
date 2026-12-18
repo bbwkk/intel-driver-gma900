@@ -278,7 +278,7 @@ static int build_blur_ps(uint32_t *out, int glass)
     return n;
 }
 
-static void sw_test_blur(int glass)
+static void sw_test_blur(int glass, int vs_t1)
 {
     enum { W = 8, H = 8 };
     uint32_t rt[W * H];
@@ -302,7 +302,8 @@ static void sw_test_blur(int glass)
     c.rt_pitch = W * 4; c.rt_format = 21;
     c.vp_x = 0; c.vp_y = 0; c.vp_w = W; c.vp_h = H;
     c.color_write_enable = 0xF;
-    c.vs_code = g_vs; c.vs_len = (int)(sizeof(g_vs) / 4);
+    c.vs_code = vs_t1 ? g_vs_t1 : g_vs;
+    c.vs_len = (int)((vs_t1 ? sizeof(g_vs_t1) : sizeof(g_vs)) / 4);
     c.ps_code = ps; c.ps_len = pslen;
     c.streams[0].base = (const uint8_t *)vb;
     c.streams[0].stride = (int)sizeof(test_vertex);
@@ -313,14 +314,15 @@ static void sw_test_blur(int glass)
     c.element_count = 2;
     c.tex[0].data = (const uint8_t *)texdata;
     c.tex[0].width = 2; c.tex[0].height = 2; c.tex[0].pitch = 8; c.tex[0].format = 21;
-    c.tex[0].addr_u = 0; c.tex[0].addr_v = 0;
+    c.tex[0].addr_u = 2; c.tex[0].addr_v = 2; /* clamp: fixed-point blur loop */
     for (i = 0; i < 8; i++) {
         int k = (i == 0) ? 1 : i; /* wreg: index0->c1, others->c{i} */
         c.ps_const[k][0] = 0.125f; c.ps_const[k][1] = 0.125f;
         c.ps_const[k][2] = 0.125f; c.ps_const[k][3] = 0.125f;
     }
     c.ps_const[8][0] = 1.0f;
-    c.ps_const[9][0] = 1.0f; c.ps_const[9][1] = 1.0f; c.ps_const[9][2] = 1.0f;
+    /* 604B uses mul r0.xyz, r0, c9.x: only c9.x matters (y/z are 0) */
+    c.ps_const[9][0] = 0.6f; c.ps_const[9][1] = 0.0f; c.ps_const[9][2] = 0.0f;
     c.ps_const[10][0] = 0.0f; c.ps_const[10][1] = 0.0f; c.ps_const[10][2] = 0.0f;
     c.ps_const[11][0] = 0.7152f; c.ps_const[11][1] = 0.2126f;
     c.ps_const[11][2] = 0.0722f; c.ps_const[11][3] = 1.0f;
@@ -331,15 +333,21 @@ static void sw_test_blur(int glass)
     /* tap0 (c1=1/8) samples t0=(0.5,0.5) -> texel (1,1)=white; tap1 uses
      * c0=0 (not set in the test) and taps 2..7 (c2..c6=1/8, c7 unset) read
      * t1..t4=(0,0) -> texel (0,0)=0x3366CC */
-    if (!glass) {
-        CHECK_EQ_U32(rt[0], 0xFF466CB8u);
+    /* all taps read t1..t4 = (0,0) -> texel (0,0) = 0x3366CC (weight 7*1/8) */
+    if (vs_t1 && !glass) {
+        /* VS writes oT1 = (0.5,0.5): tap0 = t1.zw and tap1 = t1.xy both
+         * read the white texel; a wrong tap0 = t0.xy would give 0xFF2C59B2 */
+        CHECK_EQ_U32(rt[0], 0xFF2861A3u);
+    } else if (!glass) {
+        CHECK_EQ_U32(rt[0], 0xFF2C59B2u);
     } else {
-        /* r = r + luma(c8=(1,0,0,0)), luma = 105 */
-        CHECK_EQ_U32(rt[0], 0xFFAF6CB8u);
+        /* luma = 86; rgb = rgb*c9.x(0.6) + luma*c8(1,0,0) */
+        CHECK_EQ_U32(rt[0], 0xFF70356Bu);
     }
 }
-TEST_CASE(test_sw_rast_blur8) { sw_test_blur(0); }
-TEST_CASE(test_sw_rast_blur8_glass) { sw_test_blur(1); }
+TEST_CASE(test_sw_rast_blur8) { sw_test_blur(0, 0); }
+TEST_CASE(test_sw_rast_blur8_glass) { sw_test_blur(1, 0); }
+TEST_CASE(test_sw_rast_blur8_tap0_t1zw) { sw_test_blur(0, 1); }
 
 TEST_CASE(test_sw_rast_classify)
 {
