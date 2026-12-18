@@ -19,6 +19,28 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.83 (Stage 3A, шестой шаг, диагностика VidPN-режимов)**: на ноутбуке
+  (preview.82) Direct3DCreate9Ex S_OK, GetAdapterIdentifier='gma900umd.dll', но
+  GetDeviceCaps/CreateDeviceEx = 0x8876086A; `GetAdapterModeCount(X8R8G8B8)=0`.
+  Лог UMD: GetCaps 13,3,6,34,13,3,6,34,4 → CloseAdapter (все проходят).
+  d3d9.dll (ImageBase 0x75410000): LHGetDriverInfo (0x7541aa30, обёртка
+  0x7541a892, вызывается из CEnum::CEnum на 0x7541a38b/0x7541a44c) после
+  второго прохода вызывает `0x7541b9d2(modeListPtr, count)` (0x7541a4ae) и
+  при 0 → 0x7545c8c0 → 0x7545c7fa (отказ HAL). Список режимов:
+  `0x754199a2` (D3DKMTGetDisplayModeList через указатель *0x755b920c),
+  фильтр в цикле 0x75419c27: `DisplayOrientation(+0x1c) == [CEnum+0xe10]`
+  (0xe10 — ориентация из EnumDisplaySettingsA через 0x754197e8), конвертация
+  формата 0x7541978d (A8R8G8B8(21)→X8R8G8B8(22), X8R8G8B8→себя, R5G6B5
+  без изменений и т.д.), поля ширины/высоты/формата/scanline/refresh.
+  **Ключевое**: в KMD-маркерах `Gma900SrcModes=1` (после последнего
+  EnumVidPn — единственный режим), `Gma900EnumCalls=0xd`,
+  `Gma900EnumPivotType=3`. `D3DKMTOpenAdapterFromHdc` из сессии 0 →
+  0xC000000D (там нет WDDM-дисплея).
+  В preview.83 добавлены диагностики в `tools/d3d9_test.c`:
+  `GetAdapterDisplayModeEx`, `GetAdapterModeCount` для X8R8G8B8/A8R8G8B8/
+  R5G6B5, прямой `D3DKMTOpenAdapterFromHdc`+`D3DKMTGetDisplayModeList`
+  (ModeCount + первые 5 записей D3DKMT_DISPLAYMODE); `tools/kmt_test.c` —
+  то же отдельным exe. Код драйвера/UMD не менялся.
 - **preview.82 (Stage 3A, пятый шаг UMD)**: D3DCAPS9 добит: DevCaps=0xBBFF0
   (HWTRANSFORMANDLIGHT|CANBLTSYSTONONLOCAL), VertexProcessingCaps=0x17B,
   MaxActiveLights=8, MaxUserClipPlanes=6, MaxVertexBlendMatrices=4,

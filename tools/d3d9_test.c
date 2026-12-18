@@ -9,6 +9,30 @@
 #include <stdarg.h>
 #include <string.h>
 
+typedef struct _MY_D3DKMT_DISPLAYMODE {
+    UINT Width, Height, Format, IntegerRefreshRate;
+    UINT RefreshNum, RefreshDen;
+    UINT ScanLineOrdering, DisplayOrientation, DisplayFixedOutput, Flags, Pad;
+} MY_D3DKMT_DISPLAYMODE; /* 0x2c bytes, as d3d9.dll uses */
+
+typedef struct _MY_OPENADAPTERFROMHDC {
+    HDC hDc;
+    UINT hAdapter;
+    LUID AdapterLuid;
+    UINT VidPnSourceId;
+} MY_OPENADAPTERFROMHDC;
+
+typedef struct _MY_GETDISPLAYMODELIST {
+    UINT hAdapter;
+    UINT VidPnSourceId;
+    MY_D3DKMT_DISPLAYMODE *pModeList;
+    UINT ModeCount;
+} MY_GETDISPLAYMODELIST;
+
+typedef struct _MY_CLOSEADAPTER {
+    UINT hAdapter;
+} MY_CLOSEADAPTER;
+
 static FILE *g_out;
 
 static void put(const char *fmt, ...)
@@ -53,9 +77,81 @@ int main(int argc, char **argv)
     hr = IDirect3D9Ex_GetAdapterIdentifier(d3d, D3DADAPTER_DEFAULT, 0, &id);
     put("GetAdapterIdentifier hr=0x%08lx desc='%s' driver='%s'\n",
            (unsigned long)hr, id.Description, id.Driver);
-    put("GetAdapterModeCount(X8R8G8B8)=%u\n",
-        (unsigned)IDirect3D9Ex_GetAdapterModeCount(d3d, D3DADAPTER_DEFAULT,
-                                                   D3DFMT_X8R8G8B8));
+    {
+        D3DDISPLAYMODEEX dmEx;
+        D3DDISPLAYROTATION rot = D3DDISPLAYROTATION_IDENTITY;
+        memset(&dmEx, 0, sizeof(dmEx));
+        dmEx.Size = sizeof(dmEx);
+        hr = IDirect3D9Ex_GetAdapterDisplayModeEx(d3d, D3DADAPTER_DEFAULT,
+                                                  &dmEx, &rot);
+        put("GetAdapterDisplayModeEx hr=0x%08lx %ux%u fmt=%lu rr=%u "
+            "scanline=%lu rot=%lu\n", (unsigned long)hr,
+            (unsigned)dmEx.Width, (unsigned)dmEx.Height,
+            (unsigned long)dmEx.Format, (unsigned)dmEx.RefreshRate,
+            (unsigned long)dmEx.ScanLineOrdering, (unsigned long)rot);
+        put("GetAdapterModeCount(X8R8G8B8)=%u A8R8G8B8=%u R5G6B5=%u\n",
+            (unsigned)IDirect3D9Ex_GetAdapterModeCount(d3d, D3DADAPTER_DEFAULT,
+                                                       D3DFMT_X8R8G8B8),
+            (unsigned)IDirect3D9Ex_GetAdapterModeCount(d3d, D3DADAPTER_DEFAULT,
+                                                       D3DFMT_A8R8G8B8),
+            (unsigned)IDirect3D9Ex_GetAdapterModeCount(d3d, D3DADAPTER_DEFAULT,
+                                                       D3DFMT_R5G6B5));
+        /* raw gdi32 D3DKMT display mode list */
+        {
+            HMODULE gdi = GetModuleHandleA("gdi32.dll");
+            typedef LONG (WINAPI *FNOpenHdc)(MY_OPENADAPTERFROMHDC *);
+            typedef LONG (WINAPI *FNList)(MY_GETDISPLAYMODELIST *);
+            typedef LONG (WINAPI *FNClose)(const MY_CLOSEADAPTER *);
+            FNOpenHdc fnOpen = (FNOpenHdc)GetProcAddress(gdi, "D3DKMTOpenAdapterFromHdc");
+            FNList fnList = (FNList)GetProcAddress(gdi, "D3DKMTGetDisplayModeList");
+            FNClose fnClose = (FNClose)GetProcAddress(gdi, "D3DKMTCloseAdapter");
+            MY_OPENADAPTERFROMHDC oa;
+            MY_GETDISPLAYMODELIST gl;
+            MY_D3DKMT_DISPLAYMODE modes[32];
+            LONG nt;
+            HDC hdc = GetDC(NULL);
+            memset(&oa, 0, sizeof(oa));
+            oa.hDc = hdc;
+            nt = fnOpen ? fnOpen(&oa) : -1;
+            put("D3DKMTOpenAdapterFromHdc nt=0x%08lx hAdapter=%x src=%u "
+                "fn=%p/%p\n", (unsigned long)nt, (unsigned)oa.hAdapter,
+                (unsigned)oa.VidPnSourceId, (void *)fnOpen, (void *)fnList);
+            if (nt == 0 && fnList != NULL) {
+                UINT i;
+                memset(&gl, 0, sizeof(gl));
+                gl.hAdapter = oa.hAdapter;
+                gl.VidPnSourceId = oa.VidPnSourceId;
+                gl.pModeList = modes;
+                gl.ModeCount = 32;
+                memset(modes, 0, sizeof(modes));
+                nt = fnList(&gl);
+                put("D3DKMTGetDisplayModeList nt=0x%08lx count=%u\n",
+                    (unsigned long)nt, (unsigned)gl.ModeCount);
+                for (i = 0; i < gl.ModeCount && i < 5; i++) {
+                    put("  mode[%u] %ux%u fmt=%u rr=%u %u/%u scanline=%u "
+                        "orient=%u fixed=%u flags=%x\n", i,
+                        (unsigned)modes[i].Width, (unsigned)modes[i].Height,
+                        (unsigned)modes[i].Format,
+                        (unsigned)modes[i].IntegerRefreshRate,
+                        (unsigned)modes[i].RefreshNum,
+                        (unsigned)modes[i].RefreshDen,
+                        (unsigned)modes[i].ScanLineOrdering,
+                        (unsigned)modes[i].DisplayOrientation,
+                        (unsigned)modes[i].DisplayFixedOutput,
+                        (unsigned)modes[i].Flags);
+                }
+                if (fnClose != NULL) {
+                    MY_CLOSEADAPTER ca;
+                    memset(&ca, 0, sizeof(ca));
+                    ca.hAdapter = oa.hAdapter;
+                    fnClose(&ca);
+                }
+            }
+            if (hdc != NULL) {
+                ReleaseDC(NULL, hdc);
+            }
+        }
+    }
     put("CheckDeviceType(hal,x8r8g8b8,x8r8g8b8,windowed) hr=0x%08lx\n",
         (unsigned long)IDirect3D9Ex_CheckDeviceType(d3d, D3DADAPTER_DEFAULT,
                                                     D3DDEVTYPE_HAL,
