@@ -19,6 +19,16 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.90 (Stage 3, D3D10 FL 9_1 / d3d10level9)**: в UMD добавлены
+  `D3DDDICAPS_GETD3DQUERYCOUNT/DATA` (1 -> `D3DQUERYTYPE_EVENT = 8`) и
+  реальные `CreateQuery/DestroyQuery/IssueQuery/GetQueryData` (EVENT всегда
+  signaled); в `D3DCAPS2` добавлен `CANSHARERESOURCE (0x80000000)`.
+  `tools/d3d10l9_test.c` (d3d10_1.dll D3D10CreateDevice1 HARDWARE, FL 9_1):
+  **hr=0x80004002 (E_NOINTERFACE)**, `dev=NULL`; WARP FL9_1 — 0x80070057.
+  Лог UMD при этом: OpenAdapter -> `GetCaps 13,3,4,6,7` (6 теперь =1,
+  7 = EVENT) -> CloseAdapter, без CreateDevice — тот же паттерн, что у dwm.
+  d3d9_test после изменений по-прежнему зелёный (CreateDeviceEx/Clear/
+  PresentEx S_OK, done 20 presents).
 - **preview.88 (Stage 3, VSync IRQ проверен)**: `Gma900Regs` дополнен
   `IMR/IER/IIR/PIPESTAT` и счётчиками `ctrl-irq-on/off` (device->CtrlIrqOn/Off).
   `tools/vsync_test.c` (D3DKMTWaitForVerticalBlankEvent ×10): **10/10 ok**,

@@ -618,6 +618,62 @@ static HRESULT APIENTRY umd_Blt(HANDLE h, CONST D3DDDIARG_BLT *p)
     return S_OK;
 }
 
+typedef struct _UMD_QUERY {
+    D3DDDIQUERYTYPE Type;
+} UMD_QUERY;
+
+static HRESULT APIENTRY umd_CreateQuery(HANDLE h, D3DDDIARG_CREATEQUERY *p)
+{
+    UMD_QUERY *q;
+    UMD_LOG_ONE("CreateQuery");
+    if (h == NULL || p == NULL) {
+        return E_INVALIDARG;
+    }
+    q = (UMD_QUERY *)malloc(sizeof(*q));
+    if (q == NULL) {
+        return E_OUTOFMEMORY;
+    }
+    q->Type = p->QueryType;
+    p->hQuery = (HANDLE)q;
+    return S_OK;
+}
+
+static HRESULT APIENTRY umd_DestroyQuery(HANDLE h, HANDLE hQuery)
+{
+    (void)h;
+    if (hQuery != NULL) {
+        free(hQuery);
+    }
+    return S_OK;
+}
+
+static HRESULT APIENTRY umd_IssueQuery(HANDLE h, CONST D3DDDIARG_ISSUEQUERY *p)
+{
+    UMD_LOG_ONE("IssueQuery");
+    (void)h;
+    if (p == NULL) {
+        return E_INVALIDARG;
+    }
+    return S_OK;
+}
+
+static HRESULT APIENTRY umd_GetQueryData(HANDLE h, D3DDDIARG_GETQUERYDATA *p)
+{
+    UMD_QUERY *q;
+    UMD_LOG_ONE("GetQueryData");
+    (void)h;
+    if (p == NULL) {
+        return E_INVALIDARG;
+    }
+    q = (UMD_QUERY *)p->hQuery;
+    if (q != NULL && q->Type == D3DQUERYTYPE_EVENT && p->pData != NULL) {
+        /* commands are executed synchronously: the event is always signaled */
+        *(BOOL *)p->pData = TRUE;
+        return S_OK;
+    }
+    return E_INVALIDARG;
+}
+
 static HRESULT APIENTRY umd_GetPitch(HANDLE h, D3DDDIARG_GETPITCH *p)
 {
     UMD_DEVICE *d = (UMD_DEVICE *)h;
@@ -765,13 +821,16 @@ static HRESULT APIENTRY umd_GetCaps(HANDLE hAdapter, D3DDDIARG_GETCAPS *p)
         }
         return E_INVALIDARG;
     case D3DDDICAPS_GETD3DQUERYDATA:
-        if (p->pData != NULL && p->DataSize != 0) {
-            memset(p->pData, 0, p->DataSize);
+        /* preview.90: D3D10 FL 9_1 (d3d10level9 / dwm.exe) requires the
+         * EVENT query (8). */
+        if (p->pData != NULL && p->DataSize >= sizeof(D3DQUERYTYPE)) {
+            *(D3DQUERYTYPE *)p->pData = D3DQUERYTYPE_EVENT;
+            return S_OK;
         }
-        return S_OK;
+        return E_INVALIDARG;
     case D3DDDICAPS_GETD3DQUERYCOUNT:
         if (p->pData != NULL && p->DataSize >= sizeof(UINT)) {
-            *(UINT *)p->pData = 0;
+            *(UINT *)p->pData = 1;
             return S_OK;
         }
         return E_INVALIDARG;
@@ -794,7 +853,8 @@ static HRESULT APIENTRY umd_GetCaps(HANDLE hAdapter, D3DDDIARG_GETCAPS *p)
             caps->AdapterOrdinal = 0;
             caps->Caps = D3DCAPS_READ_SCANLINE;
             caps->Caps2 = D3DCAPS2_DYNAMICTEXTURES | D3DCAPS2_FULLSCREENGAMMA |
-                          D3DCAPS2_CANAUTOGENMIPMAP;
+                          D3DCAPS2_CANAUTOGENMIPMAP |
+                          D3DCAPS2_CANSHARERESOURCE;
             caps->Caps3 = 0x000003A0u;
             caps->CursorCaps = 1;
             caps->PresentationIntervals = D3DPRESENT_INTERVAL_ONE |
@@ -936,6 +996,10 @@ static HRESULT APIENTRY umd_CreateDevice(HANDLE hAdapter, D3DDDIARG_CREATEDEVICE
     f->pfnValidateDevice = umd_ValidateDevice;
     f->pfnSetTextureStageState = umd_SetTextureStageState;
     f->pfnSetTexture = umd_SetTexture;
+    f->pfnCreateQuery = umd_CreateQuery;
+    f->pfnDestroyQuery = umd_DestroyQuery;
+    f->pfnIssueQuery = umd_IssueQuery;
+    f->pfnGetQueryData = umd_GetQueryData;
     f->pfnSetPixelShader = umd_SetPixelShader;
     f->pfnSetPixelShaderConst = umd_SetPixelShaderConst;
     f->pfnSetStreamSourceUm = umd_SetStreamSourceUm;
