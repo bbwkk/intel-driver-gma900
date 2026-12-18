@@ -19,6 +19,30 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.92 (FL 9_1 ДОСТИГНУТ)**: по разбору d3d10level9 (`0x1780f34a`
+  сдвигает младшие 3 бита FORMATOP.Operations <<5; `0x1780f513` srgb-пары
+  при SRGBREAD; маппинг `0x17864e40` — BC2/BC3 это DXT2/DXT4, не DXT3/5)
+  поправлены k_format_ops: X8R8G8B8/A8R8G8B8 += VOLUMETEXTURE|CUBETEXTURE
+  (0x18ed1f/0x18e11f), L8 += 0x6 (0x6007), Q8W8V8U8 += CUBETEXTURE (0x6005),
+  DXT1/DXT3/DXT5 = TEXTURE|CUBETEXTURE|SRGBREAD (0x8005), добавлены DXT2 и
+  DXT4 (0x8005); 23 формата (GetCaps type=4 size=460).  Callback-заглушки
+  шейдеров `CreateVertexShaderDecl/Func`, `CreatePixelShader` теперь
+  возвращают ненулевой ShaderHandle и S_OK (раньше E_NOTIMPL →
+  0x80004001).  **`D3D10CreateDevice1(HARDWARE, FL 9_1) hr=0x0,
+  FeatureLevel=0x9100`**; d3d9_test зелёный.
+  Пробный DWM: uxsms restart + `tools/dwm_enable.c` (DwmEnableComposition
+  ENABLE → 3 c → DISABLE): ENABLE/DISABLE возвращают S_OK, но
+  `DwmIsCompositionEnabled` = 0.  В логе UMD — DWM (d3d10level9) прошёл
+  CreateDevice, CreateResource (VB 96x1 fmt=100, 8x8 fmt=21 RT, VB
+  640032x1, IB 120006x1, **три 1280x800 fmt=21**), CreateVertexShaderDecl/
+  Func ×38, CreatePixelShader ×40, SetRenderTarget/SetDepthStencil/
+  SetViewport/SetScissorRect/SetZRange ×38–40, SetDisplayMode ×11,
+  DrawPrimitive ×3 (первые вызовы), Blt ×3, `DDI stub pfnTexBlt` ×2,
+  SetTexture/SetVertexShaderDecl/SetVertexShaderConst/SetPixelShaderConst ×3,
+  Flush ×3, DestroyResource ×40; затем DestroyDevice — и так ~10+ циклов
+  create/destroy (DWM перезапускает устройство). OpenResource не вызывался.
+  Нужна программная 2D-растеризация DrawPrimitive* (пока stub возвращает S_OK
+  без рисования) — это следующий шаг Stage 3.
 - **preview.91**: в FORMATOP добавлены 10 форматов, соответствующих
   DXGI-id из 3-го списка требований FL9_1 (A8B8G8R8=32, X8B8G8R8=33,
   Q8W8V8U8=63, V8U8=60, V16U16=64, A32B32G32R32F=116, R32F=114, G32R32F=115,

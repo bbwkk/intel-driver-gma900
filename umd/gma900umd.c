@@ -732,16 +732,40 @@ static HRESULT APIENTRY umd_SetVertexShaderConst(HANDLE h, CONST D3DDDIARG_SETVE
 { (void)h; (void)p; (void)pv; UMD_LOG_ONE("SetVertexShaderConst"); return S_OK; }
 
 static HRESULT APIENTRY umd_CreatePixelShader(HANDLE h, D3DDDIARG_CREATEPIXELSHADER *p, CONST UINT *code)
-{ (void)h; (void)p; (void)code; UMD_LOG_ONE("CreatePixelShader"); return E_NOTIMPL; }
+{
+    UMD_LOG_ONE("CreatePixelShader");
+    (void)h; (void)code;
+    if (p == NULL) {
+        return E_INVALIDARG;
+    }
+    p->ShaderHandle = (HANDLE)(ULONG_PTR)0x50530001u;
+    return S_OK;
+}
 
 static HRESULT APIENTRY umd_DeletePixelShader(HANDLE h, HANDLE sh)
 { (void)h; (void)sh; UMD_LOG_ONE("DeletePixelShader"); return S_OK; }
 
 static HRESULT APIENTRY umd_CreateVertexShaderDecl(HANDLE h, D3DDDIARG_CREATEVERTEXSHADERDECL *p, CONST D3DDDIVERTEXELEMENT *e)
-{ (void)h; (void)p; (void)e; UMD_LOG_ONE("CreateVertexShaderDecl"); return E_NOTIMPL; }
+{
+    UMD_LOG_ONE("CreateVertexShaderDecl");
+    (void)h; (void)e;
+    if (p == NULL) {
+        return E_INVALIDARG;
+    }
+    p->ShaderHandle = (HANDLE)(ULONG_PTR)0x56530001u;
+    return S_OK;
+}
 
 static HRESULT APIENTRY umd_CreateVertexShaderFunc(HANDLE h, D3DDDIARG_CREATEVERTEXSHADERFUNC *p, CONST UINT *code)
-{ (void)h; (void)p; (void)code; UMD_LOG_ONE("CreateVertexShaderFunc"); return E_NOTIMPL; }
+{
+    UMD_LOG_ONE("CreateVertexShaderFunc");
+    (void)h; (void)code;
+    if (p == NULL) {
+        return E_INVALIDARG;
+    }
+    p->ShaderHandle = (HANDLE)(ULONG_PTR)0x56530002u;
+    return S_OK;
+}
 
 static HRESULT APIENTRY umd_DeleteVertexShaderDecl(HANDLE h, HANDLE sh)
 { (void)h; (void)sh; return S_OK; }
@@ -769,14 +793,14 @@ static HRESULT APIENTRY umd_GetCaps(HANDLE hAdapter, D3DDDIARG_GETCAPS *p)
     switch (p->Type) {
     case D3DDDICAPS_GETFORMATCOUNT:
         if (p->pData != NULL && p->DataSize >= sizeof(UINT)) {
-            *(UINT *)p->pData = 21;
+            *(UINT *)p->pData = 23;
             return S_OK;
         }
         return E_INVALIDARG;
     case D3DDDICAPS_GETFORMATDATA: {
         /* preview.81: WDK 7.1 passes pInfo == NULL and pData pointing at
          * the whole array of count FORMATOP structures. */
-        static const FORMATOP ops[21] = {
+        static const FORMATOP ops[23] = {
             { D3DDDIFMT_X8R8G8B8, FORMATOP_DISPLAYMODE |
                   FORMATOP_3DACCELERATION |
                   FORMATOP_SAME_FORMAT_UP_TO_ALPHA_RENDERTARGET |
@@ -784,7 +808,8 @@ static HRESULT APIENTRY umd_GetCaps(HANDLE hAdapter, D3DDDIARG_GETCAPS *p)
                   FORMATOP_SAME_FORMAT_RENDERTARGET | FORMATOP_TEXTURE |
                   FORMATOP_CONVERT_TO_ARGB | FORMATOP_OFFSCREENPLAIN |
                   FORMATOP_SRGBREAD | FORMATOP_SRGBWRITE |
-                  FORMATOP_MEMBEROFGROUP_ARGB, 0, 0, 0 },
+                  FORMATOP_MEMBEROFGROUP_ARGB |
+                  FORMATOP_VOLUMETEXTURE | FORMATOP_CUBETEXTURE, 0, 0, 0 },
             /* preview.84: d3d9 locks out a driver that reports an alpha
              * format with DISPLAYMODE or 3DACCELERATION
              * ("***Driver disabled because it reported an alpha format with
@@ -795,7 +820,8 @@ static HRESULT APIENTRY umd_GetCaps(HANDLE hAdapter, D3DDDIARG_GETCAPS *p)
                   FORMATOP_SAME_FORMAT_RENDERTARGET | FORMATOP_TEXTURE |
                   FORMATOP_CONVERT_TO_ARGB | FORMATOP_OFFSCREENPLAIN |
                   FORMATOP_SRGBREAD | FORMATOP_SRGBWRITE |
-                  FORMATOP_MEMBEROFGROUP_ARGB, 0, 0, 0 },
+                  FORMATOP_MEMBEROFGROUP_ARGB |
+                  FORMATOP_VOLUMETEXTURE | FORMATOP_CUBETEXTURE, 0, 0, 0 },
             { D3DDDIFMT_R5G6B5, FORMATOP_DISPLAYMODE |
                   FORMATOP_3DACCELERATION |
                   FORMATOP_SAME_FORMAT_UP_TO_ALPHA_RENDERTARGET |
@@ -810,12 +836,22 @@ static HRESULT APIENTRY umd_GetCaps(HANDLE hAdapter, D3DDDIARG_GETCAPS *p)
             { D3DDDIFMT_A8, FORMATOP_TEXTURE | FORMATOP_CONVERT_TO_ARGB |
                   FORMATOP_OFFSCREENPLAIN, 0, 0, 0 },
             { D3DDDIFMT_L8, FORMATOP_TEXTURE | FORMATOP_CONVERT_TO_ARGB |
-                  FORMATOP_OFFSCREENPLAIN, 0, 0, 0 },
+                  FORMATOP_OFFSCREENPLAIN | FORMATOP_VOLUMETEXTURE |
+                  FORMATOP_CUBETEXTURE, 0, 0, 0 },
             { D3DDDIFMT_A8L8, FORMATOP_TEXTURE | FORMATOP_CONVERT_TO_ARGB |
                   FORMATOP_OFFSCREENPLAIN, 0, 0, 0 },
-            { D3DDDIFMT_DXT1, FORMATOP_TEXTURE, 0, 0, 0 },
-            { D3DDDIFMT_DXT3, FORMATOP_TEXTURE, 0, 0, 0 },
-            { D3DDDIFMT_DXT5, FORMATOP_TEXTURE, 0, 0, 0 },
+            { D3DDDIFMT_DXT1, FORMATOP_TEXTURE | FORMATOP_CUBETEXTURE |
+                  FORMATOP_SRGBREAD, 0, 0, 0 },
+            /* preview.92: d3d10level9 maps BC2/BC3 to DXT2/DXT4 (skips
+             * DXT3/DXT5); keep DXT3/DXT5 with the same ops for D3D9 apps. */
+            { D3DDDIFMT_DXT2, FORMATOP_TEXTURE | FORMATOP_CUBETEXTURE |
+                  FORMATOP_SRGBREAD, 0, 0, 0 },
+            { D3DDDIFMT_DXT3, FORMATOP_TEXTURE | FORMATOP_CUBETEXTURE |
+                  FORMATOP_SRGBREAD, 0, 0, 0 },
+            { D3DDDIFMT_DXT4, FORMATOP_TEXTURE | FORMATOP_CUBETEXTURE |
+                  FORMATOP_SRGBREAD, 0, 0, 0 },
+            { D3DDDIFMT_DXT5, FORMATOP_TEXTURE | FORMATOP_CUBETEXTURE |
+                  FORMATOP_SRGBREAD, 0, 0, 0 },
             /* preview.91: formats mapped to the DXGI ids d3d10level9
              * requires for FL 9_1 (R8G8B8A8, SNORM, float, ...) */
             { D3DDDIFMT_A8B8G8R8, FORMATOP_DISPLAYMODE |
@@ -834,7 +870,8 @@ static HRESULT APIENTRY umd_GetCaps(HANDLE hAdapter, D3DDDIARG_GETCAPS *p)
                   FORMATOP_CONVERT_TO_ARGB | FORMATOP_OFFSCREENPLAIN |
                   FORMATOP_SRGBREAD | FORMATOP_SRGBWRITE, 0, 0, 0 },
             { D3DDDIFMT_Q8W8V8U8, FORMATOP_TEXTURE |
-                  FORMATOP_CONVERT_TO_ARGB | FORMATOP_OFFSCREENPLAIN, 0, 0, 0 },
+                  FORMATOP_CONVERT_TO_ARGB | FORMATOP_OFFSCREENPLAIN |
+                  FORMATOP_CUBETEXTURE, 0, 0, 0 },
             { D3DDDIFMT_V8U8, FORMATOP_TEXTURE |
                   FORMATOP_CONVERT_TO_ARGB | FORMATOP_OFFSCREENPLAIN, 0, 0, 0 },
             { D3DDDIFMT_V16U16, FORMATOP_TEXTURE |
