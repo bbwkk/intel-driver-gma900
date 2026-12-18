@@ -26,6 +26,9 @@
 #include "../core/regs.h"
 #include <stddef.h>
 
+static ULONG gma900_present_flip_cnt;
+static ULONG gma900_setaddr_flip_cnt;
+
 /* ------------------------------------------------------------------ */
 /* WDDM 1.1 x86 ABI mirrors + compile-time checks (preview.63)        */
 /* ------------------------------------------------------------------ */
@@ -584,6 +587,14 @@ NTSTATUS NTAPI DxgkDdiSetVidPnSourceAddress(PVOID hAdapter,
      * PrimaryAddress(8, 8 bytes), hAllocation(0x10), ContextCount(0x14),
      * Context[1+8](0x18..0x3B), Flags(0x3C). */
     gma900_mark_stage("set-source-address", a[2]);
+    {
+        ULONG sflags = a[0x11C / 4];
+        gma900_sticky("src-arg-flags", sflags);
+        if (sflags & (2u /* FlipImmediate */ | 4u /* FlipOnNextVSync */)) {
+            gma900_setaddr_flip_cnt++;
+            gma900_sticky("setaddr-flip-cnt", gma900_setaddr_flip_cnt);
+        }
+    }
     if (device == NULL || device->MmioBase == NULL) {
         return STATUS_SUCCESS;
     }
@@ -2020,6 +2031,10 @@ NTSTATUS NTAPI DxgkDdiPresent(PVOID hContext, PVOID pArg)
         ULONG *subdst;
 
         flags = a[0x50 / 4];
+        if (flags & 4u /* Flip */) {
+            gma900_present_flip_cnt++;
+            gma900_sticky("present-flip-cnt", gma900_present_flip_cnt);
+        }
         if (subcnt > GMA900_PRESENT_MAX_SUBRECTS) {
             subcnt = GMA900_PRESENT_MAX_SUBRECTS;
         }

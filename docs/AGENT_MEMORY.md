@@ -19,6 +19,23 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.95 (сырой D3DKMT flip-тест)**: `tools/flip_test.c` (локальные
+  структуры WDK x86: D3DKMT_CREATEDEVICE/CREATECONTEXT/CREATEALLOCATION/
+  SETDISPLAYMODE/PRESENT; приватные данные 'UMLA' 1280×800 fmt=21) через
+  ACER-раннер.  Результат: `OpenAdapterFromHdc nt=0`, `CreateDevice nt=0`,
+  **`CreateContext(EngineAffinity=0) nt=0`**, при `EngineAffinity=1` →
+  `0xC000000D (STATUS_INVALID_PARAMETER)` — т.е. `EngineAffinity=1` в
+  `D3DDDICB_CREATECONTEXT` ставить НЕЛЬЗЯ (текущий 0 верен);
+  `CreateAllocation[0/1] nt=0` (hAlloc=400000c0/40000100, hRes=0);
+  **`D3DKMTSetDisplayMode nt=0xC000000D`**, **`D3DKMTPresent(Flip,
+  Flags=0x104) nt=0xC000000D`** — отказ на валидации параметров в dxgkrnl
+  ещё до DDI (в Gma900Sticky нет `present-flip-cnt`/`setaddr-flip-cnt`).
+  В KMD добавлены sticky-счётчики `present-flip-cnt` (DxgkDdiPresent с
+  Flags.Flip), `setaddr-flip-cnt` (SetVidPnSourceAddress с
+  FlipImmediate|FlipOnNextVSync), `src-arg-flags`; `DxgkDdiSetVidPnSourceAddress`
+  uses in-memory sticky (safe at DIRQL).
+  d3d9_test / d3d10l9_test после preview.95 зелёные.  Экран — Basic
+  (DWM Composition=0).
 - **preview.94 (Flip-present)**: KMD: `DRIVERCAPS.MaxQueuedFlipOnVSync = 2`
   (+0x30), `FlipCaps = 0x0B` (FlipOnVSyncWithNoWait|FlipOnVSyncMmIo|
   FlipImmediateMmIo); в `DxgkDdiPresent` для `Flags.Flip (0x4)` теперь тоже
