@@ -19,6 +19,14 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.108 (стабильность/уборка)**: `DestroyDevice` делает sweep
+  таблицы ресурсов (free shadow, memset слот), чтобы не течь и не забивать
+  1024 слота при рестартах DWM; `umd_res_new` логирует `resource table FULL`.
+  `DestroyResource` освобождает shadow и обнуляет слот (переиспользование
+  слотов ✓); декл/шейдеры освобождаются в Delete*.  Live-стресс Aero без
+  watchdog/debug-логов готовится (enable_aero.cmd/disable_aero.cmd/
+  live_test.cmd в <share>/general/l100/); на момент записи ноутбук
+  снова был недоступен из сети (EHOSTUNREACH), тест отложен.
 - **preview.107 (цвет blur исправлен + fixed-point циклы)**: 1) tap0 в
   blur — это **t1.zw** (было t0.xy): таблица `{1,2},{1,0},{2,0},{2,2},
   {3,0},{3,2},{4,0},{4,2}` весов c1,c0,c2..c7; 2) `mul r0.xyz, r0, c9.x` —

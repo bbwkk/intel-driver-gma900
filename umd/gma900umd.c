@@ -193,6 +193,7 @@ static UMD_RESOURCE *umd_res_new(void)
             return &g_umd_resources[i];
         }
     }
+    umd_log("resource table FULL (%u entries)", (unsigned)UMD_MAX_RESOURCES);
     return NULL;
 }
 
@@ -2134,6 +2135,19 @@ static HRESULT APIENTRY umd_DestroyDevice(HANDLE hDevice)
     UMD_DEVICE *d = (UMD_DEVICE *)hDevice;
     umd_log("DestroyDevice %p", hDevice);
     if (d != NULL) {
+        /* safety sweep: the runtime normally calls DestroyResource for every
+         * resource first, but if any slots are left over free their shadow
+         * buffers and recycle the slot so the 1024-entry table never fills */
+        UINT i;
+        for (i = 0; i < UMD_MAX_RESOURCES; i++) {
+            if (g_umd_resources[i].shadow != NULL) {
+                free(g_umd_resources[i].shadow);
+            }
+            if (g_umd_resources[i].shadow != NULL ||
+                g_umd_resources[i].hRuntimeResource != NULL) {
+                memset(&g_umd_resources[i], 0, sizeof(g_umd_resources[i]));
+            }
+        }
         if (d->hContext != NULL && d->cbs.pfnDestroyContextCb != NULL) {
             D3DDDICB_DESTROYCONTEXT dc;
             memset(&dc, 0, sizeof(dc));
