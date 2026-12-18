@@ -956,6 +956,15 @@ static HRESULT umd_draw_core(UMD_DEVICE *d, int ptype, int pcount,
         umd_log("  stats: pixels=%lu tris=%lu",
                 (unsigned long)ctx.stat_pixels,
                 (unsigned long)ctx.stat_triangles);
+        if (ctx.stat_triangles == 0) {
+            int dbg;
+            for (dbg = 0; dbg < 3; dbg++) {
+                float pos[4], t0[4];
+                sw_rast_debug_vertex(&ctx, base_vertex + dbg, pos, t0);
+                umd_log("  vtx%d oPos=%.3f,%.3f,%.3f,%.3f t0=%.3f,%.3f",
+                        dbg, pos[0], pos[1], pos[2], pos[3], t0[0], t0[1]);
+            }
+        }
     } else if ((d->draw_count % 300u) == 0u || dt > 100u) {
         umd_log("draws=%lu acc_ms=%lu last_ms=%lu px=%lu tris=%lu",
                 (unsigned long)d->draw_count,

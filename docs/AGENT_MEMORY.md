@@ -19,6 +19,18 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.100 (SM2.0 исправления)**: длина инструкции теперь
+  `1 + param_count` (comment — `1 + ((tok>>16)&0x7FFF)`), dcl-пара order
+  usage→dst, texld project/bias из бит 16..17 токена опкода, `ps_classify`
+  по param_count, format_opcodes без пустых элементов; дебаг-вершины в логе
+  при tris==0 (`vtxN oPos=... t0=...`).
+  Результат: `ops=` стал чистым (напр. PS 304 байт: 81,31,31,2,1,1,2,1,2,1,1,
+  66,66,66,66,2,2,2,5,1,65535), НО на железе `stats: pixels=0 tris=0`, а для
+  draw#1 все три вершины дают одинаковый `oPos=-1.001,1.001,0,1` и
+  `t0=1,1` (т.е. входные вершины из вершинного буфера не читаются/не доходят
+  до VS — надо разобрать vertex decl/streams у DWM и разобрать 196-байтный VS).
+  Ноутбук после прогонов Aero снова уходил в недоступность (вероятно сбой),
+  восстановлен Basic (Composition=0).
 - **preview.99 (программный растеризатор + SM 2.0)**: новый модуль
   `umd/sw_rast.c/h` (чистый C, без Windows API): интерпретатор vs_2_0/ps_2_0
   (dcl/def/mov/add/sub/mul/mad/dp3/dp4/dp2add/min/max/slt/sge/rcp/rsq/frc/

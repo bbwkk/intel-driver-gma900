@@ -26,20 +26,20 @@
 
 /* vs_2_0: dcl_position v0; dcl_texcoord v1; mov oPos, v0; mov oT0, v1; end */
 static const uint32_t g_vs[] = {
-    I_DCL(3), P_INPUT(0), 0x00000000u,      /* dcl_position v0 */
-    I_DCL(3), P_INPUT(1), 0x00000005u,      /* dcl_texcoord v1 */
-    I_MOV(3), P_RASTOUT(0) | 0x000F0000u, P_INPUT(0) | SWZ_ID,
-    I_MOV(3), P_TEXOUT(0) | 0x000F0000u, P_INPUT(1) | SWZ_ID,
+    I_DCL(2), 0x00000000u, P_INPUT(0),      /* dcl_position v0 */
+    I_DCL(2), 0x00000005u, P_INPUT(1),      /* dcl_texcoord v1 */
+    I_MOV(2), P_RASTOUT(0) | 0x000F0000u, P_INPUT(0) | SWZ_ID,
+    I_MOV(2), P_TEXOUT(0) | 0x000F0000u, P_INPUT(1) | SWZ_ID,
     I_END
 };
 
 /* ps_2_0: dcl t0; dcl_2d s0; texld r0, t0, s0; mov oC0, r0; end */
 static const uint32_t g_ps[] = {
-    I_DCL(3), P_TEXREG(0), 0x00000000u,
-    I_DCL(3), P_SAMPLER(0), 0x00000000u,
-    I_TEX(4), P_TEMP(0) | 0x000F0000u, P_TEXREG(0) | SWZ_ID,
+    I_DCL(2), P_TEXREG(0), 0x00000000u,
+    I_DCL(2), P_SAMPLER(0), 0x00000000u,
+    I_TEX(3), P_TEMP(0) | 0x000F0000u, P_TEXREG(0) | SWZ_ID,
     P_SAMPLER(0),
-    I_MOV(3), P_COLOROUT(0) | 0x000F0000u, P_TEMP(0) | SWZ_ID,
+    I_MOV(2), P_COLOROUT(0) | 0x000F0000u, P_TEMP(0) | SWZ_ID,
     I_END
 };
 

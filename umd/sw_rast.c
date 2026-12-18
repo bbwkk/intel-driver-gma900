@@ -70,17 +70,33 @@ static int sw_first(const uint32_t *code, int len)
     return 0;
 }
 
+static int sm2_inst_total_dwords(uint32_t tok)
+{
+    /* SM 2.0/3.0: the length field is the number of PARAMETERS after the
+     * opcode token, so the instruction occupies 1 + param_count DWORDs.
+     * The comment token stores the number of DWORDs after it. */
+    int op = (int)(tok & 0xFFFFu);
+    if (op == 0xFFFE) {
+        return 1 + (int)((tok >> 16) & 0x7FFFu);
+    }
+    if (op == 0xFFFF) {
+        return 1;
+    }
+    return 1 + (int)((tok >> 24) & 0xFu);
+}
+
 static int sw_len(uint32_t t)
 {
-    int n;
-    if (sw_op(t) == 0xFFFE) {
-        /* comment token: size in DWORDs (including the token) is in bits
-         * 16..30 (D3DSI_COMMENTSIZE) */
-        n = (int)((t >> 16) & 0x7FFFu);
-        return n > 0 ? n : 1;
-    }
-    n = (int)((t >> 24) & 0xFu);
+    int n = sm2_inst_total_dwords(t);
     return n > 0 ? n : 1;
+}
+
+static int sw_param_count(uint32_t t)
+{
+    if ((t & 0xFFFFu) == 0xFFFFu || (t & 0xFFFFu) == 0xFFFEu) {
+        return 0;
+    }
+    return (int)((t >> 24) & 0xFu);
 }
 static int sw_regtype(uint32_t p)
 {
@@ -141,10 +157,10 @@ int sw_rast_format_opcodes(const uint32_t *code, int len, char *buf, int cap)
         char tmp[12];
         int v = op, d = 0;
         char rev[12];
+        if (v == 0) { rev[d++] = '0'; }
         while (v > 0) { rev[d++] = (char)('0' + v % 10); v /= 10; }
         while (d > 0) { tmp[w++] = rev[--d]; }
         if (op == OP_END) {
-            tmp[w++] = 0;
             memcpy(buf + n, tmp, (size_t)w);
             n += w;
             break;
@@ -653,6 +669,7 @@ static int sw_exec_shader(sw_rast_context *c, sw_shader_state *s,
         uint32_t tok = code[pc];
         int op = sw_op(tok);
         int n = sw_len(tok);
+        int np = sw_param_count(tok);
         int i;
         if (op == OP_END) {
             break;
@@ -664,6 +681,7 @@ static int sw_exec_shader(sw_rast_context *c, sw_shader_state *s,
         if (pc + n > len) {
             break;
         }
+        (void)i;
         switch (op) {
         case OP_NOP:
             break;
@@ -672,7 +690,7 @@ static int sw_exec_shader(sw_rast_context *c, sw_shader_state *s,
              * shader runs; PS dcl only declares t#/s# registers. */
             break;
         case OP_DEF:
-            if (n >= 6) {
+            if (np >= 5) {
                 uint32_t d = code[pc + 1];
                 int reg = sw_regnum(d);
                 float *dst = NULL;
@@ -693,7 +711,7 @@ static int sw_exec_shader(sw_rast_context *c, sw_shader_state *s,
             }
             break;
         case OP_DEFI:
-            if (n >= 2) {
+            if (np >= 5) {
                 uint32_t d = code[pc + 1];
                 int reg = sw_regnum(d);
                 if (reg >= 0 && reg < 16) {
@@ -705,7 +723,7 @@ static int sw_exec_shader(sw_rast_context *c, sw_shader_state *s,
             }
             break;
         case OP_DEFB:
-            if (n >= 2) {
+            if (np >= 2) {
                 uint32_t d = code[pc + 1];
                 int reg = sw_regnum(d);
                 if (is_ps && reg >= 0 && reg < 16) {
@@ -720,7 +738,7 @@ static int sw_exec_shader(sw_rast_context *c, sw_shader_state *s,
             }
             break;
         case OP_TEX:
-            if (is_ps && n >= 4) {
+            if (is_ps && np >= 3) {
                 uint32_t dt = code[pc + 1];
                 uint32_t st = code[pc + 2];
                 uint32_t smp = code[pc + 3];
@@ -729,17 +747,15 @@ static int sw_exec_shader(sw_rast_context *c, sw_shader_state *s,
                 sw_color colr = { 0.0f, 0.0f, 0.0f, 1.0f };
                 int mod = sw_srcmod(st);
                 sw_get_src(c, s, 1, st, coord);
-                if (mod == 9) { /* DZ: divide by z */
-                    if (coord[2] != 0.0f) {
-                        coord[0] /= coord[2];
-                        coord[1] /= coord[2];
-                    }
-                } else if (mod == 10) { /* DW: divide by w */
+                /* texldp / texldb flags live in the opcode token bits 16..17 */
+                if (tok & 0x00010000u) { /* D3DSI_TEXLD_PROJECT */
                     if (coord[3] != 0.0f) {
                         coord[0] /= coord[3];
                         coord[1] /= coord[3];
                     }
                 }
+                (void)mod;
+                (void)0x00020000u; /* D3DSI_TEXLD_BIAS: no mip chain here */
                 if (smp_idx >= 0 && smp_idx < SW_RAST_MAX_TEX) {
                     colr = sw_sample(&c->tex[smp_idx], coord[0], coord[1]);
                 }
@@ -755,12 +771,12 @@ static int sw_exec_shader(sw_rast_context *c, sw_shader_state *s,
         case OP_FRC: case OP_LRP: case OP_CMP: case OP_CND: case OP_DP3:
         case OP_DP4: case OP_RCP: case OP_RSQ: case OP_EXP: case OP_LOG:
         case OP_POW: case OP_NRM: case OP_LIT: case OP_DP2ADD:
-            if (n >= 2) {
+            if (np >= 2) {
                 float a[4], b[4], d[4], out[4];
                 uint32_t dt = code[pc + 1];
-                sw_get_src(c, s, is_ps, n >= 3 ? code[pc + 2] : 0, a);
-                sw_get_src(c, s, is_ps, n >= 4 ? code[pc + 3] : 0, b);
-                sw_get_src(c, s, is_ps, n >= 5 ? code[pc + 4] : 0, d);
+                sw_get_src(c, s, is_ps, np >= 2 ? code[pc + 2] : 0, a);
+                sw_get_src(c, s, is_ps, np >= 3 ? code[pc + 3] : 0, b);
+                sw_get_src(c, s, is_ps, np >= 4 ? code[pc + 4] : 0, d);
                 sw_alu_op(op, a, b, d, out);
                 sw_wb_dst(s, is_ps, dt, out);
             }
@@ -873,6 +889,7 @@ int sw_rast_ps_classify(const uint32_t *code, int len)
         uint32_t tok = code[pc];
         int op = sw_op(tok);
         int n = sw_len(tok);
+        int np = sw_param_count(tok);
         if (op == OP_END) break;
         if (op == OP_DCL || op == OP_DEF || op == OP_DEFI || op == OP_DEFB ||
             op == OP_COMMENT) {
@@ -880,8 +897,8 @@ int sw_rast_ps_classify(const uint32_t *code, int len)
             continue;
         }
         ops[cnt] = op;
-        dst_type[cnt] = (n >= 2) ? sw_regtype(code[pc + 1]) : 0;
-        src_type[cnt] = (n >= 3) ? sw_regtype(code[pc + 2]) : 0;
+        dst_type[cnt] = (np >= 1) ? sw_regtype(code[pc + 1]) : 0;
+        src_type[cnt] = (np >= 2) ? sw_regtype(code[pc + 2]) : 0;
         cnt++;
         pc += n;
     }
@@ -1077,14 +1094,16 @@ static void sw_shade_vertex(sw_rast_context *c, int vtx,
             int op = sw_op(tok);
             int n = sw_len(tok);
             if (op == OP_END) break;
-            if (op == OP_DCL && n >= 3) {
-                uint32_t p1 = code[pc + 1];
-                uint32_t p2 = code[pc + 2];
-                int reg = sw_regnum(p1);
-                int usage = (int)(p2 & 0xFu);
-                int usageindex = (int)((p2 >> 16) & 0xFu);
+            if (op == OP_DCL && sw_param_count(tok) >= 2) {
+                /* code[pc+1] = usage token, code[pc+2] = destination token */
+                uint32_t usage_tok = code[pc + 1];
+                uint32_t dst_tok = code[pc + 2];
+                int reg = sw_regnum(dst_tok);
+                int regtype = sw_regtype(dst_tok);
+                int usage = (int)(usage_tok & 0x1Fu);
+                int usageindex = (int)((usage_tok >> 16) & 0xFu);
                 int k;
-                if (reg >= 0 && reg < 16) {
+                if (regtype == 1 /* D3DSPR_INPUT */ && reg >= 0 && reg < 16) {
                     for (k = 0; k < c->element_count; k++) {
                         const sw_rast_element *el = &c->elements[k];
                         if (el->usage == usage && el->usage_index == usageindex) {
@@ -1116,6 +1135,20 @@ static void sw_shade_vertex(sw_rast_context *c, int vtx,
         out->pos[3] = st.v[0][3] != 0.0f ? st.v[0][3] : 1.0f;
         memcpy(out->t[0], st.v[1], sizeof(out->t[0]));
     }
+}
+
+int sw_rast_debug_vertex(const sw_rast_context *c, int vtx, float pos[4],
+                         float t0[4])
+{
+    sw_vertex_out vo;
+    if (c == NULL) {
+        return -1;
+    }
+    memset(&vo, 0, sizeof(vo));
+    sw_shade_vertex((sw_rast_context *)c, vtx, &vo);
+    memcpy(pos, vo.pos, sizeof(vo.pos));
+    memcpy(t0, vo.t[0], sizeof(vo.t[0]));
+    return 0;
 }
 
 int sw_rast_draw(sw_rast_context *c, int primitive_type, int primitive_count,
