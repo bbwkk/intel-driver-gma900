@@ -683,14 +683,16 @@ static HRESULT APIENTRY umd_GetCaps(HANDLE hAdapter, D3DDDIARG_GETCAPS *p)
                   FORMATOP_OFFSCREEN_RENDERTARGET |
                   FORMATOP_SAME_FORMAT_RENDERTARGET | FORMATOP_TEXTURE |
                   FORMATOP_CONVERT_TO_ARGB | FORMATOP_OFFSCREENPLAIN |
-                  FORMATOP_SRGBREAD | FORMATOP_SRGBWRITE, 0, 0, 0 },
+                  FORMATOP_SRGBREAD | FORMATOP_SRGBWRITE |
+                  FORMATOP_MEMBEROFGROUP_ARGB, 0, 0, 0 },
             { D3DDDIFMT_A8R8G8B8, FORMATOP_DISPLAYMODE |
                   FORMATOP_3DACCELERATION |
                   FORMATOP_SAME_FORMAT_UP_TO_ALPHA_RENDERTARGET |
                   FORMATOP_OFFSCREEN_RENDERTARGET |
                   FORMATOP_SAME_FORMAT_RENDERTARGET | FORMATOP_TEXTURE |
                   FORMATOP_CONVERT_TO_ARGB | FORMATOP_OFFSCREENPLAIN |
-                  FORMATOP_SRGBREAD | FORMATOP_SRGBWRITE, 0, 0, 0 },
+                  FORMATOP_SRGBREAD | FORMATOP_SRGBWRITE |
+                  FORMATOP_MEMBEROFGROUP_ARGB, 0, 0, 0 },
             { D3DDDIFMT_R5G6B5, FORMATOP_DISPLAYMODE |
                   FORMATOP_3DACCELERATION |
                   FORMATOP_SAME_FORMAT_UP_TO_ALPHA_RENDERTARGET |
@@ -739,20 +741,17 @@ static HRESULT APIENTRY umd_GetCaps(HANDLE hAdapter, D3DDDIARG_GETCAPS *p)
             caps->DeviceType = D3DDEVTYPE_HAL;
             caps->AdapterOrdinal = 0;
             caps->Caps = D3DCAPS_READ_SCANLINE;
-            caps->Caps2 = D3DCAPS2_DYNAMICTEXTURES;
-            caps->PresentationIntervals = D3DPRESENT_INTERVAL_ONE;
-            caps->DevCaps = D3DDEVCAPS_EXECUTESYSTEMMEMORY |
-                            D3DDEVCAPS_EXECUTEVIDEOMEMORY |
-                            D3DDEVCAPS_TLVERTEXSYSTEMMEMORY |
-                            D3DDEVCAPS_TLVERTEXVIDEOMEMORY |
-                            D3DDEVCAPS_TEXTURESYSTEMMEMORY |
-                            D3DDEVCAPS_TEXTUREVIDEOMEMORY |
-                            D3DDEVCAPS_DRAWPRIMTLVERTEX |
-                            D3DDEVCAPS_CANRENDERAFTERFLIP |
-                            D3DDEVCAPS_TEXTURENONLOCALVIDMEM |
-                            D3DDEVCAPS_DRAWPRIMITIVES2 |
-                            D3DDEVCAPS_DRAWPRIMITIVES2EX |
-                            D3DDEVCAPS_HWRASTERIZATION;
+            caps->Caps2 = D3DCAPS2_DYNAMICTEXTURES | D3DCAPS2_FULLSCREENGAMMA |
+                          D3DCAPS2_CANAUTOGENMIPMAP;
+            caps->Caps3 = 0x000003A0u;
+            caps->CursorCaps = 1;
+            caps->PresentationIntervals = D3DPRESENT_INTERVAL_ONE |
+                                          D3DPRESENT_INTERVAL_IMMEDIATE;
+            caps->NumberOfAdaptersInGroup = 1;
+            caps->MasterAdapterOrdinal = 0;
+            caps->AdapterOrdinalInGroup = 0;
+            caps->DevCaps = 0x000BBFF0u; /* includes HWTRANSFORMANDLIGHT |
+                                          * CANBLTSYSTONONLOCAL */
             caps->DevCaps2 = D3DDEVCAPS2_CAN_STRETCHRECT_FROM_TEXTURES |
                              D3DDEVCAPS2_STREAMOFFSET;
             caps->PrimitiveMiscCaps = D3DPMISCCAPS_MASKZ |
@@ -793,16 +792,27 @@ static HRESULT APIENTRY umd_GetCaps(HANDLE hAdapter, D3DDDIARG_GETCAPS *p)
             caps->MaxTextureAspectRatio = 2048;
             caps->MaxAnisotropy = 1;
             caps->MaxVertexW = 1.0f;
+            caps->MaxPointSize = 64.0f;
             caps->MaxTextureBlendStages = 8;
             caps->MaxSimultaneousTextures = 8;
-            caps->MaxActiveLights = 0;
-            caps->MaxUserClipPlanes = 0;
-            caps->MaxVertexBlendMatrices = 0;
+            caps->MaxActiveLights = 8;
+            caps->MaxUserClipPlanes = 6;
+            caps->MaxVertexBlendMatrices = 4;
+            caps->MaxVShaderInstructionsExecuted = 65535;
+            caps->MaxPShaderInstructionsExecuted = 65535;
             caps->MaxStreams = 16;
             caps->MaxStreamStride = 256;
             caps->MaxPrimitiveCount = 0xFFFF;
             caps->MaxVertexIndex = 0xFFFF;
             caps->MaxVertexShaderConst = 256;
+            caps->VertexProcessingCaps = 0x0000017Bu;
+            caps->ZCmpCaps = 0xFF;
+            caps->AlphaCmpCaps = 0xFF;
+            caps->StencilCaps = 0xFF;
+            caps->ShadeCaps = 0x00084208u;
+            caps->LineCaps = 0x1Fu;
+            caps->FVFCaps = 0x00180008u;
+            caps->StretchRectFilterCaps = 0x03000300u;
             caps->PS20Caps.NumInstructionSlots = 96;
             caps->PS20Caps.DynamicFlowControlDepth = 0;
             caps->PS20Caps.NumTemps = 12;
@@ -815,18 +825,15 @@ static HRESULT APIENTRY umd_GetCaps(HANDLE hAdapter, D3DDDIARG_GETCAPS *p)
             caps->PixelShaderVersion = 0xFFFF0200;
             caps->PixelShader1xMaxValue = 8.0f;
             caps->VertexShaderVersion = 0xFFFE0200;
-            caps->DeclTypes = 0;
+            caps->DeclTypes = 0x000003FFu;
             caps->NumSimultaneousRTs = 1;
-            caps->StencilCaps = 0;
-            caps->FVFCaps = 0;
             return S_OK;
         }
         return E_INVALIDARG;
     case D3DDDICAPS_DDRAW:
     case D3DDDICAPS_DDRAW_MODE_SPECIFIC:
         if (p->pData != NULL) {
-            memset(p->pData, 0, p->DataSize < sizeof(UINT) ? p->DataSize
-                                                           : sizeof(UINT));
+            memset(p->pData, 0, p->DataSize);
             return S_OK;
         }
         return E_INVALIDARG;

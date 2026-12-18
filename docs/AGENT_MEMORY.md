@@ -19,6 +19,23 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.82 (Stage 3A, пятый шаг UMD)**: D3DCAPS9 добит: DevCaps=0xBBFF0
+  (HWTRANSFORMANDLIGHT|CANBLTSYSTONONLOCAL), VertexProcessingCaps=0x17B,
+  MaxActiveLights=8, MaxUserClipPlanes=6, MaxVertexBlendMatrices=4,
+  MaxPointSize=64, MaxV/PShaderInstructionsExecuted=65535,
+  NumberOfAdaptersInGroup=1, PresentationIntervals=ONE|IMMEDIATE,
+  Caps2=0x60020000, Caps3=0x3A0, CursorCaps=1, ZCmpCaps/AlphaCmpCaps/
+  StencilCaps=0xFF, ShadeCaps=0x84208, LineCaps=0x1F, FVFCaps=0x180008,
+  DeclTypes=0x3FF, StretchRectFilterCaps=0x03000300; FORMATOP +=
+  MEMBEROFGROUP_ARGB (0x80000) у X8R8G8B8/A8R8G8B8; DDRAW zeroes the whole
+  buffer. d3d9_test peчатает GetAdapterModeCount(X8R8G8B8) и
+  CheckDeviceType(HAL, ...).
+  **Состояние до этого (preview.81, запуск пользователем)**: Direct3DCreate9Ex
+  S_OK, GetAdapterIdentifier driver='gma900umd.dll', но GetDeviceCaps =
+  0x8876086A (PS/VS/MaxTex=0) и CreateDeviceEx = 0x8876086A. В логе UMD
+  GetCaps: 13, 3, 6, 34, затем 13, 3, 6, 34, 4 → CloseAdapter (type=4
+  проходит, unsupported типов нет) — т.е. d3d9.dll бракует HAL на валидации
+  D3DCAPS9, а не на форматах.
 - **preview.81 (Stage 3A, четвёртый шаг UMD)**: `D3DDDICAPS_GETFORMATDATA` теперь
   копирует **весь массив** 5 `FORMATOP` (pInfo == NULL, DataSize=100 — WDK 7.1),
   к цветным форматам добавлены `FORMATOP_3DACCELERATION (0x800)` и

@@ -53,6 +53,19 @@ int main(int argc, char **argv)
     hr = IDirect3D9Ex_GetAdapterIdentifier(d3d, D3DADAPTER_DEFAULT, 0, &id);
     put("GetAdapterIdentifier hr=0x%08lx desc='%s' driver='%s'\n",
            (unsigned long)hr, id.Description, id.Driver);
+    put("GetAdapterModeCount(X8R8G8B8)=%u\n",
+        (unsigned)IDirect3D9Ex_GetAdapterModeCount(d3d, D3DADAPTER_DEFAULT,
+                                                   D3DFMT_X8R8G8B8));
+    put("CheckDeviceType(hal,x8r8g8b8,x8r8g8b8,windowed) hr=0x%08lx\n",
+        (unsigned long)IDirect3D9Ex_CheckDeviceType(d3d, D3DADAPTER_DEFAULT,
+                                                    D3DDEVTYPE_HAL,
+                                                    D3DFMT_X8R8G8B8,
+                                                    D3DFMT_X8R8G8B8, TRUE));
+    put("CheckDeviceType(hal,a8r8g8b8,a8r8g8b8,windowed) hr=0x%08lx\n",
+        (unsigned long)IDirect3D9Ex_CheckDeviceType(d3d, D3DADAPTER_DEFAULT,
+                                                    D3DDEVTYPE_HAL,
+                                                    D3DFMT_A8R8G8B8,
+                                                    D3DFMT_A8R8G8B8, TRUE));
     memset(&caps, 0, sizeof(caps));
     hr = IDirect3D9Ex_GetDeviceCaps(d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, &caps);
     put("GetDeviceCaps hr=0x%08lx PS=0x%lx VS=0x%lx MaxTex=%lux%lu\n",
