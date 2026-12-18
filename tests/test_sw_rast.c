@@ -1,0 +1,139 @@
+/*
+ * tests/test_sw_rast.c - unit tests for the portable software rasterizer
+ * (umd/sw_rast.c): vs_2_0 + ps_2_0 textured quad with alpha blending and
+ * scissor, run under ASan/UBSan by scripts/build_and_test.sh.
+ */
+#include "framework.h"
+
+#include "../umd/sw_rast.h"
+
+#include <string.h>
+
+/* ---- shader token helpers (same encoding as the D3D9 bytecode) ---- */
+#define I_END   0x0000FFFFu
+#define I_DCL(l) ((l) << 24 | 31u)
+#define I_MOV(l) ((l) << 24 | 1u)
+#define I_TEX(l) ((l) << 24 | 66u)
+
+#define P_INPUT(n)   ((1u << 28) | (uint32_t)(n))
+#define P_TEMP(n)    ((0u << 28) | (uint32_t)(n))
+#define P_TEXREG(n)  ((3u << 28) | (uint32_t)(n))
+#define P_SAMPLER(n) ((2u << 28) | 0x00000800u | (uint32_t)(n))
+#define P_RASTOUT(n) ((4u << 28) | (uint32_t)(n))
+#define P_TEXOUT(n)  ((6u << 28) | (uint32_t)(n))
+#define P_COLOROUT(n) (0x00000800u | (uint32_t)(n))
+#define SWZ_ID 0x00E40000u /* swizzle x,y,z,w */
+
+/* vs_2_0: dcl_position v0; dcl_texcoord v1; mov oPos, v0; mov oT0, v1; end */
+static const uint32_t g_vs[] = {
+    I_DCL(3), P_INPUT(0), 0x00000000u,      /* dcl_position v0 */
+    I_DCL(3), P_INPUT(1), 0x00000005u,      /* dcl_texcoord v1 */
+    I_MOV(3), P_RASTOUT(0) | 0x000F0000u, P_INPUT(0) | SWZ_ID,
+    I_MOV(3), P_TEXOUT(0) | 0x000F0000u, P_INPUT(1) | SWZ_ID,
+    I_END
+};
+
+/* ps_2_0: dcl t0; dcl_2d s0; texld r0, t0, s0; mov oC0, r0; end */
+static const uint32_t g_ps[] = {
+    I_DCL(3), P_TEXREG(0), 0x00000000u,
+    I_DCL(3), P_SAMPLER(0), 0x00000000u,
+    I_TEX(4), P_TEMP(0) | 0x000F0000u, P_TEXREG(0) | SWZ_ID,
+    P_SAMPLER(0),
+    I_MOV(3), P_COLOROUT(0) | 0x000F0000u, P_TEMP(0) | SWZ_ID,
+    I_END
+};
+
+typedef struct {
+    float x, y, z, w;
+    float u, v;
+} test_vertex;
+
+TEST_CASE(test_sw_rast_classify)
+{
+    CHECK_EQ_U32((uint32_t)sw_rast_ps_classify(g_ps, (int)(sizeof(g_ps) / 4)),
+                 (uint32_t)SW_PS_TEX);
+}
+
+TEST_CASE(test_sw_rast_textured_quad_alpha_scissor)
+{
+    enum { W = 8, H = 8 };
+    uint32_t rt[W * H];
+    uint32_t texdata[4] = {
+        0xFFFF0000u, /* 0,0 red   */
+        0xFF00FF00u, /* 1,0 green */
+        0xFF0000FFu, /* 0,1 blue  */
+        0xFFFFFFFFu  /* 1,1 white */
+    };
+    test_vertex vb[4];
+    sw_rast_context c;
+    unsigned char seen[128];
+
+    /* clip-space quad covering the whole 8x8 target */
+    vb[0].x = -1.0f; vb[0].y = -1.0f; vb[0].z = 0.0f; vb[0].w = 1.0f;
+    vb[0].u = 0.0f; vb[0].v = 0.0f;
+    vb[1].x = 1.0f; vb[1].y = -1.0f; vb[1].z = 0.0f; vb[1].w = 1.0f;
+    vb[1].u = 1.0f; vb[1].v = 0.0f;
+    vb[2].x = 1.0f; vb[2].y = 1.0f; vb[2].z = 0.0f; vb[2].w = 1.0f;
+    vb[2].u = 1.0f; vb[2].v = 1.0f;
+    vb[3].x = -1.0f; vb[3].y = 1.0f; vb[3].z = 0.0f; vb[3].w = 1.0f;
+    vb[3].u = 0.0f; vb[3].v = 1.0f;
+
+    memset(rt, 0, sizeof(rt));
+    memset(&c, 0, sizeof(c));
+    c.rt = (uint8_t *)rt;
+    c.rt_width = W;
+    c.rt_height = H;
+    c.rt_pitch = W * 4;
+    c.rt_format = 21;
+    c.vp_x = 0; c.vp_y = 0; c.vp_w = W; c.vp_h = H;
+    c.scissor_enable = 1;
+    c.sc_left = 0; c.sc_top = 0; c.sc_right = 4; c.sc_bottom = H;
+    c.blend_enable = 1;
+    c.src_blend = 5;   /* D3DBLEND_SRCALPHA */
+    c.dest_blend = 6;  /* D3DBLEND_INVSRCALPHA */
+    c.blend_op = 1;    /* ADD */
+    c.color_write_enable = 0xF;
+    c.vs_code = g_vs;
+    c.vs_len = (int)(sizeof(g_vs) / 4);
+    c.ps_code = g_ps;
+    c.ps_len = (int)(sizeof(g_ps) / 4);
+    c.streams[0].base = (const uint8_t *)vb;
+    c.streams[0].stride = (int)sizeof(test_vertex);
+    c.elements[0].stream = 0;
+    c.elements[0].offset = 0;
+    c.elements[0].type = 3;      /* FLOAT4 */
+    c.elements[0].usage = 0;     /* POSITION */
+    c.elements[0].usage_index = 0;
+    c.elements[1].stream = 0;
+    c.elements[1].offset = 16;
+    c.elements[1].type = 1;      /* FLOAT2 */
+    c.elements[1].usage = 5;     /* TEXCOORD */
+    c.elements[1].usage_index = 0;
+    c.element_count = 2;
+    c.tex[0].data = (const uint8_t *)texdata;
+    c.tex[0].width = 2;
+    c.tex[0].height = 2;
+    c.tex[0].pitch = 8;
+    c.tex[0].format = 21;
+    c.tex[0].addr_u = 0; /* wrap */
+    c.tex[0].addr_v = 0;
+    c.tex[0].min_filter = 0; /* point */
+    c.tex[0].mag_filter = 0;
+
+    CHECK_EQ_U32((uint32_t)sw_rast_draw(&c, 5 /* triangle strip */, 2, NULL, 0),
+                 0u);
+    CHECK(c.stat_triangles >= 2);
+    /* scissor: columns 4..7 untouched */
+    CHECK_EQ_U32(rt[5 + 3 * W], 0u);
+    /* clip-space y is flipped: screen bottom (y=7) has texcoord v=0 and
+     * screen top (y=0) has v=1.  Pixel (2,2): u=0.375, v=0.625 -> texel
+     * (0,1) = blue; pixel (2,5): v=0.25 -> texel (0,0) = red. */
+    CHECK(rt[2 + 2 * W] != 0u);
+    CHECK_EQ_U32(rt[2 + 2 * W] & 0xFFu, 0xFFu);            /* blue */
+    CHECK_EQ_U32(rt[2 + 5 * W] >> 16 & 0xFFu, 0xFFu);      /* red */
+
+    memset(seen, 0, sizeof(seen));
+    CHECK(sw_rast_collect_opcodes(g_ps, (int)(sizeof(g_ps) / 4),
+                                  (unsigned char *)seen) > 0);
+    CHECK(seen[66] != 0); /* texld */
+}

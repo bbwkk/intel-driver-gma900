@@ -21,6 +21,16 @@
 #include <d3d9types.h>
 #include <d3d9caps.h>
 #include <d3dumddi.h>
+#include "sw_rast.h"
+
+#define UMD_LOG_ONE(name)                                                    \
+    do {                                                                     \
+        static ULONG logged;                                                 \
+        if (logged < 3) {                                                    \
+            logged++;                                                        \
+            umd_log("DDI %s", name);                                         \
+        }                                                                    \
+    } while (0)
 
 #define UMD_LOG_FILE "C:\\Users\\Public\\gma900umd.log"
 
@@ -142,9 +152,32 @@ typedef struct _UMD_DEVICE {
     HANDLE hContext;
     UMD_RESOURCE *rt;
     UMD_RESOURCE *primary;
+    /* preview.99: software rasterizer pipeline state */
+    UMD_RESOURCE *tex[8];
+    int tex_addr_u[8], tex_addr_v[8], tex_minf[8], tex_magf[8];
+    UMD_RESOURCE *streams[16];
+    UINT stream_offset[16], stream_stride[16];
+    const void *stream_um_base[16];
+    UMD_RESOURCE *ib;
+    UINT ib_stride;
+    const void *ib_um_base;
+    UINT ib_um_size;
+    void *vdecl;
+    void *vs;
+    void *ps;
+    float vs_const[256][4];
+    float ps_const[32][4];
+    int vs_const_i[16][4], ps_const_i[16][4], ps_const_b[16];
+    UINT rs_scissor_enable, rs_alpha_blend, rs_src_blend, rs_dest_blend;
+    UINT rs_blend_op, rs_sep_alpha, rs_src_blend_a, rs_dest_blend_a;
+    UINT rs_blend_op_a, rs_blend_factor, rs_color_write_enable, rs_cull_mode;
+    INT viewport[4];
+    RECT scissor;
+    UINT draw_count;
+    DWORD draw_ms_accum;
 } UMD_DEVICE;
 
-#define UMD_MAX_RESOURCES 64
+#define UMD_MAX_RESOURCES 1024
 static UMD_RESOURCE g_umd_resources[UMD_MAX_RESOURCES];
 
 static UMD_RESOURCE *umd_res_new(void)
@@ -177,18 +210,361 @@ static UMD_RESOURCE *umd_res_find(HANDLE h)
     }
     return NULL;
 }
+/* ------------------------------------------------------------------ */
+/* preview.99: software rasterizer pipeline state                      */
+/* ------------------------------------------------------------------ */
+#define UMD_DECL_MAGIC 0x444C4D47u /* 'GMLD' */
+typedef struct _UMD_VS_DECL {
+    UINT Magic;
+    UINT Count;
+    D3DDDIVERTEXELEMENT Elements[32];
+} UMD_VS_DECL;
+
+#define UMD_VS_MAGIC 0x534C4D47u /* 'GMLS' */
+typedef struct _UMD_VS_FUNC {
+    UINT Magic;
+    UINT Count;      /* number of DWORDs */
+    UINT *Code;
+} UMD_VS_FUNC;
+
+#define UMD_PS_MAGIC 0x504C4D47u /* 'GMLP' */
+typedef struct _UMD_PS_FUNC {
+    UINT Magic;
+    UINT Count;
+    UINT *Code;
+} UMD_PS_FUNC;
+
+static HRESULT APIENTRY umd_DrawIndexedPrimitive2(HANDLE h, CONST D3DDDIARG_DRAWINDEXEDPRIMITIVE2 *p);
+static HRESULT APIENTRY umd_SetVertexShaderConstI(HANDLE h, CONST D3DDDIARG_SETVERTEXSHADERCONSTI *p, CONST INT *pv);
+static HRESULT APIENTRY umd_SetVertexShaderConstB(HANDLE h, CONST D3DDDIARG_SETVERTEXSHADERCONSTB *p, CONST BOOL *pv);
+static HRESULT APIENTRY umd_SetPixelShaderConstI(HANDLE h, CONST D3DDDIARG_SETPIXELSHADERCONSTI *p, CONST INT *pv);
+static HRESULT APIENTRY umd_SetPixelShaderConstB(HANDLE h, CONST D3DDDIARG_SETPIXELSHADERCONSTB *p, CONST BOOL *pv);
+
+static void umd_sw_build(UMD_DEVICE *d, sw_rast_context *c);
+static HRESULT umd_draw_core(UMD_DEVICE *d, int ptype, int pcount,
+                             int use_indices, int start_index, int base_vertex);
+
+static HRESULT APIENTRY umd_SetRenderState(HANDLE h, CONST D3DDDIARG_RENDERSTATE *p)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_LOG_ONE("SetRenderState");
+    if (d == NULL || p == NULL) {
+        return E_INVALIDARG;
+    }
+    switch ((int)p->State) {
+    case 19:  d->rs_src_blend = p->Value; break;      /* SRCBLEND */
+    case 20:  d->rs_dest_blend = p->Value; break;     /* DESTBLEND */
+    case 22:  d->rs_cull_mode = p->Value; break;      /* CULLMODE */
+    case 27:  d->rs_alpha_blend = p->Value; break;    /* ALPHABLENDENABLE */
+    case 168: d->rs_color_write_enable = p->Value; break;
+    case 171: d->rs_blend_op = p->Value; break;       /* BLENDOP */
+    case 174: d->rs_scissor_enable = p->Value; break; /* SCISSORTESTENABLE */
+    case 193: d->rs_blend_factor = p->Value; break;   /* BLENDFACTOR */
+    case 206: d->rs_sep_alpha = p->Value; break;      /* SEPARATEALPHABLENDENABLE */
+    case 207: d->rs_src_blend_a = p->Value; break;    /* SRCBLENDALPHA */
+    case 208: d->rs_dest_blend_a = p->Value; break;   /* DESTBLENDALPHA */
+    case 209: d->rs_blend_op_a = p->Value; break;     /* BLENDOPALPHA */
+    default: break;
+    }
+    return S_OK;
+}
+
+static HRESULT APIENTRY umd_SetTextureStageState(HANDLE h,
+                                                 CONST D3DDDIARG_TEXTURESTAGESTATE *p)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_LOG_ONE("SetTextureStageState");
+    if (d == NULL || p == NULL) {
+        return E_INVALIDARG;
+    }
+    if (p->Stage < 8) {
+        switch ((int)p->State) {
+        case 13: d->tex_addr_u[p->Stage] = (int)p->Value; break;
+        case 14: d->tex_addr_v[p->Stage] = (int)p->Value; break;
+        case 16: d->tex_magf[p->Stage] = (int)p->Value; break;
+        case 17: d->tex_minf[p->Stage] = (int)p->Value; break;
+        default: break;
+        }
+    }
+    return S_OK;
+}
+
+static HRESULT APIENTRY umd_SetViewport(HANDLE h, CONST D3DDDIARG_VIEWPORTINFO *p)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_LOG_ONE("SetViewport");
+    if (d == NULL || p == NULL) {
+        return E_INVALIDARG;
+    }
+    d->viewport[0] = (INT)p->X;
+    d->viewport[1] = (INT)p->Y;
+    d->viewport[2] = (INT)p->Width;
+    d->viewport[3] = (INT)p->Height;
+    return S_OK;
+}
+
+static HRESULT APIENTRY umd_SetScissorRect(HANDLE h, CONST RECT *p)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_LOG_ONE("SetScissorRect");
+    if (d == NULL || p == NULL) {
+        return E_INVALIDARG;
+    }
+    d->scissor = *p;
+    return S_OK;
+}
+
+static HRESULT APIENTRY umd_SetStreamSource(HANDLE h,
+                                            CONST D3DDDIARG_SETSTREAMSOURCE *p)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_LOG_ONE("SetStreamSource");
+    if (d == NULL || p == NULL) {
+        return E_INVALIDARG;
+    }
+    if (p->Stream < 16) {
+        d->streams[p->Stream] = umd_res_find(p->hVertexBuffer);
+        d->stream_offset[p->Stream] = p->Offset;
+        d->stream_stride[p->Stream] = p->Stride;
+    }
+    return S_OK;
+}
+
+static HRESULT APIENTRY umd_SetStreamSourceFreq(HANDLE h, CONST D3DDDIARG_SETSTREAMSOURCEFREQ *p)
+{ (void)h; (void)p; UMD_LOG_ONE("SetStreamSourceFreq"); return S_OK; }
+
+static HRESULT APIENTRY umd_SetDepthStencil(HANDLE h, CONST D3DDDIARG_SETDEPTHSTENCIL *p)
+{ (void)h; (void)p; UMD_LOG_ONE("SetDepthStencil"); return S_OK; }
+
+static HRESULT APIENTRY umd_SetVertexShaderDecl(HANDLE h, HANDLE sh)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_LOG_ONE("SetVertexShaderDecl");
+    if (d != NULL) {
+        UMD_VS_DECL *decl = (UMD_VS_DECL *)sh;
+        d->vdecl = (decl != NULL && decl->Magic == UMD_DECL_MAGIC) ? decl : NULL;
+    }
+    return S_OK;
+}
+
+static HRESULT APIENTRY umd_SetVertexShaderFunc(HANDLE h, HANDLE sh)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_LOG_ONE("SetVertexShaderFunc");
+    if (d != NULL) {
+        UMD_VS_FUNC *vs = (UMD_VS_FUNC *)sh;
+        d->vs = (vs != NULL && vs->Magic == UMD_VS_MAGIC) ? vs : NULL;
+    }
+    return S_OK;
+}
+
+static HRESULT APIENTRY umd_SetVertexShaderConst(HANDLE h, CONST D3DDDIARG_SETVERTEXSHADERCONST *p, CONST VOID *pv)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_LOG_ONE("SetVertexShaderConst");
+    if (d != NULL && p != NULL && pv != NULL) {
+        const float *src = (const float *)pv;
+        UINT i, n = p->Count;
+        if (n > 256) n = 256;
+        for (i = 0; i < n; i++) {
+            UINT reg = p->Register + i;
+            if (reg < 256) {
+                memcpy(d->vs_const[reg], src + i * 4, 16);
+            }
+        }
+    }
+    return S_OK;
+}
+
+static HRESULT APIENTRY umd_SetVertexShaderConstI(HANDLE h, CONST D3DDDIARG_SETVERTEXSHADERCONSTI *p, CONST INT *pv)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_LOG_ONE("SetVertexShaderConstI");
+    if (d != NULL && p != NULL && pv != NULL) {
+        UINT i, n = p->Count;
+        if (n > 16) n = 16;
+        for (i = 0; i < n; i++) {
+            UINT reg = p->Register + i;
+            if (reg < 16) {
+                memcpy(d->vs_const_i[reg], pv + i * 4, 16);
+            }
+        }
+    }
+    return S_OK;
+}
+
+static HRESULT APIENTRY umd_SetVertexShaderConstB(HANDLE h, CONST D3DDDIARG_SETVERTEXSHADERCONSTB *p, CONST BOOL *pv)
+{
+    (void)h; (void)p; (void)pv; UMD_LOG_ONE("SetVertexShaderConstB");
+    return S_OK;
+}
+
+static HRESULT APIENTRY umd_SetPixelShaderConst(HANDLE h, CONST D3DDDIARG_SETPIXELSHADERCONST *p, CONST FLOAT *pv)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_LOG_ONE("SetPixelShaderConst");
+    if (d != NULL && p != NULL && pv != NULL) {
+        UINT i, n = p->Count;
+        if (n > 32) n = 32;
+        for (i = 0; i < n; i++) {
+            UINT reg = p->Register + i;
+            if (reg < 32) {
+                memcpy(d->ps_const[reg], pv + i * 4, 16);
+            }
+        }
+    }
+    return S_OK;
+}
+
+static HRESULT APIENTRY umd_SetPixelShaderConstI(HANDLE h, CONST D3DDDIARG_SETPIXELSHADERCONSTI *p, CONST INT *pv)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_LOG_ONE("SetPixelShaderConstI");
+    if (d != NULL && p != NULL && pv != NULL) {
+        UINT i, n = p->Count;
+        if (n > 16) n = 16;
+        for (i = 0; i < n; i++) {
+            UINT reg = p->Register + i;
+            if (reg < 16) {
+                memcpy(d->ps_const_i[reg], pv + i * 4, 16);
+            }
+        }
+    }
+    return S_OK;
+}
+
+static HRESULT APIENTRY umd_SetPixelShaderConstB(HANDLE h, CONST D3DDDIARG_SETPIXELSHADERCONSTB *p, CONST BOOL *pv)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_LOG_ONE("SetPixelShaderConstB");
+    if (d != NULL && p != NULL && pv != NULL) {
+        UINT i, n = p->Count;
+        if (n > 16) n = 16;
+        for (i = 0; i < n; i++) {
+            UINT reg = p->Register + i;
+            if (reg < 16) {
+                d->ps_const_b[reg] = pv[i] ? 1 : 0;
+            }
+        }
+    }
+    return S_OK;
+}
+
+static HRESULT APIENTRY umd_SetTexture(HANDLE h, UINT stage, HANDLE tex)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_LOG_ONE("SetTexture");
+    if (d != NULL && stage < 8) {
+        d->tex[stage] = umd_res_find(tex);
+    }
+    return S_OK;
+}
+
+static HRESULT APIENTRY umd_SetPixelShader(HANDLE h, HANDLE sh)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_LOG_ONE("SetPixelShader");
+    if (d != NULL) {
+        UMD_PS_FUNC *ps = (UMD_PS_FUNC *)sh;
+        d->ps = (ps != NULL && ps->Magic == UMD_PS_MAGIC) ? ps : NULL;
+    }
+    return S_OK;
+}
+
+static HRESULT APIENTRY umd_SetStreamSourceUm(HANDLE h, CONST D3DDDIARG_SETSTREAMSOURCEUM *p, CONST VOID *pv)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_LOG_ONE("SetStreamSourceUm");
+    if (d != NULL && p != NULL && p->Stream < 16) {
+        d->streams[p->Stream] = NULL;
+        d->stream_um_base[p->Stream] = pv;
+        d->stream_offset[p->Stream] = 0;
+        d->stream_stride[p->Stream] = p->Stride;
+    }
+    return S_OK;
+}
+
+static HRESULT APIENTRY umd_SetIndices(HANDLE h, CONST D3DDDIARG_SETINDICES *p)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_LOG_ONE("SetIndices");
+    if (d != NULL && p != NULL) {
+        d->ib = umd_res_find(p->hIndexBuffer);
+        d->ib_stride = p->Stride;
+        d->ib_um_base = NULL;
+    }
+    return S_OK;
+}
+
+static HRESULT APIENTRY umd_SetIndicesUm(HANDLE h, UINT size, CONST VOID *pv)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_LOG_ONE("SetIndicesUm");
+    if (d != NULL) {
+        d->ib = NULL;
+        d->ib_um_base = pv;
+        d->ib_um_size = size;
+    }
+    return S_OK;
+}
+
+static HRESULT APIENTRY umd_DrawPrimitive(HANDLE h, CONST D3DDDIARG_DRAWPRIMITIVE *p, CONST UINT *pf)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    (void)pf;
+    UMD_LOG_ONE("DrawPrimitive");
+    if (d == NULL || p == NULL) {
+        return E_INVALIDARG;
+    }
+    return umd_draw_core(d, (int)p->PrimitiveType, (int)p->PrimitiveCount,
+                         0, 0, (int)p->VStart);
+}
+
+static HRESULT APIENTRY umd_DrawIndexedPrimitive(HANDLE h, CONST D3DDDIARG_DRAWINDEXEDPRIMITIVE *p)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_LOG_ONE("DrawIndexedPrimitive");
+    if (d == NULL || p == NULL) {
+        return E_INVALIDARG;
+    }
+    return umd_draw_core(d, (int)p->PrimitiveType, (int)p->PrimitiveCount,
+                         1, (int)p->StartIndex, (int)p->BaseVertexIndex);
+}
+
+static HRESULT APIENTRY umd_DrawPrimitive2(HANDLE h, CONST D3DDDIARG_DRAWPRIMITIVE2 *p)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UINT stride;
+    UMD_LOG_ONE("DrawPrimitive2");
+    if (d == NULL || p == NULL) {
+        return E_INVALIDARG;
+    }
+    stride = d->stream_stride[0] != 0 ? d->stream_stride[0] : 1;
+    return umd_draw_core(d, (int)p->PrimitiveType, (int)p->PrimitiveCount,
+                         0, 0, (int)(p->FirstVertexOffset / stride));
+}
+
+static HRESULT APIENTRY umd_DrawIndexedPrimitive2(HANDLE h, CONST D3DDDIARG_DRAWINDEXEDPRIMITIVE2 *p)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UINT stride0;
+    UINT istride;
+    UMD_LOG_ONE("DrawIndexedPrimitive2");
+    if (d == NULL || p == NULL) {
+        return E_INVALIDARG;
+    }
+    stride0 = d->stream_stride[0] != 0 ? d->stream_stride[0] : 1;
+    istride = d->ib_stride != 0 ? d->ib_stride : 2;
+    return umd_draw_core(d, (int)p->PrimitiveType, (int)p->PrimitiveCount, 1,
+                         (int)(p->StartIndexOffset / istride),
+                         (int)(p->BaseVertexOffset / (INT)stride0));
+}
+
 #define UMD_DEVICE_MAGIC 0x44554D47u /* 'GMUD' */
 
 static HRESULT APIENTRY umd_DestroyDevice(HANDLE hDevice);
 
-#define UMD_LOG_ONE(name)                                                    \
-    do {                                                                     \
-        static ULONG logged;                                                 \
-        if (logged < 3) {                                                    \
-            logged++;                                                        \
-            umd_log("DDI %s", name);                                         \
-        }                                                                    \
-    } while (0)
+
 
 /* ------------------------------------------------------------------ */
 /* HRESULT stubs: the state-setting entry points just log and succeed. */
@@ -201,46 +577,151 @@ static HRESULT APIENTRY umd_##name(HANDLE hDevice, CONST type *pArg)         \
     return S_OK;                                                             \
 }
 
-UMD_STUB(SetRenderState, D3DDDIARG_RENDERSTATE)
 UMD_STUB(UpdateWInfo, D3DDDIARG_WINFO)
-UMD_STUB(SetTextureStageState, D3DDDIARG_TEXTURESTAGESTATE)
 UMD_STUB(SetTransform, D3DDDIARG_SETTRANSFORM)
-UMD_STUB(SetViewport, D3DDDIARG_VIEWPORTINFO)
 UMD_STUB(SetZRange, D3DDDIARG_ZRANGE)
-UMD_STUB(SetScissorRect, RECT)
-UMD_STUB(SetStreamSource, D3DDDIARG_SETSTREAMSOURCE)
-UMD_STUB(SetStreamSourceFreq, D3DDDIARG_SETSTREAMSOURCEFREQ)
-UMD_STUB(SetDepthStencil, D3DDDIARG_SETDEPTHSTENCIL)
+
+
+static HRESULT APIENTRY umd_CreatePixelShader(HANDLE h, D3DDDIARG_CREATEPIXELSHADER *p, CONST UINT *code)
+{
+    UMD_PS_FUNC *ps;
+    UINT i;
+    UMD_LOG_ONE("CreatePixelShader");
+    if (p == NULL || code == NULL) {
+        return E_INVALIDARG;
+    }
+    if (p->CodeSize > 4096) {
+        return E_INVALIDARG;
+    }
+    ps = (UMD_PS_FUNC *)malloc(sizeof(*ps));
+    if (ps == NULL) {
+        return E_OUTOFMEMORY;
+    }
+    memset(ps, 0, sizeof(*ps));
+    ps->Magic = UMD_PS_MAGIC;
+    ps->Count = p->CodeSize / 4u;
+    if (ps->Count == 0) ps->Count = 1;
+    ps->Code = (UINT *)malloc(ps->Count * 4u);
+    if (ps->Code == NULL) {
+        free(ps);
+        return E_OUTOFMEMORY;
+    }
+    for (i = 0; i < ps->Count; i++) ps->Code[i] = code[i];
+    p->ShaderHandle = (HANDLE)ps;
+    {
+        char ops[160];
+        sw_rast_format_opcodes(ps->Code, (int)ps->Count, ops, (int)sizeof(ops));
+        umd_log("CreatePixelShader %p size=%lu ver=%08lx ops=%s",
+                (void *)ps, (unsigned long)p->CodeSize,
+                ps->Code != NULL ? (unsigned long)ps->Code[0] : 0u, ops);
+    }
+    return S_OK;
+}
+
+static HRESULT APIENTRY umd_DeletePixelShader(HANDLE h, HANDLE sh)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_PS_FUNC *ps = (UMD_PS_FUNC *)sh;
+    UMD_LOG_ONE("DeletePixelShader");
+    if (ps != NULL && ps->Magic == UMD_PS_MAGIC) {
+        if (d != NULL && d->ps == ps) d->ps = NULL;
+        free(ps->Code);
+        ps->Magic = 0;
+        free(ps);
+    }
+    return S_OK;
+}
+
+static HRESULT APIENTRY umd_CreateVertexShaderDecl(HANDLE h, D3DDDIARG_CREATEVERTEXSHADERDECL *p, CONST D3DDDIVERTEXELEMENT *e)
+{
+    UMD_VS_DECL *decl;
+    UINT n, i;
+    UMD_LOG_ONE("CreateVertexShaderDecl");
+    (void)h;
+    if (p == NULL) {
+        return E_INVALIDARG;
+    }
+    n = p->NumVertexElements;
+    if (n > 32) n = 32;
+    decl = (UMD_VS_DECL *)malloc(sizeof(*decl));
+    if (decl == NULL) {
+        return E_OUTOFMEMORY;
+    }
+    memset(decl, 0, sizeof(*decl));
+    decl->Magic = UMD_DECL_MAGIC;
+    decl->Count = n;
+    for (i = 0; i < n && e != NULL; i++) {
+        decl->Elements[i] = e[i];
+    }
+    p->ShaderHandle = (HANDLE)decl;
+    umd_log("CreateVertexShaderDecl %p num=%lu", (void *)decl, (unsigned long)n);
+    return S_OK;
+}
+
+static HRESULT APIENTRY umd_CreateVertexShaderFunc(HANDLE h, D3DDDIARG_CREATEVERTEXSHADERFUNC *p, CONST UINT *code)
+{
+    UMD_VS_FUNC *vs;
+    UINT i;
+    UMD_LOG_ONE("CreateVertexShaderFunc");
+    (void)h;
+    if (p == NULL || code == NULL) {
+        return E_INVALIDARG;
+    }
+    if (p->Size > 4096) {
+        return E_INVALIDARG;
+    }
+    vs = (UMD_VS_FUNC *)malloc(sizeof(*vs));
+    if (vs == NULL) {
+        return E_OUTOFMEMORY;
+    }
+    memset(vs, 0, sizeof(*vs));
+    vs->Magic = UMD_VS_MAGIC;
+    vs->Count = p->Size / 4u;
+    if (vs->Count == 0) vs->Count = 1;
+    vs->Code = (UINT *)malloc(vs->Count * 4u);
+    if (vs->Code == NULL) {
+        free(vs);
+        return E_OUTOFMEMORY;
+    }
+    for (i = 0; i < vs->Count; i++) vs->Code[i] = code[i];
+    p->ShaderHandle = (HANDLE)vs;
+    {
+        char ops[160];
+        sw_rast_format_opcodes(vs->Code, (int)vs->Count, ops, (int)sizeof(ops));
+        umd_log("CreateVertexShaderFunc %p size=%lu ver=%08lx ops=%s",
+                (void *)vs, (unsigned long)p->Size,
+                vs->Code != NULL ? (unsigned long)vs->Code[0] : 0u, ops);
+    }
+    return S_OK;
+}
+
+static HRESULT APIENTRY umd_DeleteVertexShaderDecl(HANDLE h, HANDLE sh)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_VS_DECL *decl = (UMD_VS_DECL *)sh;
+    if (decl != NULL && decl->Magic == UMD_DECL_MAGIC) {
+        if (d != NULL && d->vdecl == decl) d->vdecl = NULL;
+        decl->Magic = 0;
+        free(decl);
+    }
+    return S_OK;
+}
+
+static HRESULT APIENTRY umd_DeleteVertexShaderFunc(HANDLE h, HANDLE sh)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_VS_FUNC *vs = (UMD_VS_FUNC *)sh;
+    if (vs != NULL && vs->Magic == UMD_VS_MAGIC) {
+        if (d != NULL && d->vs == vs) d->vs = NULL;
+        free(vs->Code);
+        vs->Magic = 0;
+        free(vs);
+    }
+    return S_OK;
+}
 
 static HRESULT APIENTRY umd_ValidateDevice(HANDLE h, D3DDDIARG_VALIDATETEXTURESTAGESTATE *p)
 { (void)h; (void)p; UMD_LOG_ONE("ValidateDevice"); return S_OK; }
-
-static HRESULT APIENTRY umd_SetPixelShaderConst(HANDLE h, CONST D3DDDIARG_SETPIXELSHADERCONST *p, CONST FLOAT *pv)
-{ (void)h; (void)p; (void)pv; UMD_LOG_ONE("SetPixelShaderConst"); return S_OK; }
-
-static HRESULT APIENTRY umd_SetTexture(HANDLE h, UINT stage, HANDLE tex)
-{ (void)h; (void)stage; (void)tex; UMD_LOG_ONE("SetTexture"); return S_OK; }
-
-static HRESULT APIENTRY umd_SetPixelShader(HANDLE h, HANDLE sh)
-{ (void)h; (void)sh; UMD_LOG_ONE("SetPixelShader"); return S_OK; }
-
-static HRESULT APIENTRY umd_SetStreamSourceUm(HANDLE h, CONST D3DDDIARG_SETSTREAMSOURCEUM *p, CONST VOID *pv)
-{ (void)h; (void)p; (void)pv; UMD_LOG_ONE("SetStreamSourceUm"); return S_OK; }
-
-static HRESULT APIENTRY umd_SetIndices(HANDLE h, CONST D3DDDIARG_SETINDICES *p)
-{ (void)h; (void)p; UMD_LOG_ONE("SetIndices"); return S_OK; }
-
-static HRESULT APIENTRY umd_SetIndicesUm(HANDLE h, UINT size, CONST VOID *pv)
-{ (void)h; (void)size; (void)pv; UMD_LOG_ONE("SetIndicesUm"); return S_OK; }
-
-static HRESULT APIENTRY umd_DrawPrimitive(HANDLE h, CONST D3DDDIARG_DRAWPRIMITIVE *p, CONST UINT *pf)
-{ (void)h; (void)p; (void)pf; UMD_LOG_ONE("DrawPrimitive"); return S_OK; }
-
-static HRESULT APIENTRY umd_DrawIndexedPrimitive(HANDLE h, CONST D3DDDIARG_DRAWINDEXEDPRIMITIVE *p)
-{ (void)h; (void)p; UMD_LOG_ONE("DrawIndexedPrimitive"); return S_OK; }
-
-static HRESULT APIENTRY umd_DrawPrimitive2(HANDLE h, CONST D3DDDIARG_DRAWPRIMITIVE2 *p)
-{ (void)h; (void)p; UMD_LOG_ONE("DrawPrimitive2"); return S_OK; }
 
 static void *umd_lock_alloc(UMD_DEVICE *d, UMD_RESOURCE *r)
 {
@@ -270,6 +751,236 @@ static void umd_unlock_alloc(UMD_DEVICE *d, UMD_RESOURCE *r)
     u.NumAllocations = 1;
     u.phAllocations = &r->hAllocation;
     d->cbs.pfnUnlockCb(d->hRTDevice, &u);
+}
+
+static int umd_addr_mode(int v)
+{
+    /* D3DTADDRESS: WRAP=1 MIRROR=2 CLAMP=3 BORDER=4 MIRRORONCE=5 */
+    switch (v) {
+    case 1: return 0;
+    case 2: return 1;
+    case 3: return 2;
+    case 4: return 3;
+    case 5: return 4;
+    default: return 0;
+    }
+}
+
+static void umd_sw_build(UMD_DEVICE *d, sw_rast_context *c)
+{
+    int i;
+    memset(c, 0, sizeof(*c));
+    c->vp_x = d->viewport[0];
+    c->vp_y = d->viewport[1];
+    c->vp_w = d->viewport[2];
+    c->vp_h = d->viewport[3];
+    c->scissor_enable = d->rs_scissor_enable ? 1 : 0;
+    c->sc_left = d->scissor.left;
+    c->sc_top = d->scissor.top;
+    c->sc_right = d->scissor.right;
+    c->sc_bottom = d->scissor.bottom;
+    c->blend_enable = d->rs_alpha_blend ? 1 : 0;
+    c->src_blend = (int)d->rs_src_blend;
+    c->dest_blend = (int)d->rs_dest_blend;
+    c->blend_op = (int)d->rs_blend_op;
+    c->separate_alpha = d->rs_sep_alpha ? 1 : 0;
+    c->src_blend_alpha = (int)d->rs_src_blend_a;
+    c->dest_blend_alpha = (int)d->rs_dest_blend_a;
+    c->blend_op_alpha = (int)d->rs_blend_op_a;
+    c->blend_factor = d->rs_blend_factor;
+    c->color_write_enable = (int)d->rs_color_write_enable;
+    if (d->vs != NULL) {
+        UMD_VS_FUNC *vs = (UMD_VS_FUNC *)d->vs;
+        if (vs->Magic == UMD_VS_MAGIC && vs->Code != NULL) {
+            c->vs_code = vs->Code;
+            c->vs_len = (int)vs->Count;
+        }
+    }
+    if (d->ps != NULL) {
+        UMD_PS_FUNC *ps = (UMD_PS_FUNC *)d->ps;
+        if (ps->Magic == UMD_PS_MAGIC && ps->Code != NULL) {
+            c->ps_code = ps->Code;
+            c->ps_len = (int)ps->Count;
+        }
+    }
+    memcpy(c->vs_const, d->vs_const, sizeof(c->vs_const));
+    memcpy(c->ps_const, d->ps_const, sizeof(c->ps_const));
+    memcpy(c->vs_const_i, d->vs_const_i, sizeof(c->vs_const_i));
+    memcpy(c->ps_const_i, d->ps_const_i, sizeof(c->ps_const_i));
+    memcpy(c->ps_const_b, d->ps_const_b, sizeof(c->ps_const_b));
+    if (d->vdecl != NULL) {
+        UMD_VS_DECL *decl = (UMD_VS_DECL *)d->vdecl;
+        int n;
+        if (decl->Magic == UMD_DECL_MAGIC) {
+            n = (int)decl->Count;
+            if (n > SW_RAST_MAX_ELEMENTS) n = SW_RAST_MAX_ELEMENTS;
+            for (i = 0; i < n; i++) {
+                c->elements[i].stream = decl->Elements[i].Stream;
+                c->elements[i].offset = decl->Elements[i].Offset;
+                c->elements[i].type = decl->Elements[i].Type;
+                c->elements[i].usage = decl->Elements[i].Usage;
+                c->elements[i].usage_index = decl->Elements[i].UsageIndex;
+            }
+            c->element_count = n;
+        }
+    }
+}
+
+static HRESULT umd_draw_core(UMD_DEVICE *d, int ptype, int pcount,
+                             int use_indices, int start_index, int base_vertex)
+{
+    sw_rast_context ctx;
+    UMD_RESOURCE *rt;
+    void *rt_data = NULL;
+    void *tex_data[8];
+    void *stream_locked[16];
+    void *ib_locked = NULL;
+    UINT *idx = NULL;
+    DWORD t0;
+    DWORD dt;
+    int i;
+    int nverts;
+    int ps_class;
+
+    if (d == NULL || pcount <= 0) {
+        return S_OK;
+    }
+    if (ptype == 4) {
+        nverts = pcount * 3;
+    } else if (ptype == 5 || ptype == 6) {
+        nverts = pcount + 2;
+    } else {
+        nverts = 0;
+    }
+    if (nverts <= 0 || nverts > 65536) {
+        return S_OK;
+    }
+    rt = d->rt != NULL ? d->rt : d->primary;
+    if (rt == NULL || rt->Width == 0 || rt->Height == 0) {
+        umd_log("draw: no RT");
+        return S_OK;
+    }
+    rt_data = umd_lock_alloc(d, rt);
+    if (rt_data == NULL) {
+        return E_FAIL;
+    }
+    memset(tex_data, 0, sizeof(tex_data));
+    memset(stream_locked, 0, sizeof(stream_locked));
+    umd_sw_build(d, &ctx);
+    ctx.rt = (uint8_t *)rt_data;
+    ctx.rt_width = (int)rt->Width;
+    ctx.rt_height = (int)rt->Height;
+    ctx.rt_pitch = (int)rt->Pitch;
+    ctx.rt_format = (int)rt->Format;
+    if (ctx.vp_w <= 0 || ctx.vp_h <= 0) {
+        ctx.vp_x = 0;
+        ctx.vp_y = 0;
+        ctx.vp_w = (int)rt->Width;
+        ctx.vp_h = (int)rt->Height;
+    }
+    for (i = 0; i < 8; i++) {
+        UMD_RESOURCE *t = d->tex[i];
+        if (t != NULL) {
+            tex_data[i] = umd_lock_alloc(d, t);
+            if (tex_data[i] != NULL) {
+                ctx.tex[i].data = (const uint8_t *)tex_data[i];
+                ctx.tex[i].width = (int)t->Width;
+                ctx.tex[i].height = (int)t->Height;
+                ctx.tex[i].pitch = (int)t->Pitch;
+                ctx.tex[i].format = (int)t->Format;
+                ctx.tex[i].addr_u = umd_addr_mode(d->tex_addr_u[i]);
+                ctx.tex[i].addr_v = umd_addr_mode(d->tex_addr_v[i]);
+                ctx.tex[i].min_filter = d->tex_minf[i] >= 2 ? 1 : 0;
+                ctx.tex[i].mag_filter = d->tex_magf[i] >= 2 ? 1 : 0;
+            }
+        }
+    }
+    for (i = 0; i < 16; i++) {
+        UMD_RESOURCE *s = d->streams[i];
+        if (s != NULL) {
+            stream_locked[i] = umd_lock_alloc(d, s);
+            if (stream_locked[i] != NULL) {
+                ctx.streams[i].base = (const uint8_t *)stream_locked[i] +
+                                      d->stream_offset[i];
+                ctx.streams[i].stride = (int)d->stream_stride[i];
+            }
+        } else if (d->stream_um_base[i] != NULL) {
+            ctx.streams[i].base = (const uint8_t *)d->stream_um_base[i];
+            ctx.streams[i].stride = (int)d->stream_stride[i];
+        }
+    }
+    if (use_indices) {
+        const uint8_t *ibp = NULL;
+        if (d->ib != NULL) {
+            ib_locked = umd_lock_alloc(d, d->ib);
+            ibp = (const uint8_t *)ib_locked;
+        } else if (d->ib_um_base != NULL) {
+            ibp = (const uint8_t *)d->ib_um_base;
+        }
+        if (ibp == NULL) {
+            umd_log("draw: no IB");
+            goto done;
+        }
+        idx = (UINT *)malloc((size_t)nverts * sizeof(UINT));
+        if (idx == NULL) {
+            goto done;
+        }
+        if (d->ib_stride == 4) {
+            const UINT *src = (const UINT *)ibp + start_index;
+            for (i = 0; i < nverts; i++) {
+                idx[i] = src[i];
+            }
+        } else {
+            const USHORT *src = (const USHORT *)ibp + start_index;
+            for (i = 0; i < nverts; i++) {
+                idx[i] = src[i];
+            }
+        }
+    }
+    ps_class = sw_rast_ps_classify(ctx.ps_code, ctx.ps_len);
+    t0 = GetTickCount();
+    sw_rast_draw(&ctx, ptype, pcount, idx, base_vertex);
+    dt = GetTickCount() - t0;
+    d->draw_count++;
+    d->draw_ms_accum += dt;
+    if (d->draw_count <= 10) {
+        umd_log("draw#%lu type=%d prims=%d idx=%d vstart=%d rt=%ux%u ps=%d vslen=%d pslen=%d vp=%d,%d,%d,%d sc=%d[%ld,%ld,%ld,%ld] blend=%u(0x%x,0x%x) ms=%lu",
+                (unsigned long)d->draw_count, ptype, pcount, use_indices,
+                base_vertex, (unsigned)rt->Width, (unsigned)rt->Height,
+                ps_class, ctx.vs_len, ctx.ps_len, ctx.vp_x, ctx.vp_y,
+                ctx.vp_w, ctx.vp_h, ctx.scissor_enable,
+                (long)ctx.sc_left, (long)ctx.sc_top, (long)ctx.sc_right,
+                (long)ctx.sc_bottom, (unsigned)ctx.blend_enable,
+                (unsigned)ctx.src_blend, (unsigned)ctx.dest_blend,
+                (unsigned long)dt);
+        umd_log("  stats: pixels=%lu tris=%lu",
+                (unsigned long)ctx.stat_pixels,
+                (unsigned long)ctx.stat_triangles);
+    } else if ((d->draw_count % 300u) == 0u || dt > 100u) {
+        umd_log("draws=%lu acc_ms=%lu last_ms=%lu px=%lu tris=%lu",
+                (unsigned long)d->draw_count,
+                (unsigned long)d->draw_ms_accum, (unsigned long)dt,
+                (unsigned long)ctx.stat_pixels, (unsigned long)ctx.stat_triangles);
+    }
+done:
+    if (idx != NULL) {
+        free(idx);
+    }
+    for (i = 0; i < 16; i++) {
+        if (stream_locked[i] != NULL && d->streams[i] != NULL) {
+            umd_unlock_alloc(d, d->streams[i]);
+        }
+    }
+    for (i = 0; i < 8; i++) {
+        if (tex_data[i] != NULL && d->tex[i] != NULL) {
+            umd_unlock_alloc(d, d->tex[i]);
+        }
+    }
+    if (ib_locked != NULL && d->ib != NULL) {
+        umd_unlock_alloc(d, d->ib);
+    }
+    umd_unlock_alloc(d, rt);
+    return S_OK;
 }
 
 static HRESULT APIENTRY umd_Lock(HANDLE h, D3DDDIARG_LOCK *p)
@@ -865,57 +1576,6 @@ static HRESULT APIENTRY umd_Flush(HANDLE h)
 static HRESULT APIENTRY umd_GetInfo(HANDLE h, UINT id, VOID *buf, UINT size)
 { (void)h; (void)id; (void)buf; (void)size; UMD_LOG_ONE("GetInfo"); return E_NOTIMPL; }
 
-static HRESULT APIENTRY umd_SetVertexShaderDecl(HANDLE h, HANDLE sh)
-{ (void)h; (void)sh; UMD_LOG_ONE("SetVertexShaderDecl"); return S_OK; }
-
-static HRESULT APIENTRY umd_SetVertexShaderFunc(HANDLE h, HANDLE sh)
-{ (void)h; (void)sh; UMD_LOG_ONE("SetVertexShaderFunc"); return S_OK; }
-
-static HRESULT APIENTRY umd_SetVertexShaderConst(HANDLE h, CONST D3DDDIARG_SETVERTEXSHADERCONST *p, CONST VOID *pv)
-{ (void)h; (void)p; (void)pv; UMD_LOG_ONE("SetVertexShaderConst"); return S_OK; }
-
-static HRESULT APIENTRY umd_CreatePixelShader(HANDLE h, D3DDDIARG_CREATEPIXELSHADER *p, CONST UINT *code)
-{
-    UMD_LOG_ONE("CreatePixelShader");
-    (void)h; (void)code;
-    if (p == NULL) {
-        return E_INVALIDARG;
-    }
-    p->ShaderHandle = (HANDLE)(ULONG_PTR)0x50530001u;
-    return S_OK;
-}
-
-static HRESULT APIENTRY umd_DeletePixelShader(HANDLE h, HANDLE sh)
-{ (void)h; (void)sh; UMD_LOG_ONE("DeletePixelShader"); return S_OK; }
-
-static HRESULT APIENTRY umd_CreateVertexShaderDecl(HANDLE h, D3DDDIARG_CREATEVERTEXSHADERDECL *p, CONST D3DDDIVERTEXELEMENT *e)
-{
-    UMD_LOG_ONE("CreateVertexShaderDecl");
-    (void)h; (void)e;
-    if (p == NULL) {
-        return E_INVALIDARG;
-    }
-    p->ShaderHandle = (HANDLE)(ULONG_PTR)0x56530001u;
-    return S_OK;
-}
-
-static HRESULT APIENTRY umd_CreateVertexShaderFunc(HANDLE h, D3DDDIARG_CREATEVERTEXSHADERFUNC *p, CONST UINT *code)
-{
-    UMD_LOG_ONE("CreateVertexShaderFunc");
-    (void)h; (void)code;
-    if (p == NULL) {
-        return E_INVALIDARG;
-    }
-    p->ShaderHandle = (HANDLE)(ULONG_PTR)0x56530002u;
-    return S_OK;
-}
-
-static HRESULT APIENTRY umd_DeleteVertexShaderDecl(HANDLE h, HANDLE sh)
-{ (void)h; (void)sh; return S_OK; }
-
-static HRESULT APIENTRY umd_DeleteVertexShaderFunc(HANDLE h, HANDLE sh)
-{ (void)h; (void)sh; return S_OK; }
-
 static HRESULT APIENTRY umd_StateSet(HANDLE h, D3DDDIARG_STATESET *p)
 { (void)h; (void)p; UMD_LOG_ONE("StateSet"); return S_OK; }
 
@@ -1226,6 +1886,11 @@ static HRESULT APIENTRY umd_CreateDevice(HANDLE hAdapter, D3DDDIARG_CREATEDEVICE
     d->PatchLocationListSize = p->PatchLocationListSize;
     p->hDevice = (HANDLE)d;
     f = p->pDeviceFuncs;
+    d->rs_color_write_enable = 0xFu;
+    d->viewport[0] = 0; d->viewport[1] = 0;
+    d->viewport[2] = 0; d->viewport[3] = 0;
+    d->rs_src_blend = 2; d->rs_dest_blend = 1; d->rs_blend_op = 1;
+    d->rs_src_blend_a = 2; d->rs_dest_blend_a = 1; d->rs_blend_op_a = 1;
     memset(f, 0, sizeof(*f));
     umd_fill_stubs(f); /* preview.87: every one of the 121 slots non-NULL */
     f->pfnSetRenderState = umd_SetRenderState;
@@ -1245,6 +1910,11 @@ static HRESULT APIENTRY umd_CreateDevice(HANDLE hAdapter, D3DDDIARG_CREATEDEVICE
     f->pfnDrawPrimitive = umd_DrawPrimitive;
     f->pfnDrawIndexedPrimitive = umd_DrawIndexedPrimitive;
     f->pfnDrawPrimitive2 = umd_DrawPrimitive2;
+    f->pfnDrawIndexedPrimitive2 = umd_DrawIndexedPrimitive2;
+    f->pfnSetVertexShaderConstI = umd_SetVertexShaderConstI;
+    f->pfnSetVertexShaderConstB = umd_SetVertexShaderConstB;
+    f->pfnSetPixelShaderConstI = umd_SetPixelShaderConstI;
+    f->pfnSetPixelShaderConstB = umd_SetPixelShaderConstB;
     f->pfnStateSet = umd_StateSet;
     f->pfnClear = umd_Clear;
     f->pfnSetVertexShaderConst = umd_SetVertexShaderConst;

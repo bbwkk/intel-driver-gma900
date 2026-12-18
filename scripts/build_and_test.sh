@@ -174,9 +174,9 @@ if [ "${SKIP_TESTS:-0}" != "1" ]; then
     TEST_BIN="$BUILD/unit_tests"
     # shellcheck disable=SC2086
     "$NATIVE_CC" $CFLAGS_NATIVE_BASE $CFLAGS_NATIVE_SAN \
-        -I"$ROOT/core" -I"$ROOT/tests" \
-        "$ROOT"/core/*.c "$ROOT"/tests/*.c \
-        -o "$TEST_BIN"
+        -I"$ROOT/core" -I"$ROOT/tests" -I"$ROOT/umd" \
+        "$ROOT"/core/*.c "$ROOT"/tests/*.c "$ROOT/umd/sw_rast.c" \
+        -o "$TEST_BIN" -lm
 
     TEST_LOG="$BUILD/unit_tests.log"
     if [ -n "$SAN_RUNTIME" ]; then
@@ -408,8 +408,9 @@ EOF
     "$TOOLCHAIN/sysroot/usr/bin/i686-w64-mingw32-windres" -c 1252 -O coff \
         "$BUILD/umd/version.rc" -o "$BUILD/umd/version_rc.o" || die "gma900umd windres failed"
     "$MINGW32_CC" -O2 -s -shared -o "$BUILD/umd/gma900umd.dll" \
-        "$ROOT/umd/gma900umd.c" "$ROOT/umd/gma900umd.def" "$BUILD/umd/version_rc.o" \
-        -idirafter "$ROOT/.toolchain/umdinc" || die "gma900umd build failed"
+        "$ROOT/umd/gma900umd.c" "$ROOT/umd/sw_rast.c" "$ROOT/umd/gma900umd.def" \
+        "$BUILD/umd/version_rc.o" -idirafter "$ROOT/.toolchain/umdinc" \
+        || die "gma900umd build failed"
     info "build/umd/gma900umd.dll ($(stat -c '%s' "$BUILD/umd/gma900umd.dll") bytes)"
 else
     warn "WDK d3dumddi.h not extracted (.toolchain/umdinc) - skipping gma900umd.dll"

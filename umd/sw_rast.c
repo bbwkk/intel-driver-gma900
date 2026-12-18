@@ -1,0 +1,1195 @@
+/*
+ * umd/sw_rast.c - portable software 2D rasterizer + SM 2.0 (vs_2_0 /
+ * ps_2_0) shader interpreter for the GMA 900 UMD.
+ *
+ * No Windows API dependencies: this file is compiled both into
+ * gma900umd.dll and into the Linux unit tests (tests/test_sw_rast.c) with
+ * ASan/UBSan.
+ */
+#include "sw_rast.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* D3D9 shader opcode numbers (D3DSHADER_INSTRUCTION_OPCODE_TYPE) */
+enum {
+    OP_NOP = 0, OP_MOV = 1, OP_ADD = 2, OP_SUB = 3, OP_MAD = 4, OP_MUL = 5,
+    OP_RCP = 6, OP_RSQ = 7, OP_DP3 = 8, OP_DP4 = 9, OP_MIN = 10, OP_MAX = 11,
+    OP_SLT = 12, OP_SGE = 13, OP_EXP = 14, OP_LOG = 15, OP_LIT = 16,
+    OP_DST = 17, OP_LRP = 18, OP_FRC = 19, OP_POW = 32, OP_CRS = 33,
+    OP_SGN = 34, OP_ABS = 35, OP_NRM = 36, OP_DEFB = 47, OP_DEFI = 48,
+    OP_DCL = 31, OP_TEXCOORD = 64, OP_TEXKILL = 65, OP_TEX = 66,
+    OP_CND = 80, OP_DEF = 81, OP_CMP = 88, OP_DP2ADD = 90, OP_END = 0xFFFF,
+    OP_COMMENT = 0xFFFE
+};
+
+#define RT_TEMP 0
+#define RT_INPUT 1
+#define RT_CONST 2
+#define RT_ADDR 3
+#define RT_RASTOUT 4
+#define RT_ATTROUT 5
+#define RT_TEXCRDOUT 6
+#define RT_CONSTINT 7
+#define RT_COLOROUT 8
+#define RT_SAMPLER 10
+
+typedef struct sw_shader_state {
+    float r[16][4];         /* temp (PS r0..r15, VS r0..r11) */
+    float v[16][4];         /* input registers */
+    float t[8][4];          /* PS texture coordinate inputs */
+    float addr[4];          /* VS address register a0 */
+    float opos[4], ofog[4];
+    float od[2][4];
+    float ot[8][4];         /* VS texture coordinate outputs */
+    float ocol[4];          /* PS oC0 */
+    int discard;
+} sw_shader_state;
+
+typedef struct sw_vertex_out {
+    float pos[4];
+    float d0[4], d1[4];
+    float t[8][4];
+} sw_vertex_out;
+
+/* ------------------------------------------------------------------ */
+/* token helpers                                                       */
+/* ------------------------------------------------------------------ */
+static int sw_op(uint32_t t) { return (int)(t & 0xFFFFu); }
+static int sw_first(const uint32_t *code, int len)
+{
+    /* D3D9 bytecode starts with a version token: 0xFFFE0200 (vs_2_0) or
+     * 0xFFFF0200 (ps_2_0).  Never interpret it as an instruction. */
+    if (code != NULL && len > 0) {
+        uint32_t v = code[0];
+        if ((v & 0xFFFF0000u) == 0xFFFE0000u || (v & 0xFFFF0000u) == 0xFFFF0000u) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int sw_len(uint32_t t)
+{
+    int n;
+    if (sw_op(t) == 0xFFFE) {
+        /* comment token: size in DWORDs (including the token) is in bits
+         * 16..30 (D3DSI_COMMENTSIZE) */
+        n = (int)((t >> 16) & 0x7FFFu);
+        return n > 0 ? n : 1;
+    }
+    n = (int)((t >> 24) & 0xFu);
+    return n > 0 ? n : 1;
+}
+static int sw_regtype(uint32_t p)
+{
+    /* D3DSP_REGTYPE_MASK (bits 28..30) + D3DSP_REGTYPE_MASK2 (bits 11..12,
+     * shifted by 8): register types >= 8 (COLOROUT 8, SAMPLER 10) use both */
+    return (int)(((p >> 28) & 7u) | ((p & 0x1800u) >> 8));
+}
+static int sw_regnum(uint32_t p) { return (int)(p & 0x7FFu); }
+static int sw_dstmask(uint32_t p) { return (int)((p >> 16) & 0xFu); }
+static int sw_dstmod(uint32_t p) { return (int)((p >> 20) & 0xFu); }
+static int sw_srcmod(uint32_t p) { return (int)((p >> 24) & 0xFu); }
+static int sw_swiz(uint32_t p) { return (int)((p >> 16) & 0xFFu); }
+
+int sw_rast_collect_opcodes(const uint32_t *code, int len,
+                            unsigned char *seen)
+{
+    int pc = 0, count = 0;
+    if (seen != NULL) {
+        memset(seen, 0, 128);
+    }
+    if (code == NULL || len <= 0) {
+        return 0;
+    }
+    pc = sw_first(code, len);
+    while (pc < len) {
+        uint32_t tok = code[pc];
+        int op = sw_op(tok);
+        int n = sw_len(tok);
+        if (op == OP_END) {
+            count++;
+            break;
+        }
+        if (seen != NULL && op >= 0 && op < 128) {
+            seen[op] = 1;
+        }
+        count++;
+        pc += n;
+    }
+    return count;
+}
+
+int sw_rast_format_opcodes(const uint32_t *code, int len, char *buf, int cap)
+{
+    int pc = 0, n = 0;
+    if (buf == NULL || cap <= 0) {
+        return 0;
+    }
+    buf[0] = 0;
+    if (code == NULL || len <= 0) {
+        return 0;
+    }
+    pc = sw_first(code, len);
+    while (code != NULL && pc < len && n + 8 < cap) {
+        uint32_t tok = code[pc];
+        int op = sw_op(tok);
+        int l = sw_len(tok);
+        int w = 0;
+        char tmp[12];
+        int v = op, d = 0;
+        char rev[12];
+        while (v > 0) { rev[d++] = (char)('0' + v % 10); v /= 10; }
+        while (d > 0) { tmp[w++] = rev[--d]; }
+        if (op == OP_END) {
+            tmp[w++] = 0;
+            memcpy(buf + n, tmp, (size_t)w);
+            n += w;
+            break;
+        }
+        tmp[w++] = ',';
+        memcpy(buf + n, tmp, (size_t)w);
+        n += w;
+        pc += l;
+    }
+    buf[n] = 0;
+    return n;
+}
+
+/* ------------------------------------------------------------------ */
+/* vertex element fetch                                                */
+/* ------------------------------------------------------------------ */
+static float sw_half_to_float(uint16_t h)
+{
+    uint32_t sign = (uint32_t)(h & 0x8000u) << 16;
+    uint32_t exp = (uint32_t)(h >> 10) & 0x1Fu;
+    uint32_t mant = (uint32_t)(h & 0x3FFu);
+    uint32_t bits;
+    float f;
+    if (exp == 0) {
+        if (mant == 0) {
+            bits = sign;
+        } else {
+            exp = 127 - 15 + 1;
+            while ((mant & 0x400u) == 0) {
+                mant <<= 1;
+                exp--;
+            }
+            mant &= 0x3FFu;
+            bits = sign | (exp << 23) | (mant << 13);
+        }
+    } else if (exp == 31) {
+        bits = sign | 0x7F800000u | (mant << 13);
+    } else {
+        bits = sign | ((exp + (127 - 15)) << 23) | (mant << 13);
+    }
+    memcpy(&f, &bits, sizeof(f));
+    return f;
+}
+
+static void sw_read_element(const sw_rast_context *c,
+                            const sw_rast_element *el, int vtx,
+                            float out[4])
+{
+    const sw_rast_stream *s;
+    const uint8_t *p;
+    float inv;
+    uint32_t d;
+    int i;
+    out[0] = out[1] = out[2] = 0.0f;
+    out[3] = 1.0f;
+    if (c == NULL || el == NULL || el->stream < 0 ||
+        el->stream >= SW_RAST_MAX_STREAM) {
+        return;
+    }
+    s = &c->streams[el->stream];
+    if (s->base == NULL) {
+        return;
+    }
+    p = s->base + (size_t)vtx * (size_t)s->stride + (size_t)el->offset;
+    switch (el->type) {
+    case 0: /* FLOAT1 */
+        memcpy(&out[0], p, 4);
+        out[1] = out[2] = 0.0f;
+        out[3] = 1.0f;
+        break;
+    case 1: /* FLOAT2 */
+        memcpy(&out[0], p, 4);
+        memcpy(&out[1], p + 4, 4);
+        out[2] = 0.0f;
+        out[3] = 1.0f;
+        break;
+    case 2: /* FLOAT3 */
+        memcpy(&out[0], p, 4);
+        memcpy(&out[1], p + 4, 4);
+        memcpy(&out[2], p + 8, 4);
+        out[3] = 1.0f;
+        break;
+    case 3: /* FLOAT4 */
+        memcpy(out, p, 16);
+        break;
+    case 4: /* D3DCOLOR */
+        memcpy(&d, p, 4);
+        inv = 1.0f / 255.0f;
+        out[0] = (float)((d >> 16) & 0xFF) * inv;
+        out[1] = (float)((d >> 8) & 0xFF) * inv;
+        out[2] = (float)(d & 0xFF) * inv;
+        out[3] = (float)((d >> 24) & 0xFF) * inv;
+        break;
+    case 5: /* UBYTE4 */
+        out[0] = (float)p[0];
+        out[1] = (float)p[1];
+        out[2] = (float)p[2];
+        out[3] = (float)p[3];
+        break;
+    case 6: /* SHORT2 */
+        out[0] = (float)(int16_t)(p[0] | (p[1] << 8));
+        out[1] = (float)(int16_t)(p[2] | (p[3] << 8));
+        out[2] = 0.0f;
+        out[3] = 1.0f;
+        break;
+    case 7: /* SHORT4 */
+        for (i = 0; i < 4; i++) {
+            out[i] = (float)(int16_t)(p[i * 2] | (p[i * 2 + 1] << 8));
+        }
+        break;
+    case 8: /* UBYTE4N */
+        inv = 1.0f / 255.0f;
+        for (i = 0; i < 4; i++) {
+            out[i] = (float)p[i] * inv;
+        }
+        break;
+    case 9: /* SHORT2N */
+        inv = 1.0f / 32767.0f;
+        out[0] = (float)(int16_t)(p[0] | (p[1] << 8)) * inv;
+        out[1] = (float)(int16_t)(p[2] | (p[3] << 8)) * inv;
+        out[2] = 0.0f;
+        out[3] = 1.0f;
+        break;
+    case 10: /* SHORT4N */
+        inv = 1.0f / 32767.0f;
+        for (i = 0; i < 4; i++) {
+            out[i] = (float)(int16_t)(p[i * 2] | (p[i * 2 + 1] << 8)) * inv;
+        }
+        break;
+    case 11: /* USHORT2N */
+        inv = 1.0f / 65535.0f;
+        out[0] = (float)(uint16_t)(p[0] | (p[1] << 8)) * inv;
+        out[1] = (float)(uint16_t)(p[2] | (p[3] << 8)) * inv;
+        out[2] = 0.0f;
+        out[3] = 1.0f;
+        break;
+    case 12: /* USHORT4N */
+        inv = 1.0f / 65535.0f;
+        for (i = 0; i < 4; i++) {
+            out[i] = (float)(uint16_t)(p[i * 2] | (p[i * 2 + 1] << 8)) * inv;
+        }
+        break;
+    case 15: /* FLOAT16_2 */
+        out[0] = sw_half_to_float((uint16_t)(p[0] | (p[1] << 8)));
+        out[1] = sw_half_to_float((uint16_t)(p[2] | (p[3] << 8)));
+        out[2] = 0.0f;
+        out[3] = 1.0f;
+        break;
+    case 16: /* FLOAT16_4 */
+        for (i = 0; i < 4; i++) {
+            out[i] = sw_half_to_float((uint16_t)(p[i * 2] | (p[i * 2 + 1] << 8)));
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* shader register access                                              */
+/* ------------------------------------------------------------------ */
+static const float sw_zero4[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+
+static float *sw_reg_ptr(sw_shader_state *s, int is_ps, int type, int num)
+{
+    if (is_ps) {
+        switch (type) {
+        case RT_TEMP:
+            return (num >= 0 && num < 16) ? s->r[num] : NULL;
+        case RT_INPUT:
+            return (num >= 0 && num < 2) ? s->v[num] : NULL;
+        case 3: /* texture register file t0..t7 */
+            return (num >= 0 && num < 8) ? s->t[num] : NULL;
+        case RT_COLOROUT:
+            return (num == 0) ? s->ocol : NULL;
+        default:
+            return NULL;
+        }
+    }
+    switch (type) {
+    case RT_TEMP:
+        return (num >= 0 && num < 16) ? s->r[num] : NULL;
+    case RT_INPUT:
+        return (num >= 0 && num < 16) ? s->v[num] : NULL;
+    case RT_ADDR:
+        return s->addr;
+    case RT_RASTOUT:
+        if (num == 0) return s->opos;
+        if (num == 1) return s->ofog;
+        return NULL;
+    case RT_ATTROUT:
+        return (num >= 0 && num < 2) ? s->od[num] : NULL;
+    case RT_TEXCRDOUT:
+        return (num >= 0 && num < 8) ? s->ot[num] : NULL;
+    default:
+        return NULL;
+    }
+}
+
+/* Reads a source operand: register lookup (CONST handled by caller via
+ * consts), swizzle and source modifier. */
+static void sw_get_src(const sw_rast_context *c, sw_shader_state *s,
+                       int is_ps, uint32_t token, float out[4])
+{
+    int type = sw_regtype(token);
+    int num = sw_regnum(token);
+    int sw = sw_swiz(token);
+    int mod = sw_srcmod(token);
+    const float *src = NULL;
+    int i;
+    if (type == RT_CONST) {
+        if (is_ps) {
+            src = (num >= 0 && num < SW_RAST_MAX_PS_CONST) ? c->ps_const[num]
+                                                            : sw_zero4;
+        } else {
+            src = (num >= 0 && num < SW_RAST_MAX_VS_CONST) ? c->vs_const[num]
+                                                            : sw_zero4;
+        }
+    } else if (type == RT_CONSTINT) {
+        src = sw_zero4;
+    } else {
+        src = sw_reg_ptr(s, is_ps, type, num);
+        if (src == NULL) {
+            src = sw_zero4;
+        }
+    }
+    for (i = 0; i < 4; i++) {
+        int comp = (sw >> (i * 2)) & 3;
+        out[i] = src[comp];
+    }
+    switch (mod) {
+    case 1: /* NEG */
+        for (i = 0; i < 4; i++) out[i] = -out[i];
+        break;
+    case 11: /* ABS */
+        for (i = 0; i < 4; i++) out[i] = fabsf(out[i]);
+        break;
+    case 12: /* ABSNEG */
+        for (i = 0; i < 4; i++) out[i] = -fabsf(out[i]);
+        break;
+    default:
+        break;
+    }
+}
+
+static void sw_wb_dst(sw_shader_state *s, int is_ps, uint32_t token,
+                      const float val[4])
+{
+    int type = sw_regtype(token);
+    int num = sw_regnum(token);
+    int mask = sw_dstmask(token);
+    int dm = sw_dstmod(token) & 0xFu;
+    int sat = ((dm & 1) != 0); /* D3DSPDM_SATURATE = 1 << 20 */
+    float *dst = sw_reg_ptr(s, is_ps, type, num);
+    int i;
+    if (dst == NULL) {
+        return;
+    }
+    for (i = 0; i < 4; i++) {
+        float v = val[i];
+        if (sat) {
+            if (v < 0.0f) v = 0.0f;
+            if (v > 1.0f) v = 1.0f;
+        }
+        if (mask & (1 << i)) {
+            dst[i] = v;
+        }
+    }
+}
+
+static void sw_alu_op(int op, const float a[4], const float b[4],
+                      const float d[4], float out[4])
+{
+    int i;
+    float t;
+    for (i = 0; i < 4; i++) out[i] = 0.0f;
+    switch (op) {
+    case OP_MOV:
+        for (i = 0; i < 4; i++) out[i] = a[i];
+        break;
+    case OP_ADD:
+        for (i = 0; i < 4; i++) out[i] = a[i] + b[i];
+        break;
+    case OP_SUB:
+        for (i = 0; i < 4; i++) out[i] = a[i] - b[i];
+        break;
+    case OP_MUL:
+        for (i = 0; i < 4; i++) out[i] = a[i] * b[i];
+        break;
+    case OP_MAD:
+        for (i = 0; i < 4; i++) out[i] = a[i] * b[i] + d[i];
+        break;
+    case OP_MIN:
+        for (i = 0; i < 4; i++) out[i] = a[i] < b[i] ? a[i] : b[i];
+        break;
+    case OP_MAX:
+        for (i = 0; i < 4; i++) out[i] = a[i] > b[i] ? a[i] : b[i];
+        break;
+    case OP_SLT:
+        for (i = 0; i < 4; i++) out[i] = a[i] < b[i] ? 1.0f : 0.0f;
+        break;
+    case OP_SGE:
+        for (i = 0; i < 4; i++) out[i] = a[i] >= b[i] ? 1.0f : 0.0f;
+        break;
+    case OP_ABS:
+        for (i = 0; i < 4; i++) out[i] = fabsf(a[i]);
+        break;
+    case OP_FRC:
+        for (i = 0; i < 4; i++) {
+            out[i] = a[i] - floorf(a[i]);
+        }
+        break;
+    case OP_LRP:
+        for (i = 0; i < 4; i++) out[i] = a[i] * b[i] + (1.0f - a[i]) * d[i];
+        break;
+    case OP_CMP:
+        for (i = 0; i < 4; i++) out[i] = (a[i] >= 0.0f) ? b[i] : d[i];
+        break;
+    case OP_CND:
+        for (i = 0; i < 4; i++) out[i] = (a[i] > 0.5f) ? b[i] : d[i];
+        break;
+    case OP_DP2ADD:
+        t = a[0] * b[0] + a[1] * b[1] + d[0];
+        out[0] = out[1] = out[2] = out[3] = t;
+        break;
+    case OP_DP3:
+        t = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        out[0] = out[1] = out[2] = out[3] = t;
+        break;
+    case OP_DP4:
+        t = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+        out[0] = out[1] = out[2] = out[3] = t;
+        break;
+    case OP_RCP:
+        t = (a[3] != 0.0f) ? 1.0f / a[3] : 1.0f;
+        out[0] = out[1] = out[2] = out[3] = t;
+        break;
+    case OP_RSQ:
+        t = a[3];
+        t = (t > 0.0f) ? 1.0f / sqrtf(t) : 1.0f;
+        out[0] = out[1] = out[2] = out[3] = t;
+        break;
+    case OP_EXP:
+        t = (a[3] > 0.0f) ? 1.0f / (1.0f + a[3]) : 1.0f;
+        out[0] = out[1] = out[2] = out[3] = t;
+        break;
+    case OP_LOG:
+        t = (fabsf(a[3]) > 1e-30f) ? log2f(fabsf(a[3])) : 0.0f;
+        out[0] = out[1] = out[2] = out[3] = t;
+        break;
+    case OP_POW:
+        t = powf(fabsf(a[0]), b[1]);
+        out[0] = out[1] = out[2] = out[3] = t;
+        break;
+    case OP_NRM: {
+        float len = sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+        t = (len > 1e-30f) ? 1.0f / len : 0.0f;
+        out[0] = a[0] * t;
+        out[1] = a[1] * t;
+        out[2] = a[2] * t;
+        out[3] = a[3];
+        break;
+    }
+    case OP_LIT:
+        out[0] = 1.0f; out[1] = 1.0f;
+        out[2] = 1.0f; out[3] = 1.0f;
+        break;
+    default:
+        break;
+    }
+}
+
+/* Texture sampling --------------------------------------------------- */
+typedef struct sw_color {
+    float r, g, b, a;
+} sw_color;
+
+static float sw_addr(int mode, float coord, int size)
+{
+    float f;
+    int i;
+    if (size <= 0) {
+        return 0.0f;
+    }
+    if (mode == 2 /* CLAMP */) {
+        if (coord < 0.0f) coord = 0.0f;
+        if (coord > 1.0f) coord = 1.0f;
+        f = coord * (float)size;
+        i = (int)floorf(f);
+        if (i < 0) i = 0;
+        if (i >= size) i = size - 1;
+        return (float)i + 0.5f;
+    }
+    if (mode == 1 /* MIRROR */) {
+        f = coord * (float)size;
+        i = (int)floorf(f);
+        if ((i & 1) != 0) {
+            i = (size * 2 - 1) - i;
+        }
+        i = ((i % size) + size) % size;
+        return (float)i + 0.5f;
+    }
+    /* WRAP */
+    f = coord * (float)size;
+    i = (int)floorf(f);
+    if ((i & (size - 1)) == (i % size) && (size & (size - 1)) == 0) {
+        i = i & (size - 1);
+    } else {
+        i = ((i % size) + size) % size;
+    }
+    return (float)i + 0.5f;
+}
+
+static sw_color sw_texel(const sw_rast_tex *t, int x, int y)
+{
+    sw_color c = { 0.0f, 0.0f, 0.0f, 1.0f };
+    const uint8_t *p;
+    if (t == NULL || t->data == NULL || t->width <= 0 || t->height <= 0) {
+        return c;
+    }
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if (x >= t->width) x = t->width - 1;
+    if (y >= t->height) y = t->height - 1;
+    p = t->data + (size_t)y * (size_t)t->pitch;
+    switch (t->format) {
+    case 28: /* A8 */
+        c.r = c.g = c.b = (float)p[x] / 255.0f;
+        c.a = c.r;
+        break;
+    case 50: /* L8 */
+        c.r = c.g = c.b = (float)p[x] / 255.0f;
+        c.a = 1.0f;
+        break;
+    case 51: /* A8L8 */
+        c.r = c.g = c.b = (float)p[x * 2] / 255.0f;
+        c.a = (float)p[x * 2 + 1] / 255.0f;
+        break;
+    case 22: /* X8R8G8B8 */
+    case 21: /* A8R8G8B8 */
+    default: {
+        const uint8_t *q = p + (size_t)x * 4;
+        c.r = (float)q[2] / 255.0f;
+        c.g = (float)q[1] / 255.0f;
+        c.b = (float)q[0] / 255.0f;
+        c.a = (t->format == 22) ? 1.0f : ((float)q[3] / 255.0f);
+        break;
+    }
+    }
+    return c;
+}
+
+static sw_color sw_sample(const sw_rast_tex *t, float u, float v)
+{
+    sw_color c = { 0.0f, 0.0f, 0.0f, 1.0f };
+    float fx, fy;
+    int x0, y0;
+    int filt;
+    if (t == NULL || t->data == NULL || t->width <= 0 || t->height <= 0) {
+        return c;
+    }
+    filt = t->mag_filter;
+    fx = sw_addr(t->addr_u, u, t->width);
+    fy = sw_addr(t->addr_v, v, t->height);
+    if (filt == 0) {
+        x0 = (int)floorf(fx);
+        y0 = (int)floorf(fy);
+        return sw_texel(t, x0, y0);
+    }
+    /* bilinear */
+    {
+        float tx = fx - 0.5f, ty = fy - 0.5f;
+        int ix = (int)floorf(tx), iy = (int)floorf(ty);
+        float ax = tx - (float)ix, ay = ty - (float)iy;
+        sw_color c00 = sw_texel(t, ix, iy);
+        sw_color c10 = sw_texel(t, ix + 1, iy);
+        sw_color c01 = sw_texel(t, ix, iy + 1);
+        sw_color c11 = sw_texel(t, ix + 1, iy + 1);
+        c.r = (c00.r * (1 - ax) + c10.r * ax) * (1 - ay) +
+              (c01.r * (1 - ax) + c11.r * ax) * ay;
+        c.g = (c00.g * (1 - ax) + c10.g * ax) * (1 - ay) +
+              (c01.g * (1 - ax) + c11.g * ax) * ay;
+        c.b = (c00.b * (1 - ax) + c10.b * ax) * (1 - ay) +
+              (c01.b * (1 - ax) + c11.b * ax) * ay;
+        c.a = (c00.a * (1 - ax) + c10.a * ax) * (1 - ay) +
+              (c01.a * (1 - ax) + c11.a * ax) * ay;
+    }
+    return c;
+}
+
+/* ------------------------------------------------------------------ */
+/* shader execution                                                    */
+/* ------------------------------------------------------------------ */
+static int sw_exec_shader(sw_rast_context *c, sw_shader_state *s,
+                          int is_ps)
+{
+    const uint32_t *code = is_ps ? c->ps_code : c->vs_code;
+    int len = is_ps ? c->ps_len : c->vs_len;
+    int pc = 0;
+
+    if (code == NULL || len <= 0) {
+        return -1;
+    }
+    pc = sw_first(code, len);
+    while (pc < len) {
+        uint32_t tok = code[pc];
+        int op = sw_op(tok);
+        int n = sw_len(tok);
+        int i;
+        if (op == OP_END) {
+            break;
+        }
+        if (op == OP_COMMENT) {
+            pc += n;
+            continue;
+        }
+        if (pc + n > len) {
+            break;
+        }
+        switch (op) {
+        case OP_NOP:
+            break;
+        case OP_DCL:
+            /* VS dcl inputs are fetched by sw_shade_vertex() before the
+             * shader runs; PS dcl only declares t#/s# registers. */
+            break;
+        case OP_DEF:
+            if (n >= 6) {
+                uint32_t d = code[pc + 1];
+                int reg = sw_regnum(d);
+                float *dst = NULL;
+                if (is_ps) {
+                    if (reg >= 0 && reg < SW_RAST_MAX_PS_CONST) {
+                        dst = c->ps_const[reg];
+                    }
+                } else {
+                    if (reg >= 0 && reg < SW_RAST_MAX_VS_CONST) {
+                        dst = c->vs_const[reg];
+                    }
+                }
+                if (dst != NULL) {
+                    for (i = 0; i < 4; i++) {
+                        memcpy(&dst[i], &code[pc + 2 + i], 4);
+                    }
+                }
+            }
+            break;
+        case OP_DEFI:
+            if (n >= 2) {
+                uint32_t d = code[pc + 1];
+                int reg = sw_regnum(d);
+                if (reg >= 0 && reg < 16) {
+                    int *dst = is_ps ? c->ps_const_i[reg] : c->vs_const_i[reg];
+                    for (i = 0; i < 4; i++) {
+                        dst[i] = (int)code[pc + 2 + i];
+                    }
+                }
+            }
+            break;
+        case OP_DEFB:
+            if (n >= 2) {
+                uint32_t d = code[pc + 1];
+                int reg = sw_regnum(d);
+                if (is_ps && reg >= 0 && reg < 16) {
+                    c->ps_const_b[reg] = (int)(code[pc + 2] != 0);
+                }
+            }
+            break;
+        case OP_TEXKILL:
+            if (is_ps) {
+                s->discard = 1;
+                return 0;
+            }
+            break;
+        case OP_TEX:
+            if (is_ps && n >= 4) {
+                uint32_t dt = code[pc + 1];
+                uint32_t st = code[pc + 2];
+                uint32_t smp = code[pc + 3];
+                int smp_idx = sw_regnum(smp);
+                float coord[4], col[4];
+                sw_color colr = { 0.0f, 0.0f, 0.0f, 1.0f };
+                int mod = sw_srcmod(st);
+                sw_get_src(c, s, 1, st, coord);
+                if (mod == 9) { /* DZ: divide by z */
+                    if (coord[2] != 0.0f) {
+                        coord[0] /= coord[2];
+                        coord[1] /= coord[2];
+                    }
+                } else if (mod == 10) { /* DW: divide by w */
+                    if (coord[3] != 0.0f) {
+                        coord[0] /= coord[3];
+                        coord[1] /= coord[3];
+                    }
+                }
+                if (smp_idx >= 0 && smp_idx < SW_RAST_MAX_TEX) {
+                    colr = sw_sample(&c->tex[smp_idx], coord[0], coord[1]);
+                }
+                col[0] = colr.r;
+                col[1] = colr.g;
+                col[2] = colr.b;
+                col[3] = colr.a;
+                sw_wb_dst(s, 1, dt, col);
+            }
+            break;
+        case OP_MOV: case OP_ADD: case OP_SUB: case OP_MUL: case OP_MAD:
+        case OP_MIN: case OP_MAX: case OP_SLT: case OP_SGE: case OP_ABS:
+        case OP_FRC: case OP_LRP: case OP_CMP: case OP_CND: case OP_DP3:
+        case OP_DP4: case OP_RCP: case OP_RSQ: case OP_EXP: case OP_LOG:
+        case OP_POW: case OP_NRM: case OP_LIT: case OP_DP2ADD:
+            if (n >= 2) {
+                float a[4], b[4], d[4], out[4];
+                uint32_t dt = code[pc + 1];
+                sw_get_src(c, s, is_ps, n >= 3 ? code[pc + 2] : 0, a);
+                sw_get_src(c, s, is_ps, n >= 4 ? code[pc + 3] : 0, b);
+                sw_get_src(c, s, is_ps, n >= 5 ? code[pc + 4] : 0, d);
+                sw_alu_op(op, a, b, d, out);
+                sw_wb_dst(s, is_ps, dt, out);
+            }
+            break;
+        default:
+            /* unsupported opcode: leave the destination untouched */
+            break;
+        }
+        pc += n;
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* pixel blending                                                      */
+/* ------------------------------------------------------------------ */
+static float sw_blend_factor(int factor, int is_alpha, float sc, float sa,
+                             float dc, float da, uint32_t bf, int chan)
+{
+    float bfv;
+    switch (chan) {
+    case 0: bfv = (float)((bf >> 16) & 0xFF) / 255.0f; break;
+    case 1: bfv = (float)((bf >> 8) & 0xFF) / 255.0f; break;
+    case 2: bfv = (float)(bf & 0xFF) / 255.0f; break;
+    default: bfv = (float)((bf >> 24) & 0xFF) / 255.0f; break;
+    }
+    (void)is_alpha;
+    switch (factor) {
+    case 1: return 0.0f;              /* ZERO */
+    case 2: return 1.0f;              /* ONE */
+    case 3: return is_alpha ? sa : sc; /* SRCCOLOR */
+    case 4: return is_alpha ? (1.0f - sa) : (1.0f - sc); /* INVSRCCOLOR */
+    case 5: return sa;                /* SRCALPHA */
+    case 6: return 1.0f - sa;         /* INVSRCALPHA */
+    case 7: return da;                /* DESTALPHA */
+    case 8: return 1.0f - da;         /* INVDESTALPHA */
+    case 9: return is_alpha ? da : dc; /* DESTCOLOR */
+    case 10: return is_alpha ? (1.0f - da) : (1.0f - dc); /* INVDESTCOLOR */
+    case 11: return sa;               /* SRCALPHASAT */
+    case 14: return bfv;              /* BLENDFACTOR */
+    case 15: return 1.0f - bfv;       /* INVBLENDFACTOR */
+    default: return 1.0f;
+    }
+}
+
+static float sw_blerp(int blend_op, float s, float d)
+{
+    float r;
+    switch (blend_op) {
+    case 2: r = s - d; break;     /* SUBTRACT */
+    case 3: r = d - s; break;     /* REVSUBTRACT */
+    case 4: r = s < d ? s : d; break; /* MIN */
+    case 5: r = s > d ? s : d; break; /* MAX */
+    default: r = s + d; break;    /* ADD */
+    }
+    if (r < 0.0f) r = 0.0f;
+    if (r > 1.0f) r = 1.0f;
+    return r;
+}
+
+static void sw_blend_pixel(const sw_rast_context *c, float sr, float sg,
+                           float sb, float sa, float dr, float dg, float db,
+                           float da, float *or_, float *og, float *ob,
+                           float *oa)
+{
+    int f_src, f_dst, f_srca, f_dsta, op_c, op_a;
+    float r, g, b, a;
+    if (!c->blend_enable) {
+        *or_ = sr; *og = sg; *ob = sb; *oa = sa;
+        return;
+    }
+    f_src = c->src_blend;
+    f_dst = c->dest_blend;
+    op_c = c->blend_op;
+    if (c->separate_alpha) {
+        f_srca = c->src_blend_alpha;
+        f_dsta = c->dest_blend_alpha;
+        op_a = c->blend_op_alpha;
+    } else {
+        f_srca = f_src;
+        f_dsta = f_dst;
+        op_a = op_c;
+    }
+    r = sw_blerp(op_c, sr * sw_blend_factor(f_src, 0, sr, sa, dr, da, c->blend_factor, 0),
+                 dr * sw_blend_factor(f_dst, 0, sr, sa, dr, da, c->blend_factor, 0));
+    g = sw_blerp(op_c, sg * sw_blend_factor(f_src, 0, sg, sa, dg, da, c->blend_factor, 1),
+                 dg * sw_blend_factor(f_dst, 0, sg, sa, dg, da, c->blend_factor, 1));
+    b = sw_blerp(op_c, sb * sw_blend_factor(f_src, 0, sb, sa, db, da, c->blend_factor, 2),
+                 db * sw_blend_factor(f_dst, 0, sb, sa, db, da, c->blend_factor, 2));
+    a = sw_blerp(op_a, sa * sw_blend_factor(f_srca, 1, sa, sa, da, da, c->blend_factor, 3),
+                 da * sw_blend_factor(f_dsta, 1, sa, sa, da, da, c->blend_factor, 3));
+    *or_ = r; *og = g; *ob = b; *oa = a;
+}
+
+/* ------------------------------------------------------------------ */
+/* fast-path pixel shader classification                               */
+/* ------------------------------------------------------------------ */
+int sw_rast_ps_classify(const uint32_t *code, int len)
+{
+    /* decode the non-declaration instruction stream into a small array of
+     * (opcode, dest register type/num) and match simple patterns */
+    int pc = 0, cnt = 0;
+    int ops[8], dst_type[8];
+    int src_type[8];
+    if (code == NULL || len <= 0) {
+        return SW_PS_GENERIC;
+    }
+    pc = sw_first(code, len);
+    while (pc < len && cnt < 8) {
+        uint32_t tok = code[pc];
+        int op = sw_op(tok);
+        int n = sw_len(tok);
+        if (op == OP_END) break;
+        if (op == OP_DCL || op == OP_DEF || op == OP_DEFI || op == OP_DEFB ||
+            op == OP_COMMENT) {
+            pc += n;
+            continue;
+        }
+        ops[cnt] = op;
+        dst_type[cnt] = (n >= 2) ? sw_regtype(code[pc + 1]) : 0;
+        src_type[cnt] = (n >= 3) ? sw_regtype(code[pc + 2]) : 0;
+        cnt++;
+        pc += n;
+    }
+    if (cnt == 1 && ops[0] == OP_MOV && dst_type[0] == RT_COLOROUT &&
+        src_type[0] == RT_CONST) {
+        return SW_PS_SOLID;
+    }
+    if (cnt == 2 && ops[0] == OP_TEX && ops[1] == OP_MOV &&
+        dst_type[1] == RT_COLOROUT) {
+        return SW_PS_TEX;
+    }
+    if (cnt == 3 && ops[0] == OP_TEX && ops[1] == OP_MUL &&
+        src_type[1] == RT_CONST && ops[2] == OP_MOV &&
+        dst_type[2] == RT_COLOROUT) {
+        return SW_PS_TEX_MUL_CONST;
+    }
+    return SW_PS_GENERIC;
+}
+
+/* ------------------------------------------------------------------ */
+/* triangle rasterization                                              */
+/* ------------------------------------------------------------------ */
+typedef struct sw_tri_vertex {
+    float x, y, inv_w;
+    float attr[16][4]; /* d0, d1, t0..t7 ... packed */
+    int n_attr;
+} sw_tri_vertex;
+
+static void sw_vertex_out_to_tri(const sw_vertex_out *v, sw_tri_vertex *t)
+{
+    t->x = v->pos[0];
+    t->y = v->pos[1];
+    t->inv_w = (v->pos[3] != 0.0f) ? v->pos[3] : 1.0f;
+    memcpy(t->attr[0], v->d0, sizeof(t->attr[0]));
+    memcpy(t->attr[1], v->d1, sizeof(t->attr[1]));
+    memcpy(t->attr[2], v->t[0], sizeof(t->attr[0]));
+    memcpy(t->attr[3], v->t[1], sizeof(t->attr[0]));
+    memcpy(t->attr[4], v->t[2], sizeof(t->attr[0]));
+    memcpy(t->attr[5], v->t[3], sizeof(t->attr[0]));
+    memcpy(t->attr[6], v->t[4], sizeof(t->attr[0]));
+    memcpy(t->attr[7], v->t[5], sizeof(t->attr[0]));
+    memcpy(t->attr[8], v->t[6], sizeof(t->attr[0]));
+    memcpy(t->attr[9], v->t[7], sizeof(t->attr[0]));
+    t->n_attr = 10;
+}
+
+static void sw_raster_triangle(sw_rast_context *c, const sw_vertex_out *va,
+                               const sw_vertex_out *vb, const sw_vertex_out *vc,
+                               int ps_class)
+{
+    sw_tri_vertex a, b, d;
+    float ax, ay, bx, by, cx, cy;
+    float area;
+    int minx, miny, maxx, maxy;
+    int x, y;
+    sw_shader_state *ps;
+    float vw = (float)c->vp_w, vh = (float)c->vp_h;
+    float vx = (float)c->vp_x, vy = (float)c->vp_y;
+
+    sw_vertex_out_to_tri(va, &a);
+    sw_vertex_out_to_tri(vb, &b);
+    sw_vertex_out_to_tri(vc, &d);
+    /* clip -> screen: sx = vx + (x/w*0.5+0.5)*vw - 0.5 */
+    a.x = vx + (a.x / a.inv_w * 0.5f + 0.5f) * vw - 0.5f;
+    a.y = vy + (0.5f - a.y / a.inv_w * 0.5f) * vh - 0.5f;
+    b.x = vx + (b.x / b.inv_w * 0.5f + 0.5f) * vw - 0.5f;
+    b.y = vy + (0.5f - b.y / b.inv_w * 0.5f) * vh - 0.5f;
+    d.x = vx + (d.x / d.inv_w * 0.5f + 0.5f) * vw - 0.5f;
+    d.y = vy + (0.5f - d.y / d.inv_w * 0.5f) * vh - 0.5f;
+    ax = a.x; ay = a.y;
+    bx = b.x; by = b.y;
+    cx = d.x; cy = d.y;
+    area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    if (fabsf(area) < 1e-6f) {
+        return;
+    }
+    minx = (int)floorf(ax < bx ? (ax < cx ? ax : cx) : (bx < cx ? bx : cx));
+    maxx = (int)ceilf(ax > bx ? (ax > cx ? ax : cx) : (bx > cx ? bx : cx));
+    miny = (int)floorf(ay < by ? (ay < cy ? ay : cy) : (by < cy ? by : cy));
+    maxy = (int)ceilf(ay > by ? (ay > cy ? ay : cy) : (by > cy ? by : cy));
+    if (minx < 0) minx = 0;
+    if (miny < 0) miny = 0;
+    if (maxx > c->rt_width - 1) maxx = c->rt_width - 1;
+    if (maxy > c->rt_height - 1) maxy = c->rt_height - 1;
+    if (c->scissor_enable) {
+        if (minx < c->sc_left) minx = c->sc_left;
+        if (miny < c->sc_top) miny = c->sc_top;
+        if (maxx > c->sc_right - 1) maxx = c->sc_right - 1;
+        if (maxy > c->sc_bottom - 1) maxy = c->sc_bottom - 1;
+    }
+    if (minx > maxx || miny > maxy) {
+        return;
+    }
+    ps = (sw_shader_state *)calloc(1, sizeof(*ps));
+    if (ps == NULL) {
+        return;
+    }
+    c->stat_triangles++;
+    for (y = miny; y <= maxy; y++) {
+        for (x = minx; x <= maxx; x++) {
+            float px = (float)x + 0.5f, py = (float)y + 0.5f;
+            float w0 = ((bx - px) * (cy - py) - (by - py) * (cx - px)) / area;
+            float w1 = ((cx - px) * (ay - py) - (cy - py) * (ax - px)) / area;
+            float w2 = 1.0f - w0 - w1;
+            float col[4];
+            int ch;
+            uint32_t *dst;
+            float dr, dg, db, da, orr, og, ob, oa;
+            if (w0 < 0.0f || w1 < 0.0f || w2 < 0.0f) {
+                continue;
+            }
+            memset(ps, 0, sizeof(*ps));
+            /* v0 = d0, v1 = d1 */
+            for (ch = 0; ch < 4; ch++) {
+                ps->v[0][ch] = w0 * a.attr[0][ch] + w1 * b.attr[0][ch] + w2 * d.attr[0][ch];
+                ps->v[1][ch] = w0 * a.attr[1][ch] + w1 * b.attr[1][ch] + w2 * d.attr[1][ch];
+            }
+            for (ch = 0; ch < 8; ch++) {
+                int k;
+                for (k = 0; k < 4; k++) {
+                    ps->t[ch][k] = w0 * a.attr[2 + ch][k] + w1 * b.attr[2 + ch][k] +
+                                   w2 * d.attr[2 + ch][k];
+                }
+            }
+            if (ps_class != SW_PS_GENERIC) {
+                /* fast paths still run the interpreter-free path below */
+            }
+            if (sw_exec_shader(c, ps, 1) != 0) {
+                free(ps);
+                return;
+            }
+            if (ps->discard) {
+                continue;
+            }
+            col[0] = ps->ocol[0];
+            col[1] = ps->ocol[1];
+            col[2] = ps->ocol[2];
+            col[3] = ps->ocol[3];
+            dst = (uint32_t *)(c->rt + (size_t)y * (size_t)c->rt_pitch) + x;
+            {
+                uint32_t dcol = *dst;
+                dr = (float)((dcol >> 16) & 0xFF) / 255.0f;
+                dg = (float)((dcol >> 8) & 0xFF) / 255.0f;
+                db = (float)(dcol & 0xFF) / 255.0f;
+                da = (float)((dcol >> 24) & 0xFF) / 255.0f;
+            }
+            sw_blend_pixel(c, col[0], col[1], col[2], col[3], dr, dg, db, da,
+                           &orr, &og, &ob, &oa);
+            {
+                uint32_t r8 = (uint32_t)(orr * 255.0f + 0.5f);
+                uint32_t g8 = (uint32_t)(og * 255.0f + 0.5f);
+                uint32_t b8 = (uint32_t)(ob * 255.0f + 0.5f);
+                uint32_t a8 = (uint32_t)(oa * 255.0f + 0.5f);
+                uint32_t outv;
+                if (r8 > 255) r8 = 255;
+                if (g8 > 255) g8 = 255;
+                if (b8 > 255) b8 = 255;
+                if (a8 > 255) a8 = 255;
+                outv = (a8 << 24) | (r8 << 16) | (g8 << 8) | b8;
+                if (c->color_write_enable & 1) outv = (outv & 0xFF00FFFFu) | (r8 << 16);
+                if (c->color_write_enable & 2) outv = (outv & 0xFFFF00FFu) | (g8 << 8);
+                if (c->color_write_enable & 4) outv = (outv & 0xFFFFFF00u) | b8;
+                if (c->color_write_enable & 8) outv = (outv & 0x00FFFFFFu) | (a8 << 24);
+                *dst = outv;
+            }
+            c->stat_pixels++;
+        }
+    }
+    free(ps);
+}
+
+/* ------------------------------------------------------------------ */
+/* vertex shading + draw                                               */
+/* ------------------------------------------------------------------ */
+static void sw_shade_vertex(sw_rast_context *c, int vtx,
+                            sw_vertex_out *out)
+{
+    sw_shader_state st;
+    int i;
+    memset(&st, 0, sizeof(st));
+    /* fetch vertex attributes according to the VS dcl instructions:
+     * run the dcl part of the shader first to map vN */
+    {
+        const uint32_t *code = c->vs_code;
+        int len = c->vs_len, pc = 0;
+        if (code != NULL && len > 0 &&
+            ((code[0] & 0xFFFF0000u) == 0xFFFE0000u ||
+             (code[0] & 0xFFFF0000u) == 0xFFFF0000u)) {
+            pc = 1;
+        }
+        while (code != NULL && pc < len) {
+            uint32_t tok = code[pc];
+            int op = sw_op(tok);
+            int n = sw_len(tok);
+            if (op == OP_END) break;
+            if (op == OP_DCL && n >= 3) {
+                uint32_t p1 = code[pc + 1];
+                uint32_t p2 = code[pc + 2];
+                int reg = sw_regnum(p1);
+                int usage = (int)(p2 & 0xFu);
+                int usageindex = (int)((p2 >> 16) & 0xFu);
+                int k;
+                if (reg >= 0 && reg < 16) {
+                    for (k = 0; k < c->element_count; k++) {
+                        const sw_rast_element *el = &c->elements[k];
+                        if (el->usage == usage && el->usage_index == usageindex) {
+                            sw_read_element(c, el, vtx, st.v[reg]);
+                            break;
+                        }
+                    }
+                }
+            }
+            pc += n;
+        }
+    }
+    if (sw_exec_shader(c, &st, 0) != 0) {
+        memset(out, 0, sizeof(*out));
+        return;
+    }
+    memcpy(out->pos, st.opos, sizeof(out->pos));
+    memcpy(out->d0, st.od[0], sizeof(out->d0));
+    memcpy(out->d1, st.od[1], sizeof(out->d1));
+    for (i = 0; i < 8; i++) {
+        memcpy(out->t[i], st.ot[i], sizeof(out->t[0]));
+    }
+    /* identity behaviour when no VS was set: position = input v0,
+     * oT0 = v1, oD0 = (1,1,1,1) */
+    if (c->vs_code == NULL) {
+        out->pos[0] = st.v[0][0];
+        out->pos[1] = st.v[0][1];
+        out->pos[2] = st.v[0][2];
+        out->pos[3] = st.v[0][3] != 0.0f ? st.v[0][3] : 1.0f;
+        memcpy(out->t[0], st.v[1], sizeof(out->t[0]));
+    }
+}
+
+int sw_rast_draw(sw_rast_context *c, int primitive_type, int primitive_count,
+                 const uint32_t *indices, int base_vertex)
+{
+    int nverts;
+    int i;
+    sw_vertex_out *vo;
+    int ps_class;
+    int verts_per_tri = 3;
+    int vmax;
+
+    if (c == NULL || c->rt == NULL || c->rt_width <= 0 || c->rt_height <= 0 ||
+        primitive_count <= 0) {
+        return 0;
+    }
+    ps_class = sw_rast_ps_classify(c->ps_code, c->ps_len);
+    nverts = primitive_count + 2;
+    if (primitive_type == 4) { /* triangle list */
+        nverts = primitive_count * 3;
+    }
+    if (indices != NULL) {
+        vmax = 0;
+        for (i = 0; i < nverts; i++) {
+            int v = (int)indices[i];
+            if (v > vmax) vmax = v;
+        }
+        vmax++;
+    } else {
+        vmax = nverts;
+    }
+    if (vmax <= 0) {
+        return 0;
+    }
+    vo = (sw_vertex_out *)calloc((size_t)vmax, sizeof(*vo));
+    if (vo == NULL) {
+        return -1;
+    }
+    if (indices != NULL) {
+        /* shade each referenced vertex index (relative to base_vertex) */
+        for (i = 0; i < nverts; i++) {
+            int v = base_vertex + (int)indices[i];
+            sw_shade_vertex(c, v, &vo[(int)indices[i]]);
+        }
+    } else {
+        for (i = 0; i < nverts; i++) {
+            sw_shade_vertex(c, base_vertex + i, &vo[i]);
+        }
+    }
+    c->stat_draws++;
+    (void)verts_per_tri;
+    for (i = 0; i < primitive_count; i++) {
+        int i0, i1, i2;
+        if (primitive_type == 4) {
+            i0 = i * 3; i1 = i * 3 + 1; i2 = i * 3 + 2;
+        } else if (primitive_type == 5) { /* strip */
+            if ((i & 1) == 0) { i0 = i; i1 = i + 1; i2 = i + 2; }
+            else { i0 = i + 1; i1 = i; i2 = i + 2; }
+        } else if (primitive_type == 6) { /* fan */
+            i0 = 0; i1 = i + 1; i2 = i + 2;
+        } else {
+            break;
+        }
+        if (indices != NULL) {
+            int a = base_vertex + (int)indices[i0];
+            int b = base_vertex + (int)indices[i1];
+            int d = base_vertex + (int)indices[i2];
+            (void)a; (void)b; (void)d;
+            sw_raster_triangle(c, &vo[(int)indices[i0]], &vo[(int)indices[i1]],
+                               &vo[(int)indices[i2]], ps_class);
+        } else {
+            sw_raster_triangle(c, &vo[i0], &vo[i1], &vo[i2], ps_class);
+        }
+    }
+    free(vo);
+    return 0;
+}

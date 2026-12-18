@@ -19,6 +19,40 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.99 (программный растеризатор + SM 2.0)**: новый модуль
+  `umd/sw_rast.c/h` (чистый C, без Windows API): интерпретатор vs_2_0/ps_2_0
+  (dcl/def/mov/add/sub/mul/mad/dp3/dp4/dp2add/min/max/slt/sge/rcp/rsq/frc/
+  lrp/cmp/cnd/abs/nrm/exp/log/pow/texld/texkill, swizzle/srсmod/writemask/
+  saturate; регистр-типы с учётом D3DSP_REGTYPE_MASK2 — COLOROUT=8, SAMPLER=10;
+  пропуск version-токена 0xFFFE/0xFFFF и COMMENT (длина в bits16..30);
+  вершины по D3DDDIVERTEXELEMENT (FLOAT1..4/D3DCOLOR/UBYTE4(N)/SHORT(N)/
+  USHORT(N)/FLOAT16), треугольники list/strip/fan, scissor, viewport,
+  alpha-blend (ZERO/ONE/SRCALPHA/INVSRCALPHA/DESTALPHA/.../BLENDFACTOR),
+  color write mask, текстуры A8R8G8B8/X8R8G8B8/A8/L8/A8L8, sampling
+  wrap/mirror/clamp point/bilinear, быстрая классификация ps (solid/tex/
+  tex*c0)).
+  UMD: таблица ресурсов 1024 (было 64); состояние пайплайна в UMD_DEVICE
+  (tex[8]+address/filter, streams[16]+offset/stride, IB, vertex decl,
+  vs/ps с копией байткода, константы vs[256][4]/ps[32][4]+I/B, render
+  states blend/scissor/cull/colorwrite/blendfactor, viewport, scissor);
+  реализованы SetRenderState/SetTextureStageState/SetViewport/SetScissorRect/
+  SetStreamSource/SetStreamSourceUm/SetIndices/SetIndicesUm/SetTexture/
+  Set*Shader*/Set*Const* /DrawPrimitive/DrawIndexedPrimitive/DrawPrimitive2/
+  DrawIndexedPrimitive2 (умный разбор индекс-буфера 2/4 байта, лок RT/VB/IB/
+  текстур, лог draw#N и раз в 300 draw `draws= acc_ms= last_ms=`).
+  Логи шейдеров: `CreatePixelShader … ops=`, `CreateVertexShaderFunc … ops=`;
+  `stats: pixels= tris=` после первых 10 draw.
+  KMD: `GMA900_ALLOC_TRACK_MAX 64→512`; в SetVidPnSourceAddress форматирование
+  sticky только при IRQL<=DISPATCH_LEVEL (MMIO-флип на DIRQL).
+  Linux-тест `tests/test_sw_rast.c` (в build_and_test.sh) — textured quad
+  vs_2_0+ps_2_0 с alpha-blend и scissor; BUILD AND TEST OK (182 assertions).
+  На железе (preview.99, Composition=1+uxsms): DWM рисует (draw#1..10 —
+  type 5-strip/4-list, ps generic из-за несовпадения классификации),
+  `Present hr=0x0` без DestroyDevice, но **`stats: pixels=0 tris=0`** —
+  растеризатор не выдал треугольников (шейдерные программы DWM содержат
+  COMMENT-токены с длиной в bits16..30 — исправлено в последней правке,
+  ещё не проверено на железе; после теста ноутбук на время стал недоступен,
+  Composition=0/ Basic).
 - **preview.98 (Flip Present РАБОТАЕТ)**: `tools/flip_test.c` доработан:
   `D3DKMTSetVidPnSourceOwner(EXCLUSIVE)` перед SetDisplayMode, валидные
   `ScanLineOrdering=1`, `DisplayOrientation=1`, `Flags.CreateResource=1` →

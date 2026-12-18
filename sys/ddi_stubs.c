@@ -173,7 +173,7 @@ typedef struct _GMA900_ALLOC {
 } GMA900_ALLOC;
 
 #define GMA900_ALLOC_MAGIC 0x434F4C41u /* 'ALOC' */
-#define GMA900_ALLOC_TRACK_MAX 64
+#define GMA900_ALLOC_TRACK_MAX 512
 static GMA900_ALLOC *gma900_allocs[GMA900_ALLOC_TRACK_MAX];
 
 #if defined(__i386__)
@@ -643,7 +643,9 @@ NTSTATUS NTAPI DxgkDdiSetVidPnSourceAddress(PVOID hAdapter,
         gma900_sticky("src-arg-alloc", a[4]);
         gma900_sticky("src-arg-flags", a[0x11C / 4]); /* after Context[65] */
         gma900_sticky("src-arg-vga", vga);
-        {
+        if (KeGetCurrentIrql() <= DISPATCH_LEVEL) {
+            /* formatting is only safe below DIRQL (MMIO flip path calls
+             * this DDI at DIRQL) */
             char t[40];
             gma900_snprintf(t, sizeof(t), "%ux%u", (unsigned)w, (unsigned)h);
             gma900_sticky_text("last-disp-size", t);
