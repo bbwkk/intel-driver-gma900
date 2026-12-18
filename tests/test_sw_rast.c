@@ -19,6 +19,7 @@
 #define P_TEMP(n)    ((0u << 28) | (uint32_t)(n))
 #define P_TEXREG(n)  ((3u << 28) | (uint32_t)(n))
 #define P_SAMPLER(n) ((2u << 28) | 0x00000800u | (uint32_t)(n))
+#define P_CONST(n)   ((2u << 28) | (uint32_t)(n))
 #define P_RASTOUT(n) ((4u << 28) | (uint32_t)(n))
 #define P_TEXOUT(n)  ((6u << 28) | (uint32_t)(n))
 #define P_COLOROUT(n) (0x00000800u | (uint32_t)(n))
@@ -47,6 +48,80 @@ typedef struct {
     float x, y, z, w;
     float u, v;
 } test_vertex;
+
+
+/* vs_2_0: dcl_position v0; dcl_texcoord v1; mov oPos, v0; mov oT1, v1; end */
+static const uint32_t g_vs_t1[] = {
+    I_DCL(2), 0x00000000u, P_INPUT(0),
+    I_DCL(2), 0x00000005u, P_INPUT(1),
+    I_MOV(2), P_RASTOUT(0) | 0x000F0000u, P_INPUT(0) | SWZ_ID,
+    I_MOV(2), P_TEXOUT(1) | 0x000F0000u, P_INPUT(1) | SWZ_ID,
+    I_END
+};
+
+/* ps_2_0 (96-byte DWM style): dcl t1; dcl_2d s0; texld r0, t1, s0;
+ * mov r0.w, c0.x; mov oC0, r0; end */
+static const uint32_t g_ps_t1[] = {
+    I_DCL(2), P_TEXREG(1), 0x00000000u,
+    I_DCL(2), P_SAMPLER(0), 0x00000000u,
+    I_TEX(3), P_TEMP(0) | 0x000F0000u, P_TEXREG(1) | SWZ_ID, P_SAMPLER(0),
+    I_MOV(2), P_TEMP(0) | 0x00080000u, P_CONST(0),
+    I_MOV(2), P_COLOROUT(0) | 0x000F0000u, P_TEMP(0) | SWZ_ID,
+    I_END
+};
+
+TEST_CASE(test_sw_rast_fast_t1_trianglelist_two_quads)
+{
+    enum { W = 8, H = 8 };
+    uint32_t rt[W * H];
+    uint32_t texdata[4] = { 0xFFFF0000u, 0xFF00FF00u, 0xFF0000FFu, 0xFFFFFFFFu };
+    test_vertex vb[8];
+    uint32_t idx[12] = { 0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7 };
+    sw_rast_context c;
+    int q, k;
+
+    for (q = 0; q < 2; q++) {
+        float x0 = (q == 0) ? -1.0f : 0.0f;
+        float x1 = (q == 0) ? 0.0f : 1.0f;
+        int b = q * 4;
+        vb[b + 0].x = x0; vb[b + 0].y = -1.0f; vb[b + 0].z = 0.0f; vb[b + 0].w = 1.0f;
+        vb[b + 0].u = 0.0f; vb[b + 0].v = 0.0f;
+        vb[b + 1].x = x1; vb[b + 1].y = -1.0f; vb[b + 1].z = 0.0f; vb[b + 1].w = 1.0f;
+        vb[b + 1].u = 1.0f; vb[b + 1].v = 0.0f;
+        vb[b + 2].x = x1; vb[b + 2].y = 1.0f; vb[b + 2].z = 0.0f; vb[b + 2].w = 1.0f;
+        vb[b + 2].u = 1.0f; vb[b + 2].v = 1.0f;
+        vb[b + 3].x = x0; vb[b + 3].y = 1.0f; vb[b + 3].z = 0.0f; vb[b + 3].w = 1.0f;
+        vb[b + 3].u = 0.0f; vb[b + 3].v = 1.0f;
+    }
+    memset(rt, 0, sizeof(rt));
+    memset(&c, 0, sizeof(c));
+    c.rt = (uint8_t *)rt;
+    c.rt_width = W; c.rt_height = H; c.rt_pitch = W * 4; c.rt_format = 21;
+    c.vp_x = 0; c.vp_y = 0; c.vp_w = W; c.vp_h = H;
+    c.color_write_enable = 0xF;
+    c.vs_code = g_vs_t1; c.vs_len = (int)(sizeof(g_vs_t1) / 4);
+    c.ps_code = g_ps_t1; c.ps_len = (int)(sizeof(g_ps_t1) / 4);
+    c.ps_const[0][0] = 1.0f; c.ps_const[0][1] = 1.0f;
+    c.ps_const[0][2] = 1.0f; c.ps_const[0][3] = 1.0f;
+    c.streams[0].base = (const uint8_t *)vb;
+    c.streams[0].stride = (int)sizeof(test_vertex);
+    c.elements[0].stream = 0; c.elements[0].offset = 0; c.elements[0].type = 3;
+    c.elements[0].usage = 0; c.elements[0].usage_index = 0;
+    c.elements[1].stream = 0; c.elements[1].offset = 16; c.elements[1].type = 1;
+    c.elements[1].usage = 5; c.elements[1].usage_index = 0;
+    c.element_count = 2;
+    c.tex[0].data = (const uint8_t *)texdata;
+    c.tex[0].width = 2; c.tex[0].height = 2; c.tex[0].pitch = 8; c.tex[0].format = 21;
+    c.tex[0].addr_u = 0; c.tex[0].addr_v = 0;
+
+    CHECK_EQ_U32((uint32_t)sw_rast_draw(&c, 4 /* triangle list */, 4, idx, 0), 0u);
+    CHECK(c.stat_fast >= 2);              /* two quads took the fast path */
+    CHECK_EQ_U32((uint32_t)c.stat_pixels, 64u); /* 8x8 = W*H */
+    for (k = 0; k < 64; k++) {
+        CHECK((rt[k] >> 24) == 0xFFu);    /* alpha overridden to 1.0 by c0 */
+    }
+    CHECK_EQ_U32(rt[0] >> 16 & 0xFFu, 0xFFu); /* red texel, no colour swap */
+}
 
 TEST_CASE(test_sw_rast_classify)
 {

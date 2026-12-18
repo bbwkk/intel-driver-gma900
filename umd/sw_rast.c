@@ -1177,6 +1177,7 @@ typedef struct sw_fast_ps {
     int kind;      /* 0 generic, 1 solid const, 2 solid v0, 3 tex copy,
                       4 tex * const, 5 tex * vertex colour */
     int sampler;
+    int texcoord_idx;  /* tN register read by texld */
     int const_idx;
     float const_rgba[4];
 } sw_fast_ps;
@@ -1212,6 +1213,13 @@ static void sw_ps_fast_analyze(const sw_rast_context *c, sw_fast_ps *fp)
         cnt++;
         pc += n;
     }
+    if (cnt == 4 && op[0] == OP_MOV && op[1] == OP_MOV && op[2] == OP_MOV &&
+        op[3] == OP_MOV) {
+        /* DWM 68-byte PS: mov r0.xw, t0.zxyw; mov r0.y, t0.y; mov r0.z, t0.x;
+         * mov oC0, r0  ->  solid colour from t0 with R/B swap */
+        fp->kind = 6;
+        return;
+    }
     if (cnt == 1 && op[0] == OP_MOV && sw_regtype(p[0][0]) == RT_COLOROUT) {
         if (sw_regtype(p[0][1]) == RT_CONST) {
             int k = sw_regnum(p[0][1]);
@@ -1228,9 +1236,24 @@ static void sw_ps_fast_analyze(const sw_rast_context *c, sw_fast_ps *fp)
     if (cnt >= 2 && op[0] == OP_TEX) {
         int sampler = sw_regnum(p[0][2]);
         int tex_temp = sw_regnum(p[0][0]);
+        int tci = 0;
+        if (sw_regtype(p[0][1]) == 3 /* D3DSPR_TEXTURE */ &&
+            sw_regnum(p[0][1]) < 8) {
+            tci = sw_regnum(p[0][1]);
+        }
+        fp->texcoord_idx = tci;
         if (cnt == 2 && op[1] == OP_MOV &&
             sw_regtype(p[1][0]) == RT_COLOROUT &&
             sw_regnum(p[1][1]) == tex_temp) {
+            fp->kind = 3;
+            fp->sampler = sampler;
+            return;
+        }
+        if (cnt == 3 && op[1] == OP_MOV && op[2] == OP_MOV &&
+            sw_regtype(p[2][0]) == RT_COLOROUT &&
+            sw_regnum(p[1][1]) == tex_temp &&
+            sw_regnum(p[2][1]) == sw_regnum(p[1][0])) {
+            /* DWM 96-byte shader: texld rA, tN, sM; mov rA.w, cK; mov oC0, rA */
             fp->kind = 3;
             fp->sampler = sampler;
             return;
@@ -1252,6 +1275,12 @@ static void sw_ps_fast_analyze(const sw_rast_context *c, sw_fast_ps *fp)
             }
             if (sw_regtype(other) == RT_INPUT) {
                 fp->kind = 5;
+                fp->sampler = sampler;
+                return;
+            }
+            if (sw_regtype(other) == 3 /* texture register, usually t0 */) {
+                /* tex * t0 (constant per quad): treat as plain copy */
+                fp->kind = 3;
                 fp->sampler = sampler;
                 return;
             }
@@ -1358,8 +1387,10 @@ static void sw_fast_quad(sw_rast_context *c, const sw_fast_ps *fp,
                          float dvdx, float dvdy,
                          const float vcol[4])
 {
-    int x0 = (int)ceilf(xmin), x1 = (int)floorf(xmax);
-    int y0 = (int)ceilf(ymin), y1 = (int)floorf(ymax);
+    /* half-open pixel ranges: a pixel centre x is covered when
+     * xmin <= x < xmax (adjacent quads must not double-shade edges) */
+    int x0 = (int)ceilf(xmin), x1 = (int)ceilf(xmax) - 1;
+    int y0 = (int)ceilf(ymin), y1 = (int)ceilf(ymax) - 1;
     int x, y;
     const sw_rast_tex *tex = &c->tex[fp->sampler & 7];
     uint32_t cr = 0, cg = 0, cb = 0, ca = 255;
@@ -1381,7 +1412,7 @@ static void sw_fast_quad(sw_rast_context *c, const sw_fast_ps *fp,
         cg = (uint32_t)(fp->const_rgba[1] * 255.0f + 0.5f);
         cb = (uint32_t)(fp->const_rgba[2] * 255.0f + 0.5f);
         ca = (uint32_t)(fp->const_rgba[3] * 255.0f + 0.5f);
-    } else if (fp->kind == 2 || fp->kind == 5) {
+    } else if (fp->kind == 2 || fp->kind == 5 || fp->kind == 6) {
         cr = (uint32_t)(vcol[0] * 255.0f + 0.5f);
         cg = (uint32_t)(vcol[1] * 255.0f + 0.5f);
         cb = (uint32_t)(vcol[2] * 255.0f + 0.5f);
@@ -1397,9 +1428,7 @@ static void sw_fast_quad(sw_rast_context *c, const sw_fast_ps *fp,
         float u = u0 + dudx * ((float)x0 - xmin) + dudy * ((float)y - ymin);
         for (x = x0; x <= x1; x++, u += dudx, v += dvdy) {
             uint32_t s;
-            if (fp->kind == 1) {
-                s = (ca << 24) | (cr << 16) | (cg << 8) | cb;
-            } else if (fp->kind == 2) {
+            if (fp->kind == 1 || fp->kind == 2 || fp->kind == 6) {
                 s = (ca << 24) | (cr << 16) | (cg << 8) | cb;
             } else {
                 s = sw_fast_texel(tex, u, v);
@@ -1459,8 +1488,8 @@ static int sw_try_fast_quad(sw_rast_context *c, const sw_fast_ps *fp,
         }
         sx[i] = vx + (vs[i]->pos[0] * 0.5f + 0.5f) * vw;
         sy[i] = vy + (0.5f - vs[i]->pos[1] * 0.5f) * vh;
-        u[i] = vs[i]->t[0][0];
-        vv[i] = vs[i]->t[0][1];
+        u[i] = vs[i]->t[fp->texcoord_idx & 7][0];
+        vv[i] = vs[i]->t[fp->texcoord_idx & 7][1];
     }
     xmin = xmax = sx[0];
     ymin = ymax = sy[0];
@@ -1518,8 +1547,20 @@ static int sw_try_fast_quad(sw_rast_context *c, const sw_fast_ps *fp,
         dudx = ux;
         dvdy = vy2;
         (void)uy; (void)vx2;
-        sw_fast_quad(c, fp, xmin, xmax, ymin, ymax, u[ax], vv[ax], dudx, 0.0f,
-                     0.0f, dvdy, vs[ax]->d0);
+        {
+            float vc[4];
+            if (fp->kind == 6) {
+                /* t0 carries the colour in BGR order -> swap R/B */
+                vc[0] = vs[ax]->t[0][2];
+                vc[1] = vs[ax]->t[0][1];
+                vc[2] = vs[ax]->t[0][0];
+                vc[3] = vs[ax]->t[0][3];
+            } else {
+                memcpy(vc, vs[ax]->d0, sizeof(vc));
+            }
+            sw_fast_quad(c, fp, xmin, xmax, ymin, ymax, u[ax], vv[ax], dudx,
+                         0.0f, 0.0f, dvdy, vc);
+        }
     }
     return 1;
 }
@@ -1576,55 +1617,63 @@ int sw_rast_draw(sw_rast_context *c, int primitive_type, int primitive_count,
     {
         sw_fast_ps fp;
         sw_ps_fast_analyze(c, &fp);
-        if (fp.kind != 0 && primitive_count == 2 &&
-            (primitive_type == 5 || primitive_type == 4)) {
-            const sw_vertex_out *q0, *q1, *q2, *q3;
-            int ok = 0;
-            if (primitive_type == 5) {
-                q0 = indices ? &vo[(int)indices[0]] : &vo[0];
-                q1 = indices ? &vo[(int)indices[1]] : &vo[1];
-                q2 = indices ? &vo[(int)indices[2]] : &vo[2];
-                q3 = indices ? &vo[(int)indices[3]] : &vo[3];
-                ok = 1;
-            } else if (indices != NULL) {
-                q0 = &vo[(int)indices[0]];
-                q1 = &vo[(int)indices[1]];
-                q2 = &vo[(int)indices[2]];
-                q3 = &vo[(int)indices[5]];
-                ok = 1;
+        for (i = 0; i < primitive_count; i++) {
+            int i0, i1, i2;
+            if (primitive_type == 4) {
+                i0 = i * 3; i1 = i * 3 + 1; i2 = i * 3 + 2;
+            } else if (primitive_type == 5) { /* strip */
+                if ((i & 1) == 0) { i0 = i; i1 = i + 1; i2 = i + 2; }
+                else { i0 = i + 1; i1 = i; i2 = i + 2; }
+            } else if (primitive_type == 6) { /* fan */
+                i0 = 0; i1 = i + 1; i2 = i + 2;
             } else {
-                q0 = &vo[0]; q1 = &vo[1]; q2 = &vo[2]; q3 = &vo[5];
-                ok = 1;
+                break;
             }
-            if (ok && sw_try_fast_quad(c, &fp, q0, q1, q2, q3)) {
-                c->stat_triangles += 2;
-                c->stat_fast++;
-                free(vo);
-                return 0;
+            /* preview.104: fast integer quad path for pairs of triangles
+             * (TRIANGLELIST) / strips of quads; falls back per triangle */
+            if (fp.kind != 0 && (i & 1) == 0 && i + 1 < primitive_count &&
+                (primitive_type == 4 || primitive_type == 5)) {
+                int j0, j1, j2;
+                const sw_vertex_out *q6[6];
+                const sw_vertex_out *uq[4];
+                int n6 = 0, nq = 0, k, m;
+                q6[n6++] = indices ? &vo[(int)indices[i0]] : &vo[i0];
+                q6[n6++] = indices ? &vo[(int)indices[i1]] : &vo[i1];
+                q6[n6++] = indices ? &vo[(int)indices[i2]] : &vo[i2];
+                if (primitive_type == 4) {
+                    j0 = (i + 1) * 3;
+                    j1 = (i + 1) * 3 + 1;
+                    j2 = (i + 1) * 3 + 2;
+                } else {
+                    int t = i + 1;
+                    if ((t & 1) == 0) { j0 = t; j1 = t + 1; j2 = t + 2; }
+                    else { j0 = t + 1; j1 = t; j2 = t + 2; }
+                }
+                q6[n6++] = indices ? &vo[(int)indices[j0]] : &vo[j0];
+                q6[n6++] = indices ? &vo[(int)indices[j1]] : &vo[j1];
+                q6[n6++] = indices ? &vo[(int)indices[j2]] : &vo[j2];
+                for (k = 0; k < 6; k++) {
+                    for (m = 0; m < nq; m++) {
+                        if (uq[m] == q6[k]) break;
+                    }
+                    if (m == nq && nq < 4) {
+                        uq[nq++] = q6[k];
+                    }
+                }
+                if (nq == 4 && sw_try_fast_quad(c, &fp, uq[0], uq[1], uq[2],
+                                                uq[3])) {
+                    c->stat_triangles += 2;
+                    c->stat_fast++;
+                    i++;
+                    continue;
+                }
             }
-        }
-    }
-    for (i = 0; i < primitive_count; i++) {
-        int i0, i1, i2;
-        if (primitive_type == 4) {
-            i0 = i * 3; i1 = i * 3 + 1; i2 = i * 3 + 2;
-        } else if (primitive_type == 5) { /* strip */
-            if ((i & 1) == 0) { i0 = i; i1 = i + 1; i2 = i + 2; }
-            else { i0 = i + 1; i1 = i; i2 = i + 2; }
-        } else if (primitive_type == 6) { /* fan */
-            i0 = 0; i1 = i + 1; i2 = i + 2;
-        } else {
-            break;
-        }
-        if (indices != NULL) {
-            int a = base_vertex + (int)indices[i0];
-            int b = base_vertex + (int)indices[i1];
-            int d = base_vertex + (int)indices[i2];
-            (void)a; (void)b; (void)d;
-            sw_raster_triangle(c, &vo[(int)indices[i0]], &vo[(int)indices[i1]],
-                               &vo[(int)indices[i2]], ps_class);
-        } else {
-            sw_raster_triangle(c, &vo[i0], &vo[i1], &vo[i2], ps_class);
+            if (indices != NULL) {
+                sw_raster_triangle(c, &vo[(int)indices[i0]], &vo[(int)indices[i1]],
+                                   &vo[(int)indices[i2]], ps_class);
+            } else {
+                sw_raster_triangle(c, &vo[i0], &vo[i1], &vo[i2], ps_class);
+            }
         }
     }
     free(vo);

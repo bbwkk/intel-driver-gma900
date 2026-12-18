@@ -19,6 +19,21 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.104 (fast-path заработал)**: `sw_ps_fast_analyze` теперь
+  сохраняет `texcoord_idx` из `texld` (DWM шлёт texld по **t1**, t0 — константа)
+  и распознаёт 96B (`texld,mov,mov`), 88B (`texld,mul,mov` с множителем tN →
+  copy), 68B (`4×mov` — `oC0 = t0.bgrw` — solid-цвет из t0 с R/B swap);
+  `sw_try_fast_quad` читает `t[texcoord_idx]`; диапазон пикселей в fast-кваде
+  полуоткрытый (`ceil(xmin)..ceil(xmax)-1`) — смежные квады не двоят края;
+  fast-quad применяется к парам треугольников в TRIANGLELIST (`prim_count`
+  чётный, 4 уникальные вершины) и strip; в лог PS ≤96B добавлен дамп токенов
+  (`PS tokens:`).
+  Результат (Aero, watchdog): **fast>0** — draw#3 fast=91 (140 мс, было 250),
+  draw#4..#8 fast=1 и **0 мс**, **draw#9 (обои 1280×800, ps=2 fast=1):
+  pixels=1 024 000, 110 мс** (было 2090 мс); скриншот aero_screen104b.png —
+  **100.00% ненулевых, zero rows=0, zero cols=0**.  Всё ещё медленно:
+  496B/604B blur (draw#1 172 мс, draw#2 390 мс, draw#10 171 мс — fast=0),
+  сумма кадра ~0.98 с (было ~1.4 с).  Тесты: 254 assertions PASS.
 - **preview.103 (Aero-прогон после возврата темы Windows 7)**: Aero снова
   активен (Composition=1 + рестарт uxsms → DWM рисует: draw#1..10 — окна,
   taskbar, 68/208-prims, ps=0/ps=2).  Тайминги: draw#1 172 мс (204×574),
