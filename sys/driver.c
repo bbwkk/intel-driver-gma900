@@ -385,7 +385,7 @@ void gma900_trace_thread_stop(void)
 
 GMA900_DEVICE *gma900_device;
 
-#define GMA900_STICKY_MAX 48
+#define GMA900_STICKY_MAX 128
 static const char *gma900_sticky_names[GMA900_STICKY_MAX];
 static ULONG gma900_sticky_vals[GMA900_STICKY_MAX];
 static ULONG gma900_sticky_count;

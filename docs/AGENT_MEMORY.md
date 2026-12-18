@@ -19,6 +19,26 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.98 (Flip Present РАБОТАЕТ)**: `tools/flip_test.c` доработан:
+  `D3DKMTSetVidPnSourceOwner(EXCLUSIVE)` перед SetDisplayMode, валидные
+  `ScanLineOrdering=1`, `DisplayOrientation=1`, `Flags.CreateResource=1` →
+  `SetDisplayMode nt=0x0`.  `Present(Flip flags=0x4)` доходит до
+  `DxgkDdiPresent`, но приходит **без DMA-буфера** (`present-dmasize=0`,
+  `present-pk=0`) — наш KMD требовал пакет и возвращал
+  `STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER (0xC01E0001)` (dxgi схлопывает
+  в E_FAIL).  Исправлено: при `Flags.Flip` и `pk==NULL||dmasize==0` — сразу
+  `STATUS_SUCCESS` (sticky `flip-nodma`), флип дальше делает
+  `DxgkDdiSetVidPnSourceAddress` на VSync (sticky `setaddr-flip-cnt`).
+  Также поднят `GMA900_STICKY_MAX` 48→128 (старые sticky-записи не
+  помещались и новые молча терялись!).  Результат: **`Present(Flip
+  flags=0x4) nt=0x00000000`**, `setaddr-flip-cnt=0x1`; `flags=0x104`
+  (RestrictVidPnSource из user-mode) → 0xC000000D.
+  Пробный DWM (Composition=1, рестарт uxsms): **`DwmIsCompositionEnabled=1`**,
+  `gma900umd.log` всего 6 КБ: **9× `Present flags=0x4 flipInt=1 ...
+  hr=0x0`**, `SetDisplayMode hr=0x0`, `CreateDevice=1 / DestroyDevice=0`
+  (цикл уничтожения устройства пропал!), DDI stub=0.
+  После теста Basic возвращён: Composition=0 (HKLM+HKU), uxsms restart,
+  `DwmIsCompositionEnabled=0`.
 - **preview.95 (сырой D3DKMT flip-тест)**: `tools/flip_test.c` (локальные
   структуры WDK x86: D3DKMT_CREATEDEVICE/CREATECONTEXT/CREATEALLOCATION/
   SETDISPLAYMODE/PRESENT; приватные данные 'UMLA' 1280×800 fmt=21) через

@@ -2064,10 +2064,27 @@ NTSTATUS NTAPI DxgkDdiPresent(PVOID hContext, PVOID pArg)
             }
             if (dst_h != 0) need++;
         }
+        /* preview.98: a Flip present comes with no DMA buffer at all
+         * (dmasize == 0, pDmaBuffer == NULL, patch list size 0) - the flip
+         * itself is performed by DxgkDdiSetVidPnSourceAddress at VSync.
+         * Do not ask for a DMA buffer here: that made dxgkrnl return
+         * STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER. */
+        if ((flags & 4u /* Flip */) && (pk == NULL || dmasize == 0)) {
+            gma900_sticky("flip-nodma", dmasize);
+            gma900_sticky("present-ret", STATUS_SUCCESS);
+            return STATUS_SUCCESS;
+        }
         if (pk == NULL || total > dmasize ||
             (plist != NULL && psize < need * 0x18)) {
             /* dxgkrnl flushes the current DMA buffer and calls us again */
             gma900_sticky("present-dma-full", total);
+            gma900_sticky("present-dmasize", dmasize);
+            gma900_sticky("present-psize", psize);
+            gma900_sticky("present-need", need);
+            gma900_sticky("present-flags", flags);
+            gma900_sticky("present-pk", (ULONG)(ULONG_PTR)pk);
+            gma900_sticky("present-alist", (ULONG)(ULONG_PTR)alist);
+            gma900_sticky("present-subcnt", subcnt);
             gma900_sticky("present-ret", STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER);
             return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
         }

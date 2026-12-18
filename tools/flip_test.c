@@ -114,6 +114,13 @@ typedef struct _MY_DESTROYALLOCATION {
     UINT AllocationCount;
 } MY_DESTROYALLOCATION;
 
+typedef struct _MY_SETVIDPNSOURCEOWNER {
+    D3DKMT_HANDLE hDevice;
+    const UINT *pType;
+    const UINT *pVidPnSourceId;
+    UINT VidPnSourceCount;
+} MY_SETVIDPNSOURCEOWNER;
+
 typedef struct _MY_DESTROYCONTEXT { D3DKMT_HANDLE hContext; } MY_DESTROYCONTEXT;
 typedef struct _MY_DESTROYDEVICE { D3DKMT_HANDLE hDevice; } MY_DESTROYDEVICE;
 typedef struct _MY_CLOSEADAPTER { D3DKMT_HANDLE hAdapter; } MY_CLOSEADAPTER;
@@ -138,10 +145,14 @@ int main(void)
     typedef LONG (WINAPI *P_DESTCTX)(const MY_DESTROYCONTEXT *);
     typedef LONG (WINAPI *P_DESTDEV)(const MY_DESTROYDEVICE *);
     typedef LONG (WINAPI *P_CLOSE)(const MY_CLOSEADAPTER *);
+    typedef LONG (WINAPI *P_SETSOWNER)(const MY_SETVIDPNSOURCEOWNER *);
     P_OPEN fnOpen; P_CREATEDEV fnCreateDev; P_CREATECTX fnCreateCtx;
     P_CREATEALLOC fnCreateAlloc; P_SETDM fnSetDm; P_PRESENT fnPresent;
     P_DESTALLOC fnDestAlloc; P_DESTCTX fnDestCtx; P_DESTDEV fnDestDev;
     P_CLOSE fnClose;
+    P_SETSOWNER fnSetOwner;
+    MY_SETVIDPNSOURCEOWNER owner;
+    UINT ownerType, ownerSrc;
     MY_OPENADAPTERFROMHDC oa;
     MY_CREATEDEVICE cd;
     MY_CREATECONTEXT cc;
@@ -175,6 +186,7 @@ int main(void)
     FIND("D3DKMTDestroyContext", fnDestCtx, P_DESTCTX);
     FIND("D3DKMTDestroyDevice", fnDestDev, P_DESTDEV);
     FIND("D3DKMTCloseAdapter", fnClose, P_CLOSE);
+    FIND("D3DKMTSetVidPnSourceOwner", fnSetOwner, P_SETSOWNER);
     if (!fnOpen || !fnCreateDev || !fnCreateCtx || !fnCreateAlloc ||
         !fnSetDm || !fnPresent) {
         return 2;
@@ -231,6 +243,7 @@ int main(void)
         ca.hDevice = cd.hDevice;
         ca.NumAllocations = 1;
         ca.pAllocationInfo2 = &ai;
+        ca.Flags = 1; /* CreateResource -> hResource != 0 */
         nt = fnCreateAlloc(&ca);
         printf("CreateAllocation[%d] nt=0x%08lx hAlloc=%x hRes=%x\n", i,
                (unsigned long)nt, (unsigned)ai.hAllocation,
@@ -239,29 +252,58 @@ int main(void)
         hAlloc[i] = ai.hAllocation;
     }
 
+    /* exclusive ownership of the vidpn source */
+    ownerType = 2; /* D3DKMT_VIDPNSOURCEOWNER_EXCLUSIVE */
+    ownerSrc = oa.VidPnSourceId;
+    memset(&owner, 0, sizeof(owner));
+    owner.hDevice = cd.hDevice;
+    owner.pType = &ownerType;
+    owner.pVidPnSourceId = &ownerSrc;
+    owner.VidPnSourceCount = 1;
+    nt = fnSetOwner ? fnSetOwner(&owner) : -1;
+    printf("SetVidPnSourceOwner(EXCLUSIVE) nt=0x%08lx\n", (unsigned long)nt);
+    if (nt != 0 && fnSetOwner) {
+        ownerType = 1; /* SHARED */
+        memset(&owner, 0, sizeof(owner));
+        owner.hDevice = cd.hDevice;
+        owner.pType = &ownerType;
+        owner.pVidPnSourceId = &ownerSrc;
+        owner.VidPnSourceCount = 1;
+        nt = fnSetOwner(&owner);
+        printf("SetVidPnSourceOwner(SHARED) nt=0x%08lx\n", (unsigned long)nt);
+    }
+
     memset(&sdm, 0, sizeof(sdm));
     sdm.hDevice = cd.hDevice;
     sdm.hPrimaryAllocation = hAlloc[0];
+    sdm.ScanLineOrdering = 1;  /* D3DDDI_SCANLINEORDERING_PROGRESSIVE */
+    sdm.DisplayOrientation = 1; /* D3DDDI_ROTATION_IDENTITY */
     nt = fnSetDm(&sdm);
-    printf("SetDisplayMode nt=0x%08lx hPrimary=%x\n", (unsigned long)nt,
-           (unsigned)hAlloc[0]);
+    printf("SetDisplayMode nt=0x%08lx hPrimary=%x scan=%u rot=%u\n",
+           (unsigned long)nt, (unsigned)hAlloc[0],
+           (unsigned)sdm.ScanLineOrdering, (unsigned)sdm.DisplayOrientation);
 
-    memset(&pres, 0, sizeof(pres));
-    pres.hContext = cc.hContext;
-    pres.hWindow = NULL;
-    pres.VidPnSourceId = oa.VidPnSourceId;
-    pres.hSource = hAlloc[1];
-    pres.hDestination = 0;
-    pres.DstRect.left = 0; pres.DstRect.top = 0;
-    pres.DstRect.right = FLIP_TEST_W; pres.DstRect.bottom = FLIP_TEST_H;
-    pres.SrcRect.left = 0; pres.SrcRect.top = 0;
-    pres.SrcRect.right = FLIP_TEST_W; pres.SrcRect.bottom = FLIP_TEST_H;
-    pres.FlipInterval = 1; /* D3DDDI_FLIPINTERVAL_ONE */
-    pres.Flags = 0x4 | 0x100; /* Flip | RestrictVidPnSource */
-    nt = fnPresent(&pres);
-    printf("Present(Flip) nt=0x%08lx hSource=%x\n", (unsigned long)nt,
-           (unsigned)pres.hSource);
+    for (i = 0; i < 2; i++) {
+        memset(&pres, 0, sizeof(pres));
+        pres.hContext = cc.hContext;
+        pres.hWindow = NULL;
+        pres.VidPnSourceId = oa.VidPnSourceId;
+        pres.hSource = hAlloc[1];
+        pres.hDestination = 0;
+        pres.FlipInterval = 1; /* D3DDDI_FLIPINTERVAL_ONE */
+        pres.Flags = (i == 0) ? 0x4u : 0x104u; /* Flip, Flip|RestrictVidPnSource */
+        nt = fnPresent(&pres);
+        printf("Present(Flip flags=0x%x) nt=0x%08lx hSource=%x\n",
+               (unsigned)pres.Flags, (unsigned long)nt, (unsigned)pres.hSource);
+    }
 
+    if (fnSetOwner) {
+        memset(&owner, 0, sizeof(owner));
+        owner.hDevice = cd.hDevice;
+        owner.VidPnSourceCount = 0;
+        nt = fnSetOwner(&owner);
+        printf("SetVidPnSourceOwner(release) nt=0x%08lx\n", (unsigned long)nt);
+    }
     if (fnDestAlloc) {
         for (i = 0; i < 2; i++) {
             D3DKMT_HANDLE a = hAlloc[i];
