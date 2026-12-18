@@ -26,6 +26,10 @@ int main(int argc, char **argv)
         printf("usage: run_in_session.exe <session> \"<cmdline>\"\n");
         return 2;
     }
+    {
+        FILE *lf = fopen("C:\\Users\\Public\\ris_log.txt", "a");
+        if (lf) { fprintf(lf, "start sid=%s cmd=[%s]\n", argv[1], argv[2]); fclose(lf); }
+    }
     sid = (DWORD)atoi(argv[1]);
     if (!WTSQueryUserToken(sid, &tok)) {
         printf("WTSQueryUserToken(%lu) err=%lu\n", (unsigned long)sid,
@@ -52,6 +56,11 @@ int main(int argc, char **argv)
     ok = CreateProcessAsUserW(dup, NULL, cmdline, NULL, NULL, FALSE,
                               CREATE_NEW_CONSOLE | CREATE_UNICODE_ENVIRONMENT,
                               env, NULL, &si, &pi);
+    {
+        FILE *lf = fopen("C:\\Users\\Public\\ris_log.txt", "a");
+        if (lf) { fprintf(lf, "CreateProcessAsUser ok=%d err=%lu\n", (int)ok,
+                          (unsigned long)GetLastError()); fclose(lf); }
+    }
     if (!ok) {
         printf("CreateProcessAsUser err=%lu\n", (unsigned long)GetLastError());
         return 1;

@@ -19,6 +19,17 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.86 (Stage 3A, девятый шаг)**: PrimitiveMiscCaps = **0x00022CF2**
+  (литерал 0x2000, который проверяет d3d9 0x7541bf71, + 0x20000, без 0x4).
+  ВАЖНО: `C:\Users\Public\s1_run.cmd`-раннер (session.bat на десктопе acer)
+  запускает команды **от SYSTEM в Session 1** (`whoami` = nt authority\system,
+  `USERNAME=ACER-PC$`), поэтому в нём Direct3DCreate9Ex = 0x8876086A даже с
+  preview.85 (проверено) — для проверки UMD/D3D9Ex нужен запуск от ACER
+  (ручной запуск d3d9_test.exe с десктопа работал 19:10: hr=0, GetDeviceCaps
+  0x8876086A, но это было ДО 0x2000). `tools/run_in_session.exe` (WTSQueryUserToken)
+  по-прежнему вешает HTTP-агент 8765 (ребут через 8766 спасает).
+  Diagnostic: d3d9_test печатает GetAdapterDisplayModeEx / mode counts /
+  D3DKMTGetDisplayModeList; kmt_test — то же отдельно.
 - **preview.85 (Stage 3A, восьмой шаг)**: в D3DCAPS9 добавлен
   `D3DPMISCCAPS_SEPARATEALPHABLEND (0x2000)` → PrimitiveMiscCaps = `0x00002CF2`
   (бит 0x4 не ставить: d3d9-валидатор 0x7541bfbf его запрещает). Причина:

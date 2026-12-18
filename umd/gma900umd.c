@@ -757,14 +757,10 @@ static HRESULT APIENTRY umd_GetCaps(HANDLE hAdapter, D3DDDIARG_GETCAPS *p)
                                           * CANBLTSYSTONONLOCAL */
             caps->DevCaps2 = D3DDEVCAPS2_CAN_STRETCHRECT_FROM_TEXTURES |
                              D3DDEVCAPS2_STREAMOFFSET;
-            caps->PrimitiveMiscCaps = D3DPMISCCAPS_MASKZ |
-                                      D3DPMISCCAPS_CULLNONE |
-                                      D3DPMISCCAPS_CULLCW |
-                                      D3DPMISCCAPS_CULLCCW |
-                                      D3DPMISCCAPS_COLORWRITEENABLE |
-                                      D3DPMISCCAPS_TSSARGTEMP |
-                                      D3DPMISCCAPS_BLENDOP |
-                                      D3DPMISCCAPS_SEPARATEALPHABLEND;
+            /* preview.86: d3d9 validator 0x7541bf71 tests bit 0x2000
+             * (and 0x20000 is the D3D9 separate-alpha-blend flag); bit 4
+             * must stay clear (0x7541bfbf forbids it). */
+            caps->PrimitiveMiscCaps = 0x00022CF2u;
             caps->RasterCaps = D3DPRASTERCAPS_DITHER | D3DPRASTERCAPS_ZTEST |
                                D3DPRASTERCAPS_SCISSORTEST;
             caps->SrcBlendCaps = blend;
