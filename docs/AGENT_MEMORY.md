@@ -19,6 +19,28 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.101 (Lock range/area/box + диагностика вершин)**: `umd_Lock`
+  теперь учитывает RangeValid (Range.Offset), AreaValid (Area.top/left*bpp),
+  BoxValid (Box.Top/Left*bpp) и логирует первые 10 Lock (hRes/flags/range/
+  area/data).  SetStreamSource сбрасывает `stream_um_base[s]`.  Лог при
+  draw#1..#3: `decl[i] st/off/type/usage/uidx`, `stream[0..3] res/off/stride/
+  ptr`, первые 12 float из `streams[0].base + vstart*stride`, и для tris==0
+  `vtxN oPos/t0/in0/in1`.  `ps_classify` распознаёт паттерн `texld, mov, mov`
+  → **`ps=2` для draw#1 ДОСТИГНУТ**.
+  Результат preview.101 (Aero, watchdog): decl DWM — 4 элемента:
+  `usage=5 uidx=0 type=2(FLOAT3) off=0`, `uidx=1 type=8(UBYTE4N) off=12`,
+  `uidx=2 type=1(FLOAT2) off=16`, `uidx=3 type=1(FLOAT2) off=24`,
+  stride=32, stream[0].res=72172400; **`vb0` (первые 12 float из буфера) —
+  ВСЕ НУЛИ** → вершины из VB не приходят (при том, что Lock#2..6 flags=0x84
+  (NoOverwrite|NotifyOnly) возвращают base 03CA0000).  `stats: pixels=0
+  tris=0`, Lock-диагностика: Lock#1 flags=0x80 (NotifyOnly), Lock#2..6
+  flags=0x84; RangeValid/AreaValid в этом прогоне не встречались.
+  Причина нулевого VB — следующий шаг (куда DWM реально пишет вершины:
+  возможно, LockCb в нашем umd_lock_alloc с LockEntire=1 возвращает другой
+  VA, либо данные в system memory приходят через другой аллокационный путь).
+  В System Event Log свежих BugCheck (1001/41/4101) не видно; Minidump —
+  только старые от 17.12.  Недоступность ноутбука после Aero — вероятно
+  сетевой сбой/зависание, без нового дампа.
 - **preview.100 (SM2.0 исправления)**: длина инструкции теперь
   `1 + param_count` (comment — `1 + ((tok>>16)&0x7FFF)`), dcl-пара order
   usage→dst, texld project/bias из бит 16..17 токена опкода, `ps_classify`

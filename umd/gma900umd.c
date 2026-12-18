@@ -324,6 +324,7 @@ static HRESULT APIENTRY umd_SetStreamSource(HANDLE h,
     }
     if (p->Stream < 16) {
         d->streams[p->Stream] = umd_res_find(p->hVertexBuffer);
+        d->stream_um_base[p->Stream] = NULL;
         d->stream_offset[p->Stream] = p->Offset;
         d->stream_stride[p->Stream] = p->Stride;
     }
@@ -559,6 +560,8 @@ static HRESULT APIENTRY umd_DrawIndexedPrimitive2(HANDLE h, CONST D3DDDIARG_DRAW
                          (int)(p->StartIndexOffset / istride),
                          (int)(p->BaseVertexOffset / (INT)stride0));
 }
+
+static UINT umd_bpp_of(ULONG fmt);
 
 #define UMD_DEVICE_MAGIC 0x44554D47u /* 'GMUD' */
 
@@ -956,13 +959,39 @@ static HRESULT umd_draw_core(UMD_DEVICE *d, int ptype, int pcount,
         umd_log("  stats: pixels=%lu tris=%lu",
                 (unsigned long)ctx.stat_pixels,
                 (unsigned long)ctx.stat_triangles);
+        if (d->draw_count <= 3) {
+            int dbg, el, st;
+            for (el = 0; el < ctx.element_count && el < 8; el++) {
+                umd_log("  decl[%d] st=%d off=%u type=%u usage=%u uidx=%u",
+                        el, ctx.elements[el].stream, ctx.elements[el].offset,
+                        ctx.elements[el].type, ctx.elements[el].usage,
+                        ctx.elements[el].usage_index);
+            }
+            for (st = 0; st < 4; st++) {
+                umd_log("  stream[%d] res=%p off=%u stride=%u ptr=%p",
+                        st, (void *)d->streams[st],
+                        (unsigned)d->stream_offset[st],
+                        (unsigned)d->stream_stride[st],
+                        (void *)ctx.streams[st].base);
+            }
+            if (ctx.streams[0].base != NULL) {
+                const float *f = (const float *)(ctx.streams[0].base +
+                                                 (size_t)base_vertex *
+                                                 (size_t)ctx.streams[0].stride);
+                umd_log("  vb0: %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f",
+                        f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7],
+                        f[8], f[9], f[10], f[11]);
+            }
+        }
         if (ctx.stat_triangles == 0) {
             int dbg;
             for (dbg = 0; dbg < 3; dbg++) {
-                float pos[4], t0[4];
-                sw_rast_debug_vertex(&ctx, base_vertex + dbg, pos, t0);
-                umd_log("  vtx%d oPos=%.3f,%.3f,%.3f,%.3f t0=%.3f,%.3f",
-                        dbg, pos[0], pos[1], pos[2], pos[3], t0[0], t0[1]);
+                float pos[4], t0[4], vin[4][4];
+                sw_rast_debug_vertex(&ctx, base_vertex + dbg, pos, t0, vin);
+                umd_log("  vtx%d oPos=%.3f,%.3f,%.3f,%.3f t0=%.3f,%.3f in0=%.3f,%.3f,%.3f,%.3f in1=%.3f,%.3f,%.3f,%.3f",
+                        dbg, pos[0], pos[1], pos[2], pos[3], t0[0], t0[1],
+                        vin[0][0], vin[0][1], vin[0][2], vin[0][3],
+                        vin[1][0], vin[1][1], vin[1][2], vin[1][3]);
             }
         }
     } else if ((d->draw_count % 300u) == 0u || dt > 100u) {
@@ -1015,9 +1044,35 @@ static HRESULT APIENTRY umd_Lock(HANDLE h, D3DDDIARG_LOCK *p)
                 (void *)p->hResource);
         return E_FAIL;
     }
+    {
+        /* preview.101: the runtime locks sub-ranges of ring vertex buffers
+         * and sub-rects of textures - honour Range/Area/Box offsets */
+        UINT bpp = umd_bpp_of(r->Format);
+        if (p->Flags.RangeValid) {
+            data = (BYTE *)data + p->Range.Offset;
+        } else if (p->Flags.AreaValid) {
+            data = (BYTE *)data + (SIZE_T)p->Area.top * (SIZE_T)r->Pitch +
+                   (SIZE_T)p->Area.left * (SIZE_T)bpp;
+        } else if (p->Flags.BoxValid) {
+            data = (BYTE *)data + (SIZE_T)p->Box.Top * (SIZE_T)r->Pitch +
+                   (SIZE_T)p->Box.Left * (SIZE_T)bpp;
+        }
+    }
     p->pSurfData = data;
     p->Pitch = r->Pitch;
     p->SlicePitch = r->Pitch * r->Height;
+    {
+        static ULONG lock_logged;
+        if (lock_logged < 10) {
+            lock_logged++;
+            umd_log("Lock#%lu hRes=%p flags=0x%x range=%u,%u area=%ld,%ld,%ld,%ld data=%p",
+                    (unsigned long)lock_logged, (void *)p->hResource,
+                    (unsigned)p->Flags.Value, (unsigned)p->Range.Offset,
+                    (unsigned)p->Range.Size, (long)p->Area.left,
+                    (long)p->Area.top, (long)p->Area.right, (long)p->Area.bottom,
+                    data);
+        }
+    }
     return S_OK;
 }
 

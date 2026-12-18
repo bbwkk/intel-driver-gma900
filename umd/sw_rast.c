@@ -910,6 +910,11 @@ int sw_rast_ps_classify(const uint32_t *code, int len)
         dst_type[1] == RT_COLOROUT) {
         return SW_PS_TEX;
     }
+    if (cnt == 3 && ops[0] == OP_TEX && ops[1] == OP_MOV &&
+        ops[2] == OP_MOV && dst_type[2] == RT_COLOROUT) {
+        /* DWM wallpaper shader: def, dcl, dcl, texld, mov, mov */
+        return SW_PS_TEX;
+    }
     if (cnt == 3 && ops[0] == OP_TEX && ops[1] == OP_MUL &&
         src_type[1] == RT_CONST && ops[2] == OP_MOV &&
         dst_type[2] == RT_COLOROUT) {
@@ -1073,49 +1078,51 @@ static void sw_raster_triangle(sw_rast_context *c, const sw_vertex_out *va,
 /* ------------------------------------------------------------------ */
 /* vertex shading + draw                                               */
 /* ------------------------------------------------------------------ */
+static void sw_fetch_vs_inputs(const sw_rast_context *c, int vtx,
+                               sw_shader_state *st)
+{
+    const uint32_t *code = c->vs_code;
+    int len = c->vs_len, pc = 0;
+    if (code != NULL && len > 0 &&
+        ((code[0] & 0xFFFF0000u) == 0xFFFE0000u ||
+         (code[0] & 0xFFFF0000u) == 0xFFFF0000u)) {
+        pc = 1;
+    }
+    while (code != NULL && pc < len) {
+        uint32_t tok = code[pc];
+        int op = sw_op(tok);
+        int n = sw_len(tok);
+        if (op == OP_END) break;
+        if (op == OP_DCL && sw_param_count(tok) >= 2) {
+            /* code[pc+1] = usage token, code[pc+2] = destination token */
+            uint32_t usage_tok = code[pc + 1];
+            uint32_t dst_tok = code[pc + 2];
+            int reg = sw_regnum(dst_tok);
+            int regtype = sw_regtype(dst_tok);
+            int usage = (int)(usage_tok & 0x1Fu);
+            int usageindex = (int)((usage_tok >> 16) & 0xFu);
+            int k;
+            if (regtype == 1 /* D3DSPR_INPUT */ && reg >= 0 && reg < 16) {
+                for (k = 0; k < c->element_count; k++) {
+                    const sw_rast_element *el = &c->elements[k];
+                    if (el->usage == usage && el->usage_index == usageindex) {
+                        sw_read_element(c, el, vtx, st->v[reg]);
+                        break;
+                    }
+                }
+            }
+        }
+        pc += n;
+    }
+}
+
 static void sw_shade_vertex(sw_rast_context *c, int vtx,
                             sw_vertex_out *out)
 {
     sw_shader_state st;
     int i;
     memset(&st, 0, sizeof(st));
-    /* fetch vertex attributes according to the VS dcl instructions:
-     * run the dcl part of the shader first to map vN */
-    {
-        const uint32_t *code = c->vs_code;
-        int len = c->vs_len, pc = 0;
-        if (code != NULL && len > 0 &&
-            ((code[0] & 0xFFFF0000u) == 0xFFFE0000u ||
-             (code[0] & 0xFFFF0000u) == 0xFFFF0000u)) {
-            pc = 1;
-        }
-        while (code != NULL && pc < len) {
-            uint32_t tok = code[pc];
-            int op = sw_op(tok);
-            int n = sw_len(tok);
-            if (op == OP_END) break;
-            if (op == OP_DCL && sw_param_count(tok) >= 2) {
-                /* code[pc+1] = usage token, code[pc+2] = destination token */
-                uint32_t usage_tok = code[pc + 1];
-                uint32_t dst_tok = code[pc + 2];
-                int reg = sw_regnum(dst_tok);
-                int regtype = sw_regtype(dst_tok);
-                int usage = (int)(usage_tok & 0x1Fu);
-                int usageindex = (int)((usage_tok >> 16) & 0xFu);
-                int k;
-                if (regtype == 1 /* D3DSPR_INPUT */ && reg >= 0 && reg < 16) {
-                    for (k = 0; k < c->element_count; k++) {
-                        const sw_rast_element *el = &c->elements[k];
-                        if (el->usage == usage && el->usage_index == usageindex) {
-                            sw_read_element(c, el, vtx, st.v[reg]);
-                            break;
-                        }
-                    }
-                }
-            }
-            pc += n;
-        }
-    }
+    sw_fetch_vs_inputs(c, vtx, &st);
     if (sw_exec_shader(c, &st, 0) != 0) {
         memset(out, 0, sizeof(*out));
         return;
@@ -1138,9 +1145,10 @@ static void sw_shade_vertex(sw_rast_context *c, int vtx,
 }
 
 int sw_rast_debug_vertex(const sw_rast_context *c, int vtx, float pos[4],
-                         float t0[4])
+                         float t0[4], float vin[4][4])
 {
     sw_vertex_out vo;
+    sw_shader_state st;
     if (c == NULL) {
         return -1;
     }
@@ -1148,6 +1156,14 @@ int sw_rast_debug_vertex(const sw_rast_context *c, int vtx, float pos[4],
     sw_shade_vertex((sw_rast_context *)c, vtx, &vo);
     memcpy(pos, vo.pos, sizeof(vo.pos));
     memcpy(t0, vo.t[0], sizeof(vo.t[0]));
+    if (vin != NULL) {
+        int k;
+        memset(&st, 0, sizeof(st));
+        sw_fetch_vs_inputs(c, vtx, &st);
+        for (k = 0; k < 4; k++) {
+            memcpy(vin[k], st.v[k], sizeof(vin[k]));
+        }
+    }
     return 0;
 }
 

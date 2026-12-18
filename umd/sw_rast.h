@@ -85,7 +85,7 @@ int sw_rast_format_opcodes(const uint32_t *code, int len, char *buf, int cap);
 
 /* Transforms one vertex and returns its clip position and t0 (diagnostics). */
 int sw_rast_debug_vertex(const sw_rast_context *c, int vtx, float pos[4],
-                         float t0[4]);
+                         float t0[4], float vin[4][4]);
 
 /* Fast-path classification of a pixel shader program (for stats/tests). */
 enum {
