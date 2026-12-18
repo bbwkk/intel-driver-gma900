@@ -19,6 +19,7 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **v0.1.0 ОПУБЛИКОВАН**: GitHub Release → https://github.com/bbwkk/intel-driver-gma900/releases/tag/v0.1.0 (prerelease, tag v0.1.0 = commit 81c13d4), ассеты: gma900-wddm-v0.1.0-win7-x86.zip (183 997 байт, sha256 9325ddef1c27cae8dcad3f0412f25ba6c87777b93b0da2e7fb81839902e656c3) и SHA256SUMS (769 байт). `gh` на хосте агента не установлен — релиз создан через GitHub REST API (POST /releases + upload assets) на Python urllib с PAT пользователя.
 - **v0.1.0 финал**: install.bat/uninstall.bat переписаны (без Stage 1/code 10
   и без collect-logs/gma900-bind; signed: cert+testsigning+pnputil -i -a,
   unsigned: инструкция Device Manager + devmgmt.msc; uninstall удаляет
