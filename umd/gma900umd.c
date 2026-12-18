@@ -674,18 +674,26 @@ static HRESULT APIENTRY umd_GetCaps(HANDLE hAdapter, D3DDDIARG_GETCAPS *p)
         }
         return E_INVALIDARG;
     case D3DDDICAPS_GETFORMATDATA: {
-        static const FORMATOP ops[] = {
+        /* preview.81: WDK 7.1 passes pInfo == NULL and pData pointing at
+         * the whole array of count FORMATOP structures. */
+        static const FORMATOP ops[5] = {
             { D3DDDIFMT_X8R8G8B8, FORMATOP_DISPLAYMODE |
+                  FORMATOP_3DACCELERATION |
+                  FORMATOP_SAME_FORMAT_UP_TO_ALPHA_RENDERTARGET |
                   FORMATOP_OFFSCREEN_RENDERTARGET |
                   FORMATOP_SAME_FORMAT_RENDERTARGET | FORMATOP_TEXTURE |
                   FORMATOP_CONVERT_TO_ARGB | FORMATOP_OFFSCREENPLAIN |
                   FORMATOP_SRGBREAD | FORMATOP_SRGBWRITE, 0, 0, 0 },
             { D3DDDIFMT_A8R8G8B8, FORMATOP_DISPLAYMODE |
+                  FORMATOP_3DACCELERATION |
+                  FORMATOP_SAME_FORMAT_UP_TO_ALPHA_RENDERTARGET |
                   FORMATOP_OFFSCREEN_RENDERTARGET |
                   FORMATOP_SAME_FORMAT_RENDERTARGET | FORMATOP_TEXTURE |
                   FORMATOP_CONVERT_TO_ARGB | FORMATOP_OFFSCREENPLAIN |
                   FORMATOP_SRGBREAD | FORMATOP_SRGBWRITE, 0, 0, 0 },
             { D3DDDIFMT_R5G6B5, FORMATOP_DISPLAYMODE |
+                  FORMATOP_3DACCELERATION |
+                  FORMATOP_SAME_FORMAT_UP_TO_ALPHA_RENDERTARGET |
                   FORMATOP_OFFSCREEN_RENDERTARGET |
                   FORMATOP_SAME_FORMAT_RENDERTARGET | FORMATOP_TEXTURE |
                   FORMATOP_CONVERT_TO_ARGB | FORMATOP_OFFSCREENPLAIN, 0, 0, 0 },
@@ -694,14 +702,19 @@ static HRESULT APIENTRY umd_GetCaps(HANDLE hAdapter, D3DDDIARG_GETCAPS *p)
             { D3DDDIFMT_D16, FORMATOP_ZSTENCIL |
                   FORMATOP_ZSTENCIL_WITH_ARBITRARY_COLOR_DEPTH, 0, 0, 0 },
         };
-        const UINT *index = (const UINT *)p->pInfo;
-        if (p->pData == NULL || p->DataSize < sizeof(FORMATOP) ||
-            index == NULL || *index >= 5) {
+        if (p->pData == NULL || p->DataSize < sizeof(ops)) {
             return E_INVALIDARG;
         }
-        *(FORMATOP *)p->pData = ops[*index];
+        memcpy(p->pData, ops, sizeof(ops));
         return S_OK;
     }
+    case D3DDDICAPS_GETGAMMARAMPCAPS:
+        if (p->pData != NULL && p->DataSize >= sizeof(DDIGAMMACAPS)) {
+            DDIGAMMACAPS *g = (DDIGAMMACAPS *)p->pData;
+            g->GammaCaps = 0;
+            return S_OK;
+        }
+        return E_INVALIDARG;
     case D3DDDICAPS_GETD3DQUERYCOUNT:
         if (p->pData != NULL && p->DataSize >= sizeof(UINT)) {
             *(UINT *)p->pData = 0;

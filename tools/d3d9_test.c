@@ -6,7 +6,24 @@
 #include <windows.h>
 #include <d3d9.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <string.h>
+
+static FILE *g_out;
+
+static void put(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    if (g_out != NULL) {
+        vfprintf(g_out, fmt, ap);
+        fflush(g_out);
+    }
+    va_end(ap);
+    va_start(ap, fmt);
+    vprintf(fmt, ap);
+    va_end(ap);
+}
 
 int main(int argc, char **argv)
 {
@@ -18,40 +35,58 @@ int main(int argc, char **argv)
     HRESULT hr;
     int secs = 3;
     int i;
+    HWND hwnd;
+    MSG msg;
 
     if (argc > 1) {
         secs = atoi(argv[1]);
         if (secs < 1) secs = 1;
     }
+    g_out = fopen("C:\\Users\\Public\\d3d9test.txt", "a");
+    put("== d3d9_test start ==\n");
     hr = Direct3DCreate9Ex(D3D_SDK_VERSION, &d3d);
-    printf("Direct3DCreate9Ex hr=0x%08lx d3d=%p\n", (unsigned long)hr, (void *)d3d);
+    put("Direct3DCreate9Ex hr=0x%08lx d3d=%p\n", (unsigned long)hr, (void *)d3d);
     if (FAILED(hr) || d3d == NULL) {
         return 1;
     }
     memset(&id, 0, sizeof(id));
     hr = IDirect3D9Ex_GetAdapterIdentifier(d3d, D3DADAPTER_DEFAULT, 0, &id);
-    printf("GetAdapterIdentifier hr=0x%08lx desc='%s' driver='%s'\n",
+    put("GetAdapterIdentifier hr=0x%08lx desc='%s' driver='%s'\n",
            (unsigned long)hr, id.Description, id.Driver);
     memset(&caps, 0, sizeof(caps));
     hr = IDirect3D9Ex_GetDeviceCaps(d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, &caps);
-    printf("GetDeviceCaps hr=0x%08lx PS=0x%lx VS=0x%lx MaxTex=%lux%lu\n",
+    put("GetDeviceCaps hr=0x%08lx PS=0x%lx VS=0x%lx MaxTex=%lux%lu\n",
            (unsigned long)hr, (unsigned long)caps.PixelShaderVersion,
            (unsigned long)caps.VertexShaderVersion,
            (unsigned long)caps.MaxTextureWidth,
            (unsigned long)caps.MaxTextureHeight);
+    hwnd = CreateWindowA("STATIC", "GMA900 D3D9Ex",
+                         WS_OVERLAPPEDWINDOW | WS_VISIBLE, 100, 100, 640, 480,
+                         NULL, NULL, NULL, NULL);
+    put("hwnd=%p\n", (void *)hwnd);
+    if (hwnd == NULL) {
+        put("CreateWindowA failed err=%lu\n", (unsigned long)GetLastError());
+        IDirect3D9Ex_Release(d3d);
+        return 3;
+    }
+    while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
+        TranslateMessage(&msg);
+        DispatchMessageA(&msg);
+    }
     memset(&pp, 0, sizeof(pp));
-    pp.BackBufferWidth = 640;
-    pp.BackBufferHeight = 480;
-    pp.BackBufferFormat = D3DFMT_A8R8G8B8;
+    pp.BackBufferWidth = 0;
+    pp.BackBufferHeight = 0;
+    pp.BackBufferFormat = D3DFMT_UNKNOWN;
     pp.BackBufferCount = 1;
     pp.SwapEffect = D3DSWAPEFFECT_DISCARD;
-    pp.hDeviceWindow = GetDesktopWindow();
+    pp.hDeviceWindow = hwnd;
     pp.Windowed = TRUE;
+    pp.PresentationInterval = D3DPRESENT_INTERVAL_ONE;
     hr = IDirect3D9Ex_CreateDeviceEx(d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL,
-                                     GetDesktopWindow(),
+                                     hwnd,
                                      D3DCREATE_HARDWARE_VERTEXPROCESSING, &pp,
                                      NULL, &dev);
-    printf("CreateDeviceEx hr=0x%08lx dev=%p\n", (unsigned long)hr, (void *)dev);
+    put("CreateDeviceEx hr=0x%08lx dev=%p\n", (unsigned long)hr, (void *)dev);
     if (FAILED(hr) || dev == NULL) {
         IDirect3D9Ex_Release(d3d);
         return 2;
@@ -62,15 +97,19 @@ int main(int argc, char **argv)
         hr = IDirect3DDevice9Ex_Clear(dev, 0, NULL, D3DCLEAR_TARGET, c,
                                       1.0f, 0);
         if (i == 0) {
-            printf("Clear hr=0x%08lx\n", (unsigned long)hr);
+            put("Clear hr=0x%08lx\n", (unsigned long)hr);
         }
         hr = IDirect3DDevice9Ex_PresentEx(dev, NULL, NULL, NULL, NULL, 0);
         if (i == 0) {
-            printf("PresentEx hr=0x%08lx\n", (unsigned long)hr);
+            put("PresentEx hr=0x%08lx\n", (unsigned long)hr);
         }
         Sleep(100);
+        while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageA(&msg);
+        }
     }
-    printf("done %d presents\n", i);
+    put("done %d presents\n", i);
     IDirect3DDevice9Ex_Release(dev);
     IDirect3D9Ex_Release(d3d);
     return 0;

@@ -19,6 +19,16 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.81 (Stage 3A, четвёртый шаг UMD)**: `D3DDDICAPS_GETFORMATDATA` теперь
+  копирует **весь массив** 5 `FORMATOP` (pInfo == NULL, DataSize=100 — WDK 7.1),
+  к цветным форматам добавлены `FORMATOP_3DACCELERATION (0x800)` и
+  `FORMATOP_SAME_FORMAT_UP_TO_ALPHA_RENDERTARGET (0x100)`; `GETGAMMARAMPCAPS (34)`
+  → `DDIGAMMACAPS{0}` + S_OK. `d3d9_test.c`: реальное видимое окно STATIC
+  + PeekMessage, вывод дублируется в `C:\Users\Public\d3d9test.txt`.
+  До этого (preview.80, запуск пользователем в Session 1): `Direct3DCreate9Ex`
+  **S_OK**, `GetAdapterIdentifier` = `gma900umd.dll`; `GetDeviceCaps` давал
+  0x8876086A из-за GETFORMATDATA→E_INVALIDARG и отсутствия 3DACCELERATION,
+  `CreateDeviceEx` 0x8876086C (GetDesktopWindow вместо окна).
 - **preview.80 (Stage 3A, третий шаг UMD)**: D3DDDICAPS_GETFORMATCOUNT/DATA
   (5 форматов: X8R8G8B8, A8R8G8B8, R5G6B5, D24S8, D16 с FORMATOP_*),
   полный D3DCAPS9 (DevCaps/DevCaps2/PrimitiveMiscCaps/RasterCaps/
