@@ -975,9 +975,10 @@ static HRESULT umd_draw_core(UMD_DEVICE *d, int ptype, int pcount,
                 (long)ctx.sc_bottom, (unsigned)ctx.blend_enable,
                 (unsigned)ctx.src_blend, (unsigned)ctx.dest_blend,
                 (unsigned long)dt);
-        umd_log("  stats: pixels=%lu tris=%lu",
+        umd_log("  stats: pixels=%lu tris=%lu fast=%lu",
                 (unsigned long)ctx.stat_pixels,
-                (unsigned long)ctx.stat_triangles);
+                (unsigned long)ctx.stat_triangles,
+                (unsigned long)ctx.stat_fast);
         if (d->draw_count <= 3) {
             int dbg, el, st;
             for (el = 0; el < ctx.element_count && el < 8; el++) {

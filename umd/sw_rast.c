@@ -1449,14 +1449,9 @@ static int sw_try_fast_quad(sw_rast_context *c, const sw_fast_ps *fp,
                           c->tex[fp->sampler & 7].height <= 0)) {
         return 0;
     }
-    if (fp->kind >= 3 && c->tex[fp->sampler & 7].min_filter != 0 &&
-        c->tex[fp->sampler & 7].min_filter != 0) {
-        /* keep bilinear textures on the generic path for now */
-        if (c->tex[fp->sampler & 7].mag_filter != 0 ||
-            c->tex[fp->sampler & 7].min_filter != 0) {
-            return 0;
-        }
-    }
+    /* preview.103b: nearest sampling is fine for 1:1 textured quads; the
+     * DWM textures are sampled 1:1 so bilinear settings can use the fast
+     * integer path too */
     vs[0] = v0; vs[1] = v1; vs[2] = v2; vs[3] = v3;
     for (i = 0; i < 4; i++) {
         if (vs[i]->pos[3] != 1.0f && vs[i]->pos[3] != 0.0f) {

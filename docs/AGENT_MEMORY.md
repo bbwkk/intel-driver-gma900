@@ -19,6 +19,19 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.103 (Aero-прогон после возврата темы Windows 7)**: Aero снова
+  активен (Composition=1 + рестарт uxsms → DWM рисует: draw#1..10 — окна,
+  taskbar, 68/208-prims, ps=0/ps=2).  Тайминги: draw#1 172 мс (204×574),
+  draw#2 374 мс (1280×800, 68 prims), draw#3 250 мс (208 prims), draw#4
+  249 мс (185 652 px, ps=2), draw#5 265 мс (195 780 px, ps=2), draw#7
+  109 мс, draw#10 125 мс.  **`fast=0` во всех draw** — быстрый путь не
+  срабатывает: 20-байтный PS (`mov oC0,r0` — без texld) и 96-байтный
+  (`texld,mov,mov`) не распознаются `sw_ps_fast_analyze` (там нет паттерна
+  `texld,mov,mov`), а 60-байтный (`dcl,dcl,texld,mov`) распознаётся
+  (kind=3), но `sw_try_fast_quad` его отклоняет (вероятно детект квада:
+  oPos.w/координаты/UV-маппинг).  Фильтры больше не блокируют fast-path.
+  В логе stats добавлен `fast=%lu`.  Скриншот aero_screen103c.png —
+  Aero-рабочий стол с окнами.  Watchdog вернул Basic (Composition=0).
 - **preview.103 (фиксы half-pixel + shadow + быстрые пути)**: в sw_rast
   убран лишний `-0.5` в screen-трансформе (d3d10level9 уже применяет
   D3D9 half-pixel offset), центры пикселей целые (px=x, py=y) → покрытие
