@@ -13,6 +13,7 @@
 #define I_END   0x0000FFFFu
 #define I_DCL(l) ((l) << 24 | 31u)
 #define I_MOV(l) ((l) << 24 | 1u)
+#define I_MUL(l) ((l) << 24 | 5u)
 #define I_TEX(l) ((l) << 24 | 66u)
 
 #define P_INPUT(n)   ((1u << 28) | (uint32_t)(n))
@@ -121,6 +122,76 @@ TEST_CASE(test_sw_rast_fast_t1_trianglelist_two_quads)
         CHECK((rt[k] >> 24) == 0xFFu);    /* alpha overridden to 1.0 by c0 */
     }
     CHECK_EQ_U32(rt[0] >> 16 & 0xFFu, 0xFFu); /* red texel, no colour swap */
+}
+
+
+/* vs_2_0: dcl_position v0; dcl_texcoord v1; dcl_texcoord1 v2;
+ * mov oPos, v0; mov oT1, v1; mov oT2, v2; end */
+static const uint32_t g_vs_t2[] = {
+    I_DCL(2), 0x00000000u, P_INPUT(0),
+    I_DCL(2), 0x00000005u, P_INPUT(1),
+    I_DCL(2), 0x00010005u, P_INPUT(2),
+    I_MOV(2), P_RASTOUT(0) | 0x000F0000u, P_INPUT(0) | SWZ_ID,
+    I_MOV(2), P_TEXOUT(1) | 0x000F0000u, P_INPUT(1) | SWZ_ID,
+    I_MOV(2), P_TEXOUT(2) | 0x000F0000u, P_INPUT(2) | SWZ_ID,
+    I_END
+};
+
+/* ps_2_0 (88-byte DWM style): dcl t1; dcl_2d s0; texld r0, t1, s0;
+ * mul r0, r0, t2; mov oC0, r0; end */
+static const uint32_t g_ps_t2[] = {
+    I_DCL(2), P_TEXREG(1), 0x00000000u,
+    I_DCL(2), P_SAMPLER(0), 0x00000000u,
+    I_TEX(3), P_TEMP(0) | 0x000F0000u, P_TEXREG(1) | SWZ_ID, P_SAMPLER(0),
+    I_MUL(3), P_TEMP(0) | 0x000F0000u, P_TEMP(0) | SWZ_ID, P_TEXREG(2) | SWZ_ID,
+    I_MOV(2), P_COLOROUT(0) | 0x000F0000u, P_TEMP(0) | SWZ_ID,
+    I_END
+};
+
+TEST_CASE(test_sw_rast_fast_mul_t2)
+{
+    enum { W = 8, H = 8 };
+    uint32_t rt[W * H];
+    uint32_t texdata[4] = { 0xFFFF0000u, 0xFF00FF00u, 0xFF0000FFu, 0xFFFFFFFFu };
+    struct { float x, y, z, w, u, v, r, g, b, a; } vb[4];
+    sw_rast_context c;
+
+    for (int i = 0; i < 4; i++) {
+        memset(&vb[i], 0, sizeof(vb[i]));
+        vb[i].z = 0.0f; vb[i].w = 1.0f;
+        vb[i].r = 0.5f; vb[i].g = 0.5f; vb[i].b = 0.5f; vb[i].a = 1.0f;
+    }
+    /* full quad: clip -1..1, uv from v1, colour from v2 (t2 = 0.5,0.5,0.5,1) */
+    vb[0].x = -1; vb[0].y = -1; vb[0].u = 0; vb[0].v = 0;
+    vb[1].x = 1;  vb[1].y = -1; vb[1].u = 1; vb[1].v = 0;
+    vb[2].x = 1;  vb[2].y = 1;  vb[2].u = 1; vb[2].v = 1;
+    vb[3].x = -1; vb[3].y = 1;  vb[3].u = 0; vb[3].v = 1;
+    memset(rt, 0, sizeof(rt));
+    memset(&c, 0, sizeof(c));
+    c.rt = (uint8_t *)rt; c.rt_width = W; c.rt_height = H;
+    c.rt_pitch = W * 4; c.rt_format = 21;
+    c.vp_x = 0; c.vp_y = 0; c.vp_w = W; c.vp_h = H;
+    c.color_write_enable = 0xF;
+    c.vs_code = g_vs_t2; c.vs_len = (int)(sizeof(g_vs_t2) / 4);
+    c.ps_code = g_ps_t2; c.ps_len = (int)(sizeof(g_ps_t2) / 4);
+    c.streams[0].base = (const uint8_t *)vb;
+    c.streams[0].stride = (int)sizeof(vb[0]);
+    c.elements[0].stream = 0; c.elements[0].offset = 0; c.elements[0].type = 3;
+    c.elements[0].usage = 0; c.elements[0].usage_index = 0;
+    c.elements[1].stream = 0; c.elements[1].offset = 16; c.elements[1].type = 1;
+    c.elements[1].usage = 5; c.elements[1].usage_index = 0;
+    c.elements[2].stream = 0; c.elements[2].offset = 24; c.elements[2].type = 3;
+    c.elements[2].usage = 5; c.elements[2].usage_index = 1;
+    c.element_count = 3;
+    c.tex[0].data = (const uint8_t *)texdata;
+    c.tex[0].width = 2; c.tex[0].height = 2; c.tex[0].pitch = 8; c.tex[0].format = 21;
+    c.tex[0].addr_u = 0; c.tex[0].addr_v = 0;
+
+    CHECK_EQ_U32((uint32_t)sw_rast_draw(&c, 5 /* strip */, 2, NULL, 0), 0u);
+    CHECK(c.stat_fast >= 1);
+    CHECK_EQ_U32((uint32_t)c.stat_pixels, 64u);
+    /* red texel 0xFF x 0.5 -> 0x80 */
+    CHECK((rt[0] >> 16 & 0xFFu) == 0x80u || (rt[0] >> 16 & 0xFFu) == 0x7Fu);
 }
 
 TEST_CASE(test_sw_rast_classify)

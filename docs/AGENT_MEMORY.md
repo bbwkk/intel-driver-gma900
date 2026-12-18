@@ -19,6 +19,27 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.105 (быстрый fast-quad + t2)**: `sw_fast_quad` переписан:
+  проверки (blend/format/color_write/kind) вынесены из цикла, 1:1 ветка —
+  целочисленный сканлайн по строкам (без float в x-цикле), kind 7
+  (`texld r0,t1,s0; mul r0,r0,t2; mov oC0,r0` — 88B): цвет из `t[mul_t]`
+  (если одинаков на 4 вершинах; иначе generic), `alpha_override` для 96B
+  (`mov r0.w, c0.x`), 1:1 copy/tex*const/solid с premultiplied blend без
+  деления.  Тесты: `test_sw_rast_fast_mul_t2` (88B, t2=0.5 → 0x80),
+  258 assertions PASS.  Дамп PS tokens теперь для всех шейдеров ≤160 DWORD
+  (блоками по 40) — получены точные токены 496B (124 dword) и 604B (151).
+  Результат Aero (watchdog): draw#5 (28924 px, fast=4, 0 мс), draw#6
+  (632840 px, fast=4, **16 мс**), draw#10 (409248 px, fast=1, 0 мс), draw#4
+  (fast=1, 0 мс); но **496B/604B blur (draw#1 172, draw#2 390, draw#7 187,
+  draw#8 406 — fast=0)** остаются на float-интерпретаторе.  Структура 496B:
+  def c8=(1,0,0,0); dcl t1..t4; dcl_2d s0; r0..r3=(t1..t4).zw; 8×texld
+  (t0,t1,t2,r1,t3,r2,t4,r3, s0); mul r0.xyz,r0,c1; цепочка mad r0.xyz,r0,c2..c7
+  с r5/r1/r6/r2/r7/r3; mov r0.w,c8; mov oC0,r0.  604B дополнительно:
+  def c11=(0.7152,0.2126,0.0722,1.0); после blur 8 mad с c11 (tint/glass),
+  mul c9, mad c11, add c10.  Скриншот aero_screen105.png — 100% ненулевых
+  пикселей.  Следующее: специализированный целочисленный fast-path для этих
+  двух blur-шейдеров (8×texld + mad-цепочка) и квады внутри TRIANGLESTRIP
+  с вырожденными треугольниками (draw#2 prims=68, tris=24).
 - **preview.104 (fast-path заработал)**: `sw_ps_fast_analyze` теперь
   сохраняет `texcoord_idx` из `texld` (DWM шлёт texld по **t1**, t0 — константа)
   и распознаёт 96B (`texld,mov,mov`), 88B (`texld,mul,mov` с множителем tN →

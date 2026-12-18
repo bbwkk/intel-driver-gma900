@@ -621,16 +621,19 @@ static HRESULT APIENTRY umd_CreatePixelShader(HANDLE h, D3DDDIARG_CREATEPIXELSHA
         umd_log("CreatePixelShader %p size=%lu ver=%08lx ops=%s",
                 (void *)ps, (unsigned long)p->CodeSize,
                 ps->Code != NULL ? (unsigned long)ps->Code[0] : 0u, ops);
-        if (ps->Count <= 24u) {
-            char tk[400];
-            size_t off = 0;
+        if (ps->Count <= 160u) {
             UINT k;
-            tk[0] = 0;
-            for (k = 0; k < ps->Count && off + 12 < sizeof(tk); k++) {
-                off += (size_t)snprintf(tk + off, sizeof(tk) - off, "%08lx ",
-                                        (unsigned long)ps->Code[k]);
+            for (k = 0; k < ps->Count; k += 40u) {
+                char tk[420];
+                size_t off = 0;
+                UINT n;
+                tk[0] = 0;
+                for (n = 0; n < 40u && k + n < ps->Count; n++) {
+                    off += (size_t)snprintf(tk + off, sizeof(tk) - off,
+                                            "%08lx ", (unsigned long)ps->Code[k + n]);
+                }
+                umd_log("  PS tokens[%lu]: %s", (unsigned long)k, tk);
             }
-            umd_log("  PS tokens: %s", tk);
         }
     }
     return S_OK;

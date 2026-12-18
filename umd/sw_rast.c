@@ -1175,11 +1175,15 @@ int sw_rast_debug_vertex(const sw_rast_context *c, int vtx, float pos[4],
 /* ------------------------------------------------------------------ */
 typedef struct sw_fast_ps {
     int kind;      /* 0 generic, 1 solid const, 2 solid v0, 3 tex copy,
-                      4 tex * const, 5 tex * vertex colour */
+                      4 tex * const, 5 tex * vertex colour,
+                      6 solid from t0 (68B), 7 tex * tN constant colour */
     int sampler;
     int texcoord_idx;  /* tN register read by texld */
     int const_idx;
+    int mul_t;         /* kind 7: the tN register multiplied in */
+    int alpha_override; /* -1 none, else 0..255 (96B mov r0.w, c0.x) */
     float const_rgba[4];
+    float mul_rgba[4];
 } sw_fast_ps;
 
 static void sw_ps_fast_analyze(const sw_rast_context *c, sw_fast_ps *fp)
@@ -1191,6 +1195,7 @@ static void sw_ps_fast_analyze(const sw_rast_context *c, sw_fast_ps *fp)
     uint32_t p[8][4];
     int i;
     memset(fp, 0, sizeof(*fp));
+    fp->alpha_override = -1;
     if (code == NULL || len <= 0) {
         return;
     }
@@ -1256,6 +1261,18 @@ static void sw_ps_fast_analyze(const sw_rast_context *c, sw_fast_ps *fp)
             /* DWM 96-byte shader: texld rA, tN, sM; mov rA.w, cK; mov oC0, rA */
             fp->kind = 3;
             fp->sampler = sampler;
+            if (sw_dstmask(p[1][0]) == 8 &&
+                sw_regtype(p[1][1]) == RT_CONST) {
+                int k = sw_regnum(p[1][1]);
+                if (k >= 0 && k < SW_RAST_MAX_PS_CONST) {
+                    int swz = sw_swiz(p[1][1]) & 3;
+                    float a = c->ps_const[k][swz];
+                    int ai = (int)(a * 255.0f + 0.5f);
+                    if (ai < 0) ai = 0;
+                    if (ai > 255) ai = 255;
+                    fp->alpha_override = ai;
+                }
+            }
             return;
         }
         if (cnt == 3 && op[1] == OP_MUL && op[2] == OP_MOV &&
@@ -1278,10 +1295,11 @@ static void sw_ps_fast_analyze(const sw_rast_context *c, sw_fast_ps *fp)
                 fp->sampler = sampler;
                 return;
             }
-            if (sw_regtype(other) == 3 /* texture register, usually t0 */) {
-                /* tex * t0 (constant per quad): treat as plain copy */
-                fp->kind = 3;
+            if (sw_regtype(other) == 3 /* texture register, usually t2 */) {
+                /* 88B DWM shader: texld r0, t1, s0; mul r0, r0, t2; mov oC0, r0 */
+                fp->kind = 7;
                 fp->sampler = sampler;
+                fp->mul_t = sw_regnum(other) & 7;
                 return;
             }
         }
@@ -1393,7 +1411,13 @@ static void sw_fast_quad(sw_rast_context *c, const sw_fast_ps *fp,
     int y0 = (int)ceilf(ymin), y1 = (int)ceilf(ymax) - 1;
     int x, y;
     const sw_rast_tex *tex = &c->tex[fp->sampler & 7];
+    int kind = fp->kind;
+    int is_solid = (kind == 1 || kind == 2 || kind == 6);
+    int is_mul = (kind == 4 || kind == 5 || kind == 7);
     uint32_t cr = 0, cg = 0, cb = 0, ca = 255;
+    int blendmode;
+    int tex32;
+
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
     if (x1 > c->rt_width - 1) x1 = c->rt_width - 1;
@@ -1407,40 +1431,225 @@ static void sw_fast_quad(sw_rast_context *c, const sw_fast_ps *fp,
     if (x0 > x1 || y0 > y1) {
         return;
     }
-    if (fp->kind == 1 || fp->kind == 4) {
+    /* ---- colours are computed once per quad, never per pixel ---- */
+    if (kind == 1 || kind == 4) {
         cr = (uint32_t)(fp->const_rgba[0] * 255.0f + 0.5f);
         cg = (uint32_t)(fp->const_rgba[1] * 255.0f + 0.5f);
         cb = (uint32_t)(fp->const_rgba[2] * 255.0f + 0.5f);
         ca = (uint32_t)(fp->const_rgba[3] * 255.0f + 0.5f);
-    } else if (fp->kind == 2 || fp->kind == 5 || fp->kind == 6) {
+    } else if (kind == 2 || kind == 5 || kind == 6) {
         cr = (uint32_t)(vcol[0] * 255.0f + 0.5f);
         cg = (uint32_t)(vcol[1] * 255.0f + 0.5f);
         cb = (uint32_t)(vcol[2] * 255.0f + 0.5f);
         ca = (uint32_t)(vcol[3] * 255.0f + 0.5f);
+    } else if (kind == 7) {
+        cr = (uint32_t)(fp->mul_rgba[0] * 255.0f + 0.5f);
+        cg = (uint32_t)(fp->mul_rgba[1] * 255.0f + 0.5f);
+        cb = (uint32_t)(fp->mul_rgba[2] * 255.0f + 0.5f);
+        ca = (uint32_t)(fp->mul_rgba[3] * 255.0f + 0.5f);
     }
     if (cr > 255) cr = 255;
     if (cg > 255) cg = 255;
     if (cb > 255) cb = 255;
     if (ca > 255) ca = 255;
+
+    blendmode = 0;
+    if (c->blend_enable) {
+        if (c->blend_op != 1 /* ADD */) {
+            blendmode = -1;
+        } else if (c->src_blend == 2 && c->dest_blend == 6) {
+            blendmode = 1; /* premultiplied: ONE / INVSRCALPHA */
+        } else if (c->src_blend == 5 && c->dest_blend == 6) {
+            blendmode = 2; /* SRCALPHA / INVSRCALPHA */
+        } else {
+            blendmode = -1;
+        }
+    }
+
+    /* ---- solid fill ---- */
+    if (is_solid) {
+        uint32_t s = (ca << 24) | (cr << 16) | (cg << 8) | cb;
+        for (y = y0; y <= y1; y++) {
+            uint32_t *dst = (uint32_t *)(c->rt + (size_t)y * (size_t)c->rt_pitch);
+            for (x = x0; x <= x1; x++) {
+                if (blendmode == 0) {
+                    dst[x] = s;
+                } else if (blendmode == 1) {
+                    if (ca == 255) {
+                        dst[x] = s;
+                    } else if (ca != 0) {
+                        uint32_t d = dst[x];
+                        uint32_t ia = 255 - ca;
+                        uint32_t r = cr + ((d >> 16 & 0xFF) * ia + 127) / 255;
+                        uint32_t g = cg + ((d >> 8 & 0xFF) * ia + 127) / 255;
+                        uint32_t b = cb + ((d & 0xFF) * ia + 127) / 255;
+                        uint32_t a = ca + ((d >> 24) * ia + 127) / 255;
+                        if (r > 255) r = 255;
+                        if (g > 255) g = 255;
+                        if (b > 255) b = 255;
+                        if (a > 255) a = 255;
+                        dst[x] = (a << 24) | (r << 16) | (g << 8) | b;
+                    }
+                } else {
+                    dst[x] = sw_fast_blend(s, dst[x], c);
+                }
+                if (c->color_write_enable != 0xF) {
+                    uint32_t m = 0;
+                    if (c->color_write_enable & 1) m |= 0x00FF0000u;
+                    if (c->color_write_enable & 2) m |= 0x0000FF00u;
+                    if (c->color_write_enable & 4) m |= 0x000000FFu;
+                    if (c->color_write_enable & 8) m |= 0xFF000000u;
+                    dst[x] = (dst[x] & ~m) | (s & m);
+                }
+                c->stat_pixels++;
+            }
+        }
+        return;
+    }
+
+    /* ---- textured ---- */
+    tex32 = (tex->format == 21 || tex->format == 22);
+    if (tex32 && c->color_write_enable == 0xF && blendmode >= 0 &&
+        fabsf(fabsf(dudx) * (float)tex->width - 1.0f) < 1e-3f &&
+        fabsf(fabsf(dvdy) * (float)tex->height - 1.0f) < 1e-3f &&
+        fabsf(dudy) < 1e-6f && fabsf(dvdx) < 1e-6f) {
+        /* 1:1 fast integer scanline path (no float in the inner loop) */
+        int stepx = (dudx > 0.0f) ? 1 : -1;
+        int aov = fp->alpha_override;
+        int xcount = x1 - x0 + 1;
+        for (y = y0; y <= y1; y++) {
+            float v = v0 + dvdy * ((float)y - ymin);
+            int ty = (int)(v * (float)tex->height);
+            const uint32_t *srow;
+            uint32_t *drow;
+            int tx;
+            uint32_t *d;
+            if (ty < 0 || ty >= tex->height) {
+                continue;
+            }
+            ty = sw_fast_addr_i(tex->addr_v, (int)(v * (float)tex->height),
+                                tex->height);
+            srow = (const uint32_t *)(tex->data + (size_t)ty * (size_t)tex->pitch);
+            drow = (uint32_t *)(c->rt + (size_t)y * (size_t)c->rt_pitch);
+            tx = (int)((u0 + dudx * ((float)x0 - xmin)) * (float)tex->width);
+            d = drow + x0;
+            if (tex->format == 22) {
+                for (x = 0; x < xcount; x++, tx += stepx) {
+                    uint32_t s;
+                    int t2 = tx;
+                    if (t2 < 0 || t2 >= tex->width) {
+                        t2 = sw_fast_addr_i(tex->addr_u, tx, tex->width);
+                    }
+                    s = srow[t2] | 0xFF000000u;
+                    if (is_mul) {
+                        uint32_t sr = (s >> 16) & 0xFF, sg = (s >> 8) & 0xFF;
+                        uint32_t sb = s & 0xFF, sa = s >> 24;
+                        sr = (sr * cr + 128) >> 8;
+                        sg = (sg * cg + 128) >> 8;
+                        sb = (sb * cb + 128) >> 8;
+                        sa = (sa * ca + 128) >> 8;
+                        s = (sa << 24) | (sr << 16) | (sg << 8) | sb;
+                    }
+                    if (aov >= 0) {
+                        s = (s & 0x00FFFFFFu) | ((uint32_t)aov << 24);
+                    }
+                    if (blendmode == 0) {
+                        d[x] = s;
+                    } else if (blendmode == 1) {
+                        uint32_t sa = s >> 24;
+                        if (sa == 255) {
+                            d[x] = s;
+                        } else if (sa != 0) {
+                            uint32_t dv = d[x];
+                            uint32_t ia = 255 - sa;
+                            uint32_t r = ((s >> 16) & 0xFF) +
+                                ((dv >> 16 & 0xFF) * ia + 127) / 255;
+                            uint32_t g = ((s >> 8) & 0xFF) +
+                                ((dv >> 8 & 0xFF) * ia + 127) / 255;
+                            uint32_t b = (s & 0xFF) +
+                                ((dv & 0xFF) * ia + 127) / 255;
+                            uint32_t a = sa + ((dv >> 24) * ia + 127) / 255;
+                            if (r > 255) r = 255;
+                            if (g > 255) g = 255;
+                            if (b > 255) b = 255;
+                            if (a > 255) a = 255;
+                            d[x] = (a << 24) | (r << 16) | (g << 8) | b;
+                        }
+                    } else {
+                        d[x] = sw_fast_blend(s, d[x], c);
+                    }
+                    c->stat_pixels++;
+                }
+            } else {
+                for (x = 0; x < xcount; x++, tx += stepx) {
+                    uint32_t s;
+                    int t2 = tx;
+                    if (t2 < 0 || t2 >= tex->width) {
+                        t2 = sw_fast_addr_i(tex->addr_u, tx, tex->width);
+                    }
+                    s = srow[t2];
+                    if (is_mul) {
+                        uint32_t sr = (s >> 16) & 0xFF, sg = (s >> 8) & 0xFF;
+                        uint32_t sb = s & 0xFF, sa = s >> 24;
+                        sr = (sr * cr + 128) >> 8;
+                        sg = (sg * cg + 128) >> 8;
+                        sb = (sb * cb + 128) >> 8;
+                        sa = (sa * ca + 128) >> 8;
+                        s = (sa << 24) | (sr << 16) | (sg << 8) | sb;
+                    }
+                    if (aov >= 0) {
+                        s = (s & 0x00FFFFFFu) | ((uint32_t)aov << 24);
+                    }
+                    if (blendmode == 0) {
+                        d[x] = s;
+                    } else if (blendmode == 1) {
+                        uint32_t sa = s >> 24;
+                        if (sa == 255) {
+                            d[x] = s;
+                        } else if (sa != 0) {
+                            uint32_t dv = d[x];
+                            uint32_t ia = 255 - sa;
+                            uint32_t r = ((s >> 16) & 0xFF) +
+                                ((dv >> 16 & 0xFF) * ia + 127) / 255;
+                            uint32_t g = ((s >> 8) & 0xFF) +
+                                ((dv >> 8 & 0xFF) * ia + 127) / 255;
+                            uint32_t b = (s & 0xFF) +
+                                ((dv & 0xFF) * ia + 127) / 255;
+                            uint32_t a = sa + ((dv >> 24) * ia + 127) / 255;
+                            if (r > 255) r = 255;
+                            if (g > 255) g = 255;
+                            if (b > 255) b = 255;
+                            if (a > 255) a = 255;
+                            d[x] = (a << 24) | (r << 16) | (g << 8) | b;
+                        }
+                    } else {
+                        d[x] = sw_fast_blend(s, d[x], c);
+                    }
+                    c->stat_pixels++;
+                }
+            }
+        }
+        return;
+    }
+
+    /* ---- generic per-pixel float path (scaled textures, other formats) ---- */
     for (y = y0; y <= y1; y++) {
         uint32_t *dst = (uint32_t *)(c->rt + (size_t)y * (size_t)c->rt_pitch);
         float v = v0 + dvdy * ((float)y - ymin) + dvdx * ((float)x0 - xmin);
         float u = u0 + dudx * ((float)x0 - xmin) + dudy * ((float)y - ymin);
         for (x = x0; x <= x1; x++, u += dudx, v += dvdy) {
-            uint32_t s;
-            if (fp->kind == 1 || fp->kind == 2 || fp->kind == 6) {
-                s = (ca << 24) | (cr << 16) | (cg << 8) | cb;
-            } else {
-                s = sw_fast_texel(tex, u, v);
-                if (fp->kind == 4 || fp->kind == 5) {
-                    uint32_t sr = (s >> 16) & 0xFF, sg = (s >> 8) & 0xFF;
-                    uint32_t sb = s & 0xFF, sa = s >> 24;
-                    sr = (sr * cr + 127) / 255;
-                    sg = (sg * cg + 127) / 255;
-                    sb = (sb * cb + 127) / 255;
-                    sa = (sa * ca + 127) / 255;
-                    s = (sa << 24) | (sr << 16) | (sg << 8) | sb;
-                }
+            uint32_t s = sw_fast_texel(tex, u, v);
+            if (is_mul) {
+                uint32_t sr = (s >> 16) & 0xFF, sg = (s >> 8) & 0xFF;
+                uint32_t sb = s & 0xFF, sa = s >> 24;
+                sr = (sr * cr + 127) / 255;
+                sg = (sg * cg + 127) / 255;
+                sb = (sb * cb + 127) / 255;
+                sa = (sa * ca + 127) / 255;
+                s = (sa << 24) | (sr << 16) | (sg << 8) | sb;
+            }
+            if (fp->alpha_override >= 0) {
+                s = (s & 0x00FFFFFFu) | ((uint32_t)fp->alpha_override << 24);
             }
             s = sw_fast_blend(s, dst[x], c);
             if (c->color_write_enable == 0xF) {
@@ -1473,7 +1682,7 @@ static int sw_try_fast_quad(sw_rast_context *c, const sw_fast_ps *fp,
     if (fp->kind == 0 || fp->kind == 3 || fp->kind == 4 || fp->kind == 5) {
         /* needs a texture for kinds >= 3 */
     }
-    if (fp->kind >= 3 && (c->tex[fp->sampler & 7].data == NULL ||
+    if ((fp->kind >= 3) && (c->tex[fp->sampler & 7].data == NULL ||
                           c->tex[fp->sampler & 7].width <= 0 ||
                           c->tex[fp->sampler & 7].height <= 0)) {
         return 0;
@@ -1549,6 +1758,21 @@ static int sw_try_fast_quad(sw_rast_context *c, const sw_fast_ps *fp,
         (void)uy; (void)vx2;
         {
             float vc[4];
+            sw_fast_ps fp2 = *fp;
+            if (fp->kind == 7) {
+                float m0 = vs[0]->t[fp->mul_t & 7][0];
+                int k2;
+                for (k2 = 1; k2 < 4; k2++) {
+                    if (fabsf(vs[k2]->t[fp->mul_t & 7][0] - m0) > 1e-4f ||
+                        fabsf(vs[k2]->t[fp->mul_t & 7][1] - vs[0]->t[fp->mul_t & 7][1]) > 1e-4f ||
+                        fabsf(vs[k2]->t[fp->mul_t & 7][2] - vs[0]->t[fp->mul_t & 7][2]) > 1e-4f ||
+                        fabsf(vs[k2]->t[fp->mul_t & 7][3] - vs[0]->t[fp->mul_t & 7][3]) > 1e-4f) {
+                        return 0; /* per-vertex colour: generic path */
+                    }
+                }
+                memcpy(fp2.mul_rgba, vs[0]->t[fp->mul_t & 7],
+                       sizeof(fp2.mul_rgba));
+            }
             if (fp->kind == 6) {
                 /* t0 carries the colour in BGR order -> swap R/B */
                 vc[0] = vs[ax]->t[0][2];
@@ -1558,7 +1782,7 @@ static int sw_try_fast_quad(sw_rast_context *c, const sw_fast_ps *fp,
             } else {
                 memcpy(vc, vs[ax]->d0, sizeof(vc));
             }
-            sw_fast_quad(c, fp, xmin, xmax, ymin, ymax, u[ax], vv[ax], dudx,
+            sw_fast_quad(c, &fp2, xmin, xmax, ymin, ymax, u[ax], vv[ax], dudx,
                          0.0f, 0.0f, dvdy, vc);
         }
     }
