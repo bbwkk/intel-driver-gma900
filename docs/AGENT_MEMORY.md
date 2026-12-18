@@ -19,6 +19,40 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.90b (разбор d3d10level9.dll)**: `d3d10level9.dll` (System32,
+  489 984 байт, ImageBase 0x17800000) сам грузит наш UMD (`LoadLibrary` +
+  `GetProcAddress("OpenAdapter")`, строка "UMD DLL %S didn't export
+  OpenAdapter") и вызывает `GetCaps 13,3,4,6,7`. `E_NOINTERFACE` идёт из
+  `0x1780faf7`: функция выбора FL `0x1780c932` вызывает проверку требований
+  `0x17822b31(caps, &req_FL)` (для FL 9_1 — `0x17864be0`), при false →
+  `-0x10(%ebp)=0` → E_NOINTERFACE. Таблица требований FL 9_1:
+    AND-список: Caps2 0x20020000, PresentationIntervals 0x80000001,
+    PrimitiveMiscCaps 0x80, ShadeCaps 0x84208, TextureFilterCaps 0x03000300,
+    TextureCaps 0x4805 (CUBEMAP|MIPMAP|ALPHA|PERSPECTIVE),
+    TextureAddressCaps 0x17, TextureOpCaps 0xF, SrcBlendCaps 0x2B3,
+    DestBlendCaps 0x3B, StretchRectFilterCaps 0x03000300, ZCmpCaps 0x88,
+    RasterCaps 0x06000000 (SLOPESCALEDEPTHBIAS|DEPTHBIAS),
+    StencilCaps 0x100 (TWOSIDED);
+    GE-список: MaxTextureWidth/Height ≥ 0x800, NumSimultaneousRTs ≥ 1,
+    MaxSimultaneousTextures ≥ 8, MaxTextureBlendStages ≥ 8,
+    PixelShaderVersion ≥ 0xffff0200, MaxPrimitiveCount ≥ 0xffff,
+    MaxVertexIndex ≥ 0xfffe, MaxVolumeExtent ≥ 0x100, MaxAnisotropy ≥ 2;
+    FLOAT: MaxVertexW ≥ 0;
+    [caps+0x130] & 0x100 — в этот dword пишется битмап типов query
+    (1 << QueryType), т.е. нужен D3DQUERYTYPE_EVENT (8) ✓;
+    доп.проверка 0x17822a3f: (TextureCaps.bit1 POW2 == bit8 NONPOW2CONDITIONAL)
+    и MaxTextureRepeat==0 или ≥0x80;
+    3-й список (0x17864a78, 20 записей {id,mask,flag}): id 0x57,0x58,0x5b,0x5d,
+    0x1c,0x1d,0x1f,0x3d,0x47,0x48,0x4a,0x4b,0x4d,0x4e,0x33,0x25,0x2d,0x37,
+    0x2,0x6 с масками (0x10af3e0, 0x2f3e0, 0x213a0, 0x213e0, 0x21320, 0x10020,
+    0x21120, 0x2, ...) — проверяется через lookup 0x1781497b в дереве
+    форматов `caps+0x134` (rb-tree, ключ [node+0xc] == id) — **тут, похоже,
+    и остаётся отказ** (наши форматы / их маппинг).
+  Внесено и подтверждено логом `caps13: raster=07000011 stencil=1ff tex=4947
+  vol=256 aniso=2 prim=22cf2 dev2=11`: RasterCaps += 0x06000000,
+  StencilCaps 0x1FF, TextureCaps += CUBEMAP|MIPMAP, MaxVolumeExtent=256,
+  MaxAnisotropy=2. D3D10CreateDevice1(HARDWARE, 9_1) всё ещё
+  hr=0x80004002; d3d9_test зелёный.
 - **preview.90 (Stage 3, D3D10 FL 9_1 / d3d10level9)**: в UMD добавлены
   `D3DDDICAPS_GETD3DQUERYCOUNT/DATA` (1 -> `D3DQUERYTYPE_EVENT = 8`) и
   реальные `CreateQuery/DestroyQuery/IssueQuery/GetQueryData` (EVENT всегда

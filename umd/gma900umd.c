@@ -881,14 +881,18 @@ static HRESULT APIENTRY umd_GetCaps(HANDLE hAdapter, D3DDDIARG_GETCAPS *p)
              * must stay clear (0x7541bfbf forbids it). */
             caps->PrimitiveMiscCaps = 0x00022CF2u;
             caps->RasterCaps = D3DPRASTERCAPS_DITHER | D3DPRASTERCAPS_ZTEST |
-                               D3DPRASTERCAPS_SCISSORTEST;
+                               D3DPRASTERCAPS_SCISSORTEST |
+                               D3DPRASTERCAPS_SLOPESCALEDEPTHBIAS |
+                               D3DPRASTERCAPS_DEPTHBIAS;
             caps->SrcBlendCaps = blend;
             caps->DestBlendCaps = blend;
             caps->TextureCaps = D3DPTEXTURECAPS_PERSPECTIVE |
                                 D3DPTEXTURECAPS_POW2 |
                                 D3DPTEXTURECAPS_ALPHA |
                                 D3DPTEXTURECAPS_NONPOW2CONDITIONAL |
-                                D3DPTEXTURECAPS_TEXREPEATNOTSCALEDBYSIZE;
+                                D3DPTEXTURECAPS_TEXREPEATNOTSCALEDBYSIZE |
+                                D3DPTEXTURECAPS_CUBEMAP |
+                                D3DPTEXTURECAPS_MIPMAP;
             caps->TextureFilterCaps = D3DPTFILTERCAPS_MINFPOINT |
                                       D3DPTFILTERCAPS_MINFLINEAR |
                                       D3DPTFILTERCAPS_MAGFPOINT |
@@ -906,10 +910,10 @@ static HRESULT APIENTRY umd_GetCaps(HANDLE hAdapter, D3DDDIARG_GETCAPS *p)
                                   D3DTEXOPCAPS_BLENDTEXTUREALPHA;
             caps->MaxTextureWidth = 2048;
             caps->MaxTextureHeight = 2048;
-            caps->MaxVolumeExtent = 0;
+            caps->MaxVolumeExtent = 256;
             caps->MaxTextureRepeat = 2048;
             caps->MaxTextureAspectRatio = 2048;
-            caps->MaxAnisotropy = 1;
+            caps->MaxAnisotropy = 2;
             caps->MaxVertexW = 1.0f;
             caps->MaxPointSize = 64.0f;
             caps->MaxTextureBlendStages = 8;
@@ -927,7 +931,7 @@ static HRESULT APIENTRY umd_GetCaps(HANDLE hAdapter, D3DDDIARG_GETCAPS *p)
             caps->VertexProcessingCaps = 0x0000017Bu;
             caps->ZCmpCaps = 0xFF;
             caps->AlphaCmpCaps = 0xFF;
-            caps->StencilCaps = 0xFF;
+            caps->StencilCaps = 0x1FF;
             caps->ShadeCaps = 0x00084208u;
             caps->LineCaps = 0x1Fu;
             caps->FVFCaps = 0x00180008u;
@@ -946,6 +950,14 @@ static HRESULT APIENTRY umd_GetCaps(HANDLE hAdapter, D3DDDIARG_GETCAPS *p)
             caps->VertexShaderVersion = 0xFFFE0200;
             caps->DeclTypes = 0x000003FFu;
             caps->NumSimultaneousRTs = 1;
+            umd_log("caps13: raster=%08x stencil=%x tex=%x vol=%u aniso=%u prim=%x dev2=%x",
+                    (unsigned long)caps->RasterCaps,
+                    (unsigned long)caps->StencilCaps,
+                    (unsigned long)caps->TextureCaps,
+                    (unsigned)caps->MaxVolumeExtent,
+                    (unsigned)caps->MaxAnisotropy,
+                    (unsigned long)caps->PrimitiveMiscCaps,
+                    (unsigned long)caps->DevCaps2);
             return S_OK;
         }
         return E_INVALIDARG;
