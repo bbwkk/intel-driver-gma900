@@ -19,6 +19,22 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.91**: в FORMATOP добавлены 10 форматов, соответствующих
+  DXGI-id из 3-го списка требований FL9_1 (A8B8G8R8=32, X8B8G8R8=33,
+  Q8W8V8U8=63, V8U8=60, V16U16=64, A32B32G32R32F=116, R32F=114, G32R32F=115,
+  A16B16G16R16F=113, R16F=111; всего 21 формат, GetCaps type=4 size=420).
+  `D3D10CreateDevice1(HARDWARE, FL 9_1)` — всё ещё `0x80004002
+  (E_NOINTERFACE)`; d3d9_test зелёный (CreateDeviceEx/Clear/PresentEx S_OK,
+  done 20 presents). 3-й список требований (id — DXGI формат:
+  0x57/0x58/0x5b/0x5d = B8G8R8A8/X8R8X8 UNORM/SRGB, 0x1c/0x1d = R8G8B8A8
+  UNORM/SRGB, 0x1f = R8G8B8A8_SNORM, 0x3d = R8_UNORM, 0x47/0x48/0x4a/0x4b/
+  0x4d/0x4e = BC1/BC2/BC3 UNORM/SRGB, 0x33 = R8G8_SNORM, 0x25 = R16G16_SNORM,
+  0x2d = D24S8, 0x37 = D16, 0x2 = R32G32B32A32_FLOAT, 0x6 = R32G32B32_FLOAT)
+  проверяется по rb-дереву format-записей `caps+0x134` (строится функцией
+  0x1782489e из входной таблицы 12-байтных записей {kind,value,flags};
+  lookup 0x1781497b; сравнение [node+0x10] & mask).  Как эта таблица
+  выводится из FORMATOP (и какой смысл у масок вроде 0x10af3e0) — пока не
+  разобрано; это единственный оставшийся блокер FL9_1.
 - **preview.90b (разбор d3d10level9.dll)**: `d3d10level9.dll` (System32,
   489 984 байт, ImageBase 0x17800000) сам грузит наш UMD (`LoadLibrary` +
   `GetProcAddress("OpenAdapter")`, строка "UMD DLL %S didn't export

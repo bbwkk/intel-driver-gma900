@@ -769,14 +769,14 @@ static HRESULT APIENTRY umd_GetCaps(HANDLE hAdapter, D3DDDIARG_GETCAPS *p)
     switch (p->Type) {
     case D3DDDICAPS_GETFORMATCOUNT:
         if (p->pData != NULL && p->DataSize >= sizeof(UINT)) {
-            *(UINT *)p->pData = 11;
+            *(UINT *)p->pData = 21;
             return S_OK;
         }
         return E_INVALIDARG;
     case D3DDDICAPS_GETFORMATDATA: {
         /* preview.81: WDK 7.1 passes pInfo == NULL and pData pointing at
          * the whole array of count FORMATOP structures. */
-        static const FORMATOP ops[11] = {
+        static const FORMATOP ops[21] = {
             { D3DDDIFMT_X8R8G8B8, FORMATOP_DISPLAYMODE |
                   FORMATOP_3DACCELERATION |
                   FORMATOP_SAME_FORMAT_UP_TO_ALPHA_RENDERTARGET |
@@ -816,6 +816,41 @@ static HRESULT APIENTRY umd_GetCaps(HANDLE hAdapter, D3DDDIARG_GETCAPS *p)
             { D3DDDIFMT_DXT1, FORMATOP_TEXTURE, 0, 0, 0 },
             { D3DDDIFMT_DXT3, FORMATOP_TEXTURE, 0, 0, 0 },
             { D3DDDIFMT_DXT5, FORMATOP_TEXTURE, 0, 0, 0 },
+            /* preview.91: formats mapped to the DXGI ids d3d10level9
+             * requires for FL 9_1 (R8G8B8A8, SNORM, float, ...) */
+            { D3DDDIFMT_A8B8G8R8, FORMATOP_DISPLAYMODE |
+                  FORMATOP_3DACCELERATION |
+                  FORMATOP_SAME_FORMAT_UP_TO_ALPHA_RENDERTARGET |
+                  FORMATOP_OFFSCREEN_RENDERTARGET |
+                  FORMATOP_SAME_FORMAT_RENDERTARGET | FORMATOP_TEXTURE |
+                  FORMATOP_CONVERT_TO_ARGB | FORMATOP_OFFSCREENPLAIN |
+                  FORMATOP_SRGBREAD | FORMATOP_SRGBWRITE |
+                  FORMATOP_MEMBEROFGROUP_ARGB, 0, 0, 0 },
+            { D3DDDIFMT_X8B8G8R8, FORMATOP_DISPLAYMODE |
+                  FORMATOP_3DACCELERATION |
+                  FORMATOP_SAME_FORMAT_UP_TO_ALPHA_RENDERTARGET |
+                  FORMATOP_OFFSCREEN_RENDERTARGET |
+                  FORMATOP_SAME_FORMAT_RENDERTARGET | FORMATOP_TEXTURE |
+                  FORMATOP_CONVERT_TO_ARGB | FORMATOP_OFFSCREENPLAIN |
+                  FORMATOP_SRGBREAD | FORMATOP_SRGBWRITE, 0, 0, 0 },
+            { D3DDDIFMT_Q8W8V8U8, FORMATOP_TEXTURE |
+                  FORMATOP_CONVERT_TO_ARGB | FORMATOP_OFFSCREENPLAIN, 0, 0, 0 },
+            { D3DDDIFMT_V8U8, FORMATOP_TEXTURE |
+                  FORMATOP_CONVERT_TO_ARGB | FORMATOP_OFFSCREENPLAIN, 0, 0, 0 },
+            { D3DDDIFMT_V16U16, FORMATOP_TEXTURE |
+                  FORMATOP_CONVERT_TO_ARGB | FORMATOP_OFFSCREENPLAIN, 0, 0, 0 },
+            { D3DDDIFMT_A32B32G32R32F, FORMATOP_TEXTURE |
+                  FORMATOP_CONVERT_TO_ARGB | FORMATOP_OFFSCREENPLAIN, 0, 0, 0 },
+            { D3DDDIFMT_R32F, FORMATOP_TEXTURE |
+                  FORMATOP_CONVERT_TO_ARGB | FORMATOP_OFFSCREENPLAIN, 0, 0, 0 },
+            { D3DDDIFMT_G32R32F, FORMATOP_TEXTURE |
+                  FORMATOP_CONVERT_TO_ARGB | FORMATOP_OFFSCREENPLAIN, 0, 0, 0 },
+            { D3DDDIFMT_A16B16G16R16F, FORMATOP_TEXTURE |
+                  FORMATOP_CONVERT_TO_ARGB | FORMATOP_OFFSCREENPLAIN, 0, 0, 0 },
+            { D3DDDIFMT_R16F, FORMATOP_TEXTURE |
+                  FORMATOP_CONVERT_TO_ARGB | FORMATOP_OFFSCREENPLAIN, 0, 0, 0 },
+            { D3DDDIFMT_A16B16G16R16, FORMATOP_TEXTURE |
+                  FORMATOP_CONVERT_TO_ARGB | FORMATOP_OFFSCREENPLAIN, 0, 0, 0 },
         };
         if (p->pData == NULL || p->DataSize < sizeof(ops)) {
             return E_INVALIDARG;
