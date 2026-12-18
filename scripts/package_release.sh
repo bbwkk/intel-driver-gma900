@@ -4,9 +4,11 @@
 #
 # Usage: scripts/package_release.sh
 # Output: dist/gma900-wddm-v<VERSION>-win7-x86.zip
+#         dist/SHA256SUMS
 #
 # Requires scripts/build_and_test.sh to have populated dist/ first.  The zip
-# is built with python3 (no zip binary needed).  The signature artefacts
+# is built with python3 (no zip binary needed).  The development-only QEMU
+# device IDs are stripped from the release INF.  The signature artefacts
 # (gma900.cat + gma900-test.crt) are included only when the signing step
 # produced them; the archive is unsigned otherwise.
 # ---------------------------------------------------------------------------
@@ -27,7 +29,11 @@ done
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-cp "$DIST/gma900.inf" "$DIST/gma900.sys" "$DIST/gma900umd.dll" "$TMP/"
+# release INF: drop the QEMU test devices (development / VM bring-up only)
+grep -v -e 'PCI\\VEN_1B36&DEV_0005' -e 'PCI\\VEN_1234&DEV_1111' \
+    "$DIST/gma900.inf" > "$TMP/gma900.inf"
+
+cp "$DIST/gma900.sys" "$DIST/gma900umd.dll" "$TMP/"
 [ -f "$DIST/gma900-diag.exe" ] && cp "$DIST/gma900-diag.exe" "$TMP/"
 [ -f "$DIST/install.bat" ] && cp "$DIST/install.bat" "$TMP/"
 [ -f "$DIST/uninstall.bat" ] && cp "$DIST/uninstall.bat" "$TMP/"
@@ -38,14 +44,31 @@ if [ -f "$DIST/gma900.cat" ]; then
     [ -f "$DIST/gma900-test.crt" ] && cp "$DIST/gma900-test.crt" "$TMP/"
 fi
 
-python3 - "$TMP" "$OUT" <<'PY'
-import os, sys, zipfile
-src, out = sys.argv[1], sys.argv[2]
+python3 - "$TMP" "$OUT" "$DIST/SHA256SUMS" <<'PY'
+import hashlib, os, sys, zipfile
+src, out, sums = sys.argv[1], sys.argv[2], sys.argv[3]
+
+def sha(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
 with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
     for name in sorted(os.listdir(src)):
         path = os.path.join(src, name)
         if os.path.isfile(path):
             z.write(path, name)
+
+with open(sums, 'w') as f:
+    f.write('# sha256 of the v0.1.0 release package files\n')
+    for name in sorted(os.listdir(src)):
+        path = os.path.join(src, name)
+        if os.path.isfile(path):
+            f.write('%s  %s\n' % (sha(path), name))
+    f.write('%s  %s\n' % (sha(out), os.path.basename(out)))
 PY
 
 echo "created: $OUT ($(stat -c '%s' "$OUT") bytes)"
+echo "created: $DIST/SHA256SUMS"

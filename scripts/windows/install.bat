@@ -21,73 +21,60 @@ if not exist gma900.inf (
   exit /b 1
 )
 
-echo This package is UNSIGNED. Windows installs it only after you confirm
-echo "Install this driver software anyway", or when the package is
-echo test-signed and TEST SIGNING is enabled.
+if exist gma900.cat goto signed_package
+
+echo This package is UNSIGNED (no gma900.cat).
+echo Windows does not let pnputil stage an unsigned display driver, so the
+echo package is installed through Device Manager:
+echo.
+echo   1. Device Manager - Display adapters - the GMA 900 device
+echo      ("Standard VGA Graphics Adapter" or "Intel ...").
+echo   2. Right click - Update driver - Browse my computer - Let me pick
+echo      - Have Disk - gma900.inf - "Intel GMA 900 ..." - Install anyway.
+echo   3. Reboot.
+echo.
+echo   Do NOT use the "Video Controller" device: it is PCI function 1,
+echo   DEV_2792, which this driver intentionally does not bind.
+echo.
+echo Opening Device Manager now ...
+timeout /t 5 >nul
+start "" devmgmt.msc
+pause
+exit /b 0
+
+:signed_package
+echo This is a TEST-SIGNED package (gma900.cat present).
 echo.
 
-echo [1/5] enabling test signing (needed for test-signed builds, reboot required)
+echo [1/4] enabling test signing (reboot required) ...
 bcdedit /set testsigning on >nul
 if errorlevel 1 echo   WARNING: bcdedit failed, enable TESTSIGNING manually.
 
-echo [2/5] trusting the test certificate (if shipped) ...
+echo [2/4] trusting the test certificate ...
 if exist gma900-test.crt (
   certutil -addstore Root gma900-test.crt >nul
   certutil -addstore TrustedPublisher gma900-test.crt >nul
   echo   certificate added to Root and TrustedPublisher.
 ) else (
-  echo   no gma900-test.crt here - skipping.
+  echo   WARNING: gma900-test.crt not found - trust the certificate manually.
 )
 
-echo [2b/5] removing any previous gma900 driver package ...
-if exist gma900-uninstall.exe gma900-uninstall.exe
-
-echo [3/5] staging the driver package ...
-pnputil -a gma900.inf
-if errorlevel 1 (
-  echo   ERROR: could not stage the package. Run collect-logs.bat and check
-  echo   setupapi.dev.log for the reason.
-)
-
-echo [4/5] binding the driver to the GMA 900 display adapter ...
-if not exist gma900-bind.exe goto bind_without_tool
-gma900-bind.exe
-if errorlevel 1 goto bind_failed
-goto bind_done
-
-:bind_without_tool
-echo   gma900-bind.exe not found, falling back to pnputil.
+echo [3/4] staging and installing the driver package ...
 pnputil -i -a gma900.inf
-if errorlevel 1 echo   As expected for an unsigned package, Windows prefers the signed in-box VGA driver.
-goto bind_done
+if errorlevel 1 (
+  echo   ERROR: pnputil failed. Check setupapi.dev.log, or install through
+  echo   Device Manager - Update driver - Have Disk - gma900.inf.
+)
 
-:bind_failed
-echo   Binding failed - use the manual Device Manager steps below.
-
-:bind_done
-echo.
-
-echo [5/5] driver packages mentioning gma900:
+echo [4/4] driver packages mentioning gma900:
 pnputil -e | findstr /i "gma900"
 
 echo.
-echo NEXT STEPS
-echo   1. Reboot (test signing only takes effect after a reboot).
-echo   2. If the binding above failed, update the adapter manually:
-echo      Device Manager - Display adapters - Standard VGA Graphics Adapter
-echo      - Update driver - Browse my computer - Let me pick - Have Disk
-echo      - gma900.inf - "Intel GMA 900 ..." - install anyway.
-echo      Do NOT use the "Video Controller" device: it is PCI function 1,
-echo      DEV_2792, which this driver intentionally does not support.
-echo   3. Reboot again, then run collect-logs.bat.
+echo Reboot to activate the driver.
+echo If the device still uses another driver:
+echo   Device Manager - Display adapters - Update driver - Browse my computer
+echo   - Let me pick - Have Disk - gma900.inf - "Intel GMA 900 ...".
+echo Do NOT use the "Video Controller" device: it is PCI function 1, DEV_2792.
 echo.
-echo NOTE: this is Stage 1. The driver refuses to start on purpose (WDDM ABI
-echo gate), so Device Manager will show "This device cannot start (code 10)".
-echo That is expected - the DbgPrint log will contain
-echo "gma900: WDDM ABI not confirmed at build time".
-echo.
-echo Opening Device Manager in 5 seconds (close it if you do not need it) ...
-timeout /t 5 >nul
-start "" devmgmt.msc
 pause
 exit /b 0

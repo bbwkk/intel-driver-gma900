@@ -31,8 +31,13 @@ if not errorlevel 1 (
   sc delete gma900
 )
 
+if exist "%SystemRoot%\System32\gma900umd.dll" (
+  echo deleting %SystemRoot%\System32\gma900umd.dll
+  del /f /q "%SystemRoot%\System32\gma900umd.dll"
+)
+
 echo.
-echo Done. Reboot to return to the Microsoft Basic Display Adapter.
+echo Done. Reboot to return to the Standard VGA Graphics Adapter.
 echo To turn test signing off again:  bcdedit /set testsigning off
 pause
 exit /b 0

@@ -48,9 +48,10 @@ Acer Aspire 1640 (915GM, 1280×800 LVDS), Windows 7 x86:
 - No hardware 2D/3D engine usage yet (no Ring Buffer / PS 2.0); blits are
   CPU `rep movsl` into the write-combined aperture.
 - No S3/S4 sleep-resume, no DPMS, external VGA/EDID not driven.
-- Unsigned build: enable test signing and import the test certificate if a
-  signed test package is provided; otherwise install via `pnputil -a` +
-  "Have Disk".
+- Unsigned build: install through Device Manager → *Update driver* →
+  *Have Disk* → `gma900.inf` (`pnputil -a` only works for a signed test
+  build with `gma900.cat`; then enable test signing and import the test
+  certificate).
 
 ## Installation
 

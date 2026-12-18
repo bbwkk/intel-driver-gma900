@@ -4,10 +4,12 @@
 
 **Open-source WDDM 1.1 display driver for the Intel GMA 900 — Windows 7 x86**
 
+[Русская версия](README.ru.md)
+
 [![Windows 7 x86](https://img.shields.io/badge/Windows%207-x86-0078d4?style=flat-square)](#supported-hardware)
 [![WDDM 1.1](https://img.shields.io/badge/WDDM-1.1-2b6cb0?style=flat-square)](#architecture)
 [![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
-[![Release](https://img.shields.io/badge/release-v0.1.0-informational?style=flat-square)](../../releases)
+[![Release](https://img.shields.io/badge/release-v0.1.0-informational?style=flat-square)](https://github.com/bbwkk/intel-driver-gma900/releases)
 
 </div>
 
@@ -22,12 +24,12 @@ The Aspire 1640 is only the reference test machine.
 
 ## Supported hardware
 
-| PCI ID (function 0) | Chipsets |
-| --- | --- |
-| `8086:2592` | mobile 915GM / 915GMS / 910GML (reference machine) |
-| `8086:2582` | desktop 915G / 915GV / 910GL |
-| `8086:258A` | server E7221 |
-| `8086:2782` | desktop 915G / 915GV / 910GL (second device ID) |
+| PCI ID (function 0) | Chipsets | Status |
+| --- | --- | --- |
+| `8086:2592` | mobile 915GM / 915GMS / 910GML | Verified on hardware (Acer Aspire 1640) |
+| `8086:2582` | desktop 915G / 915GV / 910GL | Family ID, untested on hardware |
+| `8086:258A` | server E7221 | Family ID, untested on hardware |
+| `8086:2782` | desktop 915G / 915GV / 910GL (second device ID) | Family ID, untested on hardware |
 
 > **PCI function 1 (`8086:2792`) is intentionally not bound.** It is a legacy
 > XPDM artefact; under WDDM both the LVDS panel and the VGA output are driven
@@ -59,14 +61,13 @@ truth for both the code and the INF (the INF linter cross-checks it).
 - **No Windows Aero / DWM composition yet** — the desktop runs in the Basic
   theme; the D3D9Ex device is created and presents, but the software
   rasterizer for `DrawPrimitive*` (needed by milcore/DWM) is not implemented.
-- **No hardware 3D / 2D engine use yet** — no Ring Buffer (`PRB0`), no
-  `XY_SRC_COPY_BLT` / `XY_COLOR_BLT`, no PS 2.0 pipeline. Blits are CPU
-  `rep movsl` into the write-combined BAR2 aperture.
+- **No hardware 2D/3D engine use yet** — no Ring Buffer (`PRB0`), no
+  `XY_SRC_COPY_BLT` / `XY_COLOR_BLT`, no PS 2.0 pipeline; blits are CPU
+  `rep movsl` into the write-combined BAR2 aperture and there is no hardware
+  3D acceleration beyond the software fallback path.
 - **No S3/S4 sleep-resume**, no DPMS.
 - **External VGA output / EDID** are not driven (the VGA child is reported but
   not enabled); only the internal LVDS panel is active.
-- No 3D acceleration beyond the software fallback path.
-
 See [ROADMAP.md](ROADMAP.md) for the plan up to v1.0.0 and
 [CHANGELOG.md](CHANGELOG.md) for the history.
 

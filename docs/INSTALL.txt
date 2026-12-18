@@ -16,7 +16,8 @@ Package contents
 Requirements
 ------------
   Windows 7 x86 (32-bit), an Intel GMA 900 family adapter
-  (8086:2592 mobile, 8086:2582 desktop, 8086:258A E7221; function 0).
+  (8086:2592 mobile, 8086:2582 desktop, 8086:258A E7221, 8086:2782 desktop;
+  function 0).
   The legacy PCI function 1 (8086:2792) is intentionally not bound.
 
 Installation (one step, no manual registry edits)

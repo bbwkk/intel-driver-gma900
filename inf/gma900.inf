@@ -9,6 +9,7 @@
 ;   PCI\VEN_8086&DEV_2592   mobile 915GM / 915GMS / 910GML
 ;   PCI\VEN_8086&DEV_2582   desktop 915G / 915GV / 910GL
 ;   PCI\VEN_8086&DEV_258A   server E7221
+;   PCI\VEN_8086&DEV_2782   desktop 915G / 915GV / 910GL (second ID)
 ;
 ; The package is deliberately vendor neutral: no OEM SUBSYS/REV specific
 ; entries are required, because every GMA 900 device exposes the same display
@@ -19,12 +20,18 @@
 ; same package can be built and validated for portability; the reference test
 ; machine (an Acer Aspire 1640, Pentium M) is 32-bit only.
 ;
-; Contents of the driver package (see scripts/build_and_test.sh):
+; Contents of the driver package (see scripts/package_release.sh):
 ;   gma900.sys      - kernel mode display miniport (WDDM 1.1)
+;   gma900umd.dll   - D3D9Ex user-mode display driver (copied to System32)
 ;   gma900.inf      - this file
-;   gma900.cat      - catalogue produced by the build/signing script
 ;   gma900-diag.exe - user mode diagnostic tool
-;   install.bat, uninstall.bat, collect-logs.bat
+;   install.bat, uninstall.bat
+;   LICENSE, INSTALL.txt
+; gma900.cat and gma900-test.crt are added by a signed test build.
+;
+; QEMU test device IDs (1B36:0005 pci-testdev and 1234:1111 stdvga) are kept
+; in this development copy for VM bring-up; scripts/package_release.sh strips
+; them from the release INF.
 ;
 ; NOTE ABOUT PCI FUNCTION 1 (DEV_2792):
 ; The mobile GMA 900 exposes a second PCI function 00:02.1 (DEV_2792).  It is
@@ -43,13 +50,14 @@ Signature   = "$Windows NT$"
 Class       = Display
 ClassGUID   = {4d36e968-e325-11ce-bfc1-08002be10318}
 Provider    = %ProviderString%
-; Windows requires a four-part version here; the project version is 1.3.0-preview
-; (SemVer, see VERSION) and the INF adds the mandatory trailing .0.
+; Windows requires a four-part version here; the project version is 0.1.0
+; (SemVer, see VERSION), first public release.
 ; inf/inf_lint.py enforces the match.
-DriverVer   = 12/17/2026,8.15.1.0
+DriverVer   = 12/18/2026,8.15.1.0
 ; The catalogue is produced by the signing step.  An INF that names a missing
 ; .cat makes driver package validation fail, so it stays commented out for the
-; unsigned Stage 1 package.  Uncomment together with gma900.cat when signing.
+; unsigned release package (install it via Device Manager "Have Disk").
+; Uncomment together with gma900.cat when signing.
 ;CatalogFile = gma900.cat
 
 [DestinationDirs]

@@ -19,6 +19,17 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **v0.1.0 финал**: install.bat/uninstall.bat переписаны (без Stage 1/code 10
+  и без collect-logs/gma900-bind; signed: cert+testsigning+pnputil -i -a,
+  unsigned: инструкция Device Manager + devmgmt.msc; uninstall удаляет
+  System32\gma900umd.dll и называет Standard VGA Graphics Adapter);
+  INF-шапка обновлена (0.1.0, gma900umd.dll, DEV_2782, DriverVer
+  12/18/2026,8.15.1.0), QEMU ID (1B36:0005, 1234:1111) остаются в dev-INF и
+  вырезаются в `package_release.sh`; package_release.sh пишет `dist/SHA256SUMS`
+  (sha256 файлов + zip: 183 997 байт). README: бейдж Release на полный URL,
+  ссылка на README.ru.md, колонка Status у PCI ID, объединены пункты про 3D.
+  Тег `v0.1.0` (аннотированный) создан и запушен; `gh` на хосте нет —
+  GitHub Release выложить вручную командой или через веб.
 - **v0.1.0 (подготовка релиза, 1f72735)**: VERSION=0.1.0, INF DriverVer
   12/17/2026,8.15.1.0; INF: gma900umd.dll → System32 (`Gma900.Sys32 = 11`),
   AddReg `UserModeDriverName="gma900umd.dll"`, `InstalledDisplayDrivers=
