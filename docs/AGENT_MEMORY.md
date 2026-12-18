@@ -19,6 +19,25 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.87 РЕЗУЛЬТАТ (подтверждено на ноутбуке, запуск в Session 1 от
+  ACER через s1_run.cmd)**: `d3d9_test.exe 2` -> `GetDeviceCaps hr=0`
+  (PS=0xffff0200 VS=0xfffe0200 MaxTex=2048x2048), `CheckDeviceType hr=0`,
+  `CreateDeviceEx hr=0`, `Clear hr=0`, `PresentEx hr=0`, **`done 20 presents`**
+  без краша. В `gma900umd.log`: CreateResource (backbuffer 624x442 fmt=22
+  usage=1 + vertex/index buffers), SetViewport/SetRange/SetScissorRect/
+  SetRenderState/SetPixelShaderConst/SetTextureStageState, `stub pfnSetClipPlane`
+  (теперь не NULL), SetRenderTarget/SetDepthStencil, Clear/Flush/Present,
+  DestroyResource, DestroyDevice. KMD-милстоуны: create-alloc=9, open-alloc=10,
+  present=500, submit=511, **get-scanline=7787** (D3D9Ex активно опрашивает
+  PIPEB_DSL), control-interrupt=6; **`vsync=` в Gma900Regs не растёт (1)**,
+  sticky `vsync=0x1` (прерывание включено).
+  **Session-1 раннер**: PS 2.0 на Win7 — нет `Get-Content -Raw` и нет `*>`;
+  рабочий вариант: `[IO.File]::ReadAllText(...).Trim()` + `cmd /c $c > out 2>&1`,
+  установлен в Startup ACER (`s1_runner.bat`), команды пишутся в
+  `C:\Users\Public\s1_run.cmd` (через `> s1_run.cmd echo <cmd>`), результат —
+  `s1_out.txt`/`s1_done`, d3d9_test дублирует в `d3d9test.txt`.
+  `ProviderName` в реестре обновлён на `BBWK-GMA900`; `gma900.sys` 74 929 байт
+  (preview.87, курсор I-beam + CompanyName).
 - **preview.87 (Stage 3A, десятый шаг — заполнены все 121 слота
   D3DDDI_DEVICEFUNCS)**: `umd/gen_stubs.py` генерирует `umd/umd_stubs_gen.h`
   (точные stdcall-сигнатуры из WDK d3dumddi.h, `umd_fill_stubs()`), CreateDevice
