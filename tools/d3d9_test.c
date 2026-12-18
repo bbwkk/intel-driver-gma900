@@ -157,10 +157,10 @@ int main(int argc, char **argv)
                                                     D3DDEVTYPE_HAL,
                                                     D3DFMT_X8R8G8B8,
                                                     D3DFMT_X8R8G8B8, TRUE));
-    put("CheckDeviceType(hal,a8r8g8b8,a8r8g8b8,windowed) hr=0x%08lx\n",
+    put("CheckDeviceType(hal,x8r8g8b8,a8r8g8b8,windowed) hr=0x%08lx\n",
         (unsigned long)IDirect3D9Ex_CheckDeviceType(d3d, D3DADAPTER_DEFAULT,
                                                     D3DDEVTYPE_HAL,
-                                                    D3DFMT_A8R8G8B8,
+                                                    D3DFMT_X8R8G8B8,
                                                     D3DFMT_A8R8G8B8, TRUE));
     memset(&caps, 0, sizeof(caps));
     hr = IDirect3D9Ex_GetDeviceCaps(d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, &caps);

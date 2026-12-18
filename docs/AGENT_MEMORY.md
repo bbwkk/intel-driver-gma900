@@ -19,6 +19,16 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.85 (Stage 3A, восьмой шаг)**: в D3DCAPS9 добавлен
+  `D3DPMISCCAPS_SEPARATEALPHABLEND (0x2000)` → PrimitiveMiscCaps = `0x00002CF2`
+  (бит 0x4 не ставить: d3d9-валидатор 0x7541bfbf его запрещает). Причина:
+  последний блокер HAL в d3d9.dll — валидатор 0x7541be9f (из CEnum::CEnum
+  0x7541c98a), проверка `0x7541bf71: test [esi+0x20],0x2000; je 0x75461f5b`
+  → 0 (HAL off). В `d3d9_test.c` CheckDeviceType теперь
+  (HAL, X8R8G8B8 display, A8R8G8B8 backbuffer).
+  После preview.84: GetAdapterDisplayModeEx hr=0 (1280x800 fmt=22 rr=60
+  scanline=1 rot=1), GetAdapterModeCount(X8R8G8B8)=3, FORMATOP-проверка
+  пройдена; GetDeviceCaps/CreateDeviceEx всё ещё 0x8876086A из-за 0x2000.
 - **preview.84 (Stage 3A, седьмой шаг — снята блокировка HAL)**: в
   `k_format_ops` у `D3DDDIFMT_A8R8G8B8` убраны `FORMATOP_DISPLAYMODE (0x400)`
   и `FORMATOP_3DACCELERATION (0x800)` (теперь `0x0018e119`); `X8R8G8B8` остаётся

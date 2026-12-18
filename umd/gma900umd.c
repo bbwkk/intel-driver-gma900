@@ -763,7 +763,8 @@ static HRESULT APIENTRY umd_GetCaps(HANDLE hAdapter, D3DDDIARG_GETCAPS *p)
                                       D3DPMISCCAPS_CULLCCW |
                                       D3DPMISCCAPS_COLORWRITEENABLE |
                                       D3DPMISCCAPS_TSSARGTEMP |
-                                      D3DPMISCCAPS_BLENDOP;
+                                      D3DPMISCCAPS_BLENDOP |
+                                      D3DPMISCCAPS_SEPARATEALPHABLEND;
             caps->RasterCaps = D3DPRASTERCAPS_DITHER | D3DPRASTERCAPS_ZTEST |
                                D3DPRASTERCAPS_SCISSORTEST;
             caps->SrcBlendCaps = blend;
