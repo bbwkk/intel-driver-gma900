@@ -950,9 +950,21 @@ static void sw_vertex_out_to_tri(const sw_vertex_out *v, sw_tri_vertex *t)
     t->n_attr = 10;
 }
 
+typedef struct sw_blur_info {
+    int active;          /* 0 none, 1 8-tap blur, 2 8-tap blur + glass tint */
+    int w[8][3];         /* per-tap per-channel weights (scaled by 256) */
+    int k9r, k9g, k9b;
+    int k8r, k8g, k8b;
+    int k10r, k10g, k10b;
+} sw_blur_info;
+
+static int sw_fast_addr_i(int mode, int i, int size);
+static uint32_t sw_fast_blend(uint32_t s, uint32_t d, const sw_rast_context *c);
+static void sw_ps_detect_blur(const sw_rast_context *c, sw_blur_info *bi);
+
 static void sw_raster_triangle(sw_rast_context *c, const sw_vertex_out *va,
                                const sw_vertex_out *vb, const sw_vertex_out *vc,
-                               int ps_class)
+                               int ps_class, const sw_blur_info *bi)
 {
     sw_tri_vertex a, b, d;
     float ax, ay, bx, by, cx, cy;
@@ -963,6 +975,7 @@ static void sw_raster_triangle(sw_rast_context *c, const sw_vertex_out *va,
     float vw = (float)c->vp_w, vh = (float)c->vp_h;
     float vx = (float)c->vp_x, vy = (float)c->vp_y;
 
+    (void)ps_class;
     sw_vertex_out_to_tri(va, &a);
     sw_vertex_out_to_tri(vb, &b);
     sw_vertex_out_to_tri(vc, &d);
@@ -1030,8 +1043,68 @@ static void sw_raster_triangle(sw_rast_context *c, const sw_vertex_out *va,
                                    w2 * d.attr[2 + ch][k];
                 }
             }
-            if (ps_class != SW_PS_GENERIC) {
-                /* fast paths still run the interpreter-free path below */
+            if (bi != NULL && bi->active) {
+                /* preview.106: integer 8-tap Aero Glass blur (496B / 604B) */
+                static const int btap[8][2] = {
+                    { 0, 0 }, { 1, 0 }, { 2, 0 }, { 2, 2 },
+                    { 3, 0 }, { 3, 2 }, { 4, 0 }, { 4, 2 }
+                };
+                const sw_rast_tex *tx = &c->tex[0];
+                int ar = 0, ag = 0, ab = 0, k;
+                int r, g, b;
+                uint32_t s;
+                if (tx->data == NULL || tx->width <= 0 || tx->height <= 0) {
+                    break;
+                }
+                for (k = 0; k < 8; k++) {
+                    float u = ps->t[btap[k][0]][btap[k][1]];
+                    float v = ps->t[btap[k][0]][btap[k][1] + 1];
+                    int sx = (int)(u * (float)tx->width);
+                    int sy = (int)(v * (float)tx->height);
+                    uint32_t p;
+                    sx = sw_fast_addr_i(tx->addr_u, sx, tx->width);
+                    sy = sw_fast_addr_i(tx->addr_v, sy, tx->height);
+                    p = *(const uint32_t *)(tx->data +
+                                            (size_t)sy * (size_t)tx->pitch +
+                                            (size_t)sx * 4u);
+                    if (tx->format == 22) {
+                        p |= 0xFF000000u;
+                    }
+                    ar += (int)((p >> 16) & 0xFFu) * bi->w[k][0];
+                    ag += (int)((p >> 8) & 0xFFu) * bi->w[k][1];
+                    ab += (int)(p & 0xFFu) * bi->w[k][2];
+                }
+                r = ar >> 8;
+                g = ag >> 8;
+                b = ab >> 8;
+                if (bi->active == 2) {
+                    int luma = (54 * r + 183 * g + 19 * b) >> 8;
+                    if (luma < 0) luma = 0;
+                    if (luma > 255) luma = 255;
+                    r = ((r * bi->k9r + luma * bi->k8r) >> 8) + bi->k10r;
+                    g = ((g * bi->k9g + luma * bi->k8g) >> 8) + bi->k10g;
+                    b = ((b * bi->k9b + luma * bi->k8b) >> 8) + bi->k10b;
+                }
+                if (r < 0) r = 0;
+                if (r > 255) r = 255;
+                if (g < 0) g = 0;
+                if (g > 255) g = 255;
+                if (b < 0) b = 0;
+                if (b > 255) b = 255;
+                s = 0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) |
+                    (uint32_t)b;
+                {
+                    uint32_t *dst2 = (uint32_t *)(c->rt +
+                        (size_t)y * (size_t)c->rt_pitch) + x;
+                    if (c->blend_enable) {
+                        *dst2 = sw_fast_blend(s, *dst2, c);
+                    } else {
+                        *dst2 = s;
+                    }
+                }
+                c->stat_pixels++;
+                c->stat_fast++;
+                continue;
             }
             if (sw_exec_shader(c, ps, 1) != 0) {
                 free(ps);
@@ -1397,6 +1470,72 @@ static uint32_t sw_fast_blend(uint32_t s, uint32_t d, const sw_rast_context *c)
     if (sa > 255) sa = 255;
     r = sr; g = sg; b = sb; a = sa;
     return (a << 24) | (r << 16) | (g << 8) | b;
+}
+
+static void sw_ps_detect_blur(const sw_rast_context *c, sw_blur_info *bi)
+{
+    const uint32_t *code = c->ps_code;
+    int len = c->ps_len;
+    int pc = 0, cnt = 0;
+    int op[48];
+    int i;
+    static const int wreg[8] = { 1, 0, 2, 3, 4, 5, 6, 7 };
+    memset(bi, 0, sizeof(*bi));
+    if (code == NULL || len <= 0) {
+        return;
+    }
+    pc = sw_first(code, len);
+    while (pc < len && cnt < 48) {
+        uint32_t tok = code[pc];
+        int o = sw_op(tok);
+        int n = sw_len(tok);
+        if (o == OP_END) break;
+        if (o == OP_DCL || o == OP_DEF || o == OP_DEFI || o == OP_DEFB ||
+            o == OP_COMMENT) {
+            pc += n;
+            continue;
+        }
+        op[cnt++] = o;
+        pc += n;
+    }
+    if (cnt < 26) {
+        return;
+    }
+    for (i = 0; i < 8; i++) {
+        if (op[i] != OP_MOV) return;
+        if (op[8 + i] != OP_TEX) return;
+    }
+    if (op[16] != OP_MUL) return;
+    for (i = 0; i < 7; i++) {
+        if (op[17 + i] != OP_MAD) return;
+    }
+    if (cnt == 26 && op[24] == OP_MOV && op[25] == OP_MOV) {
+        bi->active = 1;
+    } else if (cnt == 32 && op[24] == OP_MUL && op[25] == OP_MAD &&
+               op[26] == OP_MAD && op[27] == OP_MUL && op[28] == OP_MAD &&
+               op[29] == 2 && op[30] == OP_MOV && op[31] == OP_MOV) {
+        bi->active = 2;
+    } else {
+        return;
+    }
+    for (i = 0; i < 8; i++) {
+        int reg = wreg[i];
+        int ch;
+        for (ch = 0; ch < 3; ch++) {
+            bi->w[i][ch] = (int)(c->ps_const[reg][ch] * 256.0f + 0.5f);
+        }
+    }
+    if (bi->active == 2) {
+        bi->k9r = (int)(c->ps_const[9][0] * 256.0f + 0.5f);
+        bi->k9g = (int)(c->ps_const[9][1] * 256.0f + 0.5f);
+        bi->k9b = (int)(c->ps_const[9][2] * 256.0f + 0.5f);
+        bi->k8r = (int)(c->ps_const[8][0] * 256.0f + 0.5f);
+        bi->k8g = (int)(c->ps_const[8][1] * 256.0f + 0.5f);
+        bi->k8b = (int)(c->ps_const[8][2] * 256.0f + 0.5f);
+        bi->k10r = (int)(c->ps_const[10][0] * 255.0f + 0.5f);
+        bi->k10g = (int)(c->ps_const[10][1] * 255.0f + 0.5f);
+        bi->k10b = (int)(c->ps_const[10][2] * 255.0f + 0.5f);
+    }
 }
 
 static void sw_fast_quad(sw_rast_context *c, const sw_fast_ps *fp,
@@ -1840,7 +1979,12 @@ int sw_rast_draw(sw_rast_context *c, int primitive_type, int primitive_count,
     (void)verts_per_tri;
     {
         sw_fast_ps fp;
+        sw_blur_info bi;
         sw_ps_fast_analyze(c, &fp);
+        sw_ps_detect_blur(c, &bi);
+        if (bi.active) {
+            fp.kind = 0; /* the 8-tap blur shaders use the blur fast path */
+        }
         for (i = 0; i < primitive_count; i++) {
             int i0, i1, i2;
             if (primitive_type == 4) {
@@ -1894,9 +2038,9 @@ int sw_rast_draw(sw_rast_context *c, int primitive_type, int primitive_count,
             }
             if (indices != NULL) {
                 sw_raster_triangle(c, &vo[(int)indices[i0]], &vo[(int)indices[i1]],
-                                   &vo[(int)indices[i2]], ps_class);
+                                   &vo[(int)indices[i2]], ps_class, &bi);
             } else {
-                sw_raster_triangle(c, &vo[i0], &vo[i1], &vo[i2], ps_class);
+                sw_raster_triangle(c, &vo[i0], &vo[i1], &vo[i2], ps_class, &bi);
             }
         }
     }

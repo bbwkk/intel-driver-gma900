@@ -194,6 +194,153 @@ TEST_CASE(test_sw_rast_fast_mul_t2)
     CHECK((rt[0] >> 16 & 0xFFu) == 0x80u || (rt[0] >> 16 & 0xFFu) == 0x7Fu);
 }
 
+
+/* Helper: build a ps_2_0 program matching the Aero Glass 8-tap blur
+ * signature (8 mov, 8 texld, mul, 7 mad, mov, mov) with weights in c0..c7. */
+static int build_blur_ps(uint32_t *out, int glass)
+{
+    static const int wreg[8] = { 1, 0, 2, 3, 4, 5, 6, 7 };
+    int n = 0, i;
+    /* def c8 = (1,0,0,0) */
+    out[n++] = (5u << 24) | 0x51u;
+    out[n++] = P_CONST(8);
+    out[n++] = 0x3F800000u; out[n++] = 0; out[n++] = 0; out[n++] = 0;
+    /* dcl t1..t4, dcl_2d s0 */
+    for (i = 1; i <= 4; i++) { out[n++] = I_DCL(2); out[n++] = P_TEXREG(i); out[n++] = 0; }
+    out[n++] = I_DCL(2); out[n++] = P_SAMPLER(0); out[n++] = 0;
+    /* 8 movs: r0.x=t1.z r0.y=t1.w r1.x=t2.z r1.y=t2.w ... */
+    for (i = 1; i <= 4; i++) {
+        out[n++] = I_MOV(2); out[n++] = P_TEMP(i - 1) | 0x00010000u;
+        out[n++] = P_TEXREG(i) | 0x00AA0000u;              /* .zzzz */
+        out[n++] = I_MOV(2); out[n++] = P_TEMP(i - 1) | 0x00020000u;
+        out[n++] = P_TEXREG(i) | 0x00FF0000u;              /* .wwww */
+    }
+    /* 8 texlds */
+    out[n++] = I_TEX(3); out[n++] = P_TEMP(0) | 0x000F0000u;
+    out[n++] = P_TEXREG(0) | SWZ_ID; out[n++] = P_SAMPLER(0);
+    out[n++] = I_TEX(3); out[n++] = P_TEMP(4) | 0x000F0000u;
+    out[n++] = P_TEXREG(1) | SWZ_ID; out[n++] = P_SAMPLER(0);
+    out[n++] = I_TEX(3); out[n++] = P_TEMP(5) | 0x000F0000u;
+    out[n++] = P_TEXREG(2) | SWZ_ID; out[n++] = P_SAMPLER(0);
+    out[n++] = I_TEX(3); out[n++] = P_TEMP(1) | 0x000F0000u;
+    out[n++] = P_TEMP(1) | SWZ_ID; out[n++] = P_SAMPLER(0);
+    out[n++] = I_TEX(3); out[n++] = P_TEMP(6) | 0x000F0000u;
+    out[n++] = P_TEXREG(3) | SWZ_ID; out[n++] = P_SAMPLER(0);
+    out[n++] = I_TEX(3); out[n++] = P_TEMP(2) | 0x000F0000u;
+    out[n++] = P_TEMP(2) | SWZ_ID; out[n++] = P_SAMPLER(0);
+    out[n++] = I_TEX(3); out[n++] = P_TEMP(7) | 0x000F0000u;
+    out[n++] = P_TEXREG(4) | SWZ_ID; out[n++] = P_SAMPLER(0);
+    out[n++] = I_TEX(3); out[n++] = P_TEMP(3) | 0x000F0000u;
+    out[n++] = P_TEMP(3) | SWZ_ID; out[n++] = P_SAMPLER(0);
+    /* mul r0.xyz, r0, c1 */
+    out[n++] = I_MUL(3); out[n++] = P_TEMP(0) | 0x00070000u;
+    out[n++] = P_TEMP(0) | SWZ_ID; out[n++] = P_CONST(1) | SWZ_ID;
+    /* 7 mads: c0*r4, c2*r5, c3*r1, c4*r6, c5*r2, c6*r7, c7*r3 */
+    for (i = 0; i < 7; i++) {
+        int r = (i == 0) ? 4 : (i == 1) ? 5 : (i == 2) ? 1 : (i == 3) ? 6 :
+                (i == 4) ? 2 : (i == 5) ? 7 : 3;
+        out[n++] = (4u << 24) | 4u; /* MAD */
+        out[n++] = P_TEMP(0) | 0x00070000u;
+        out[n++] = P_CONST(wreg[i]) | SWZ_ID;
+        out[n++] = P_TEMP(r) | SWZ_ID;
+        out[n++] = P_TEMP(0) | SWZ_ID;
+    }
+    if (glass) {
+        /* mul r0.w, r0.yyyy, c11.x ; mad r0.w, r0.xxxx, c11.y, r0.w ;
+         * mad r0.w, r0.zzzz, c11.z, r0.w */
+        out[n++] = I_MUL(3); out[n++] = P_TEMP(0) | 0x00080000u;
+        out[n++] = P_TEMP(0) | 0x00550000u; out[n++] = P_CONST(11) | 0x00E40000u;
+        out[n++] = (4u << 24) | 4u; out[n++] = P_TEMP(0) | 0x00080000u;
+        out[n++] = P_TEMP(0) | 0x00000000u; out[n++] = P_CONST(11) | 0x00550000u;
+        out[n++] = P_TEMP(0) | 0x00FF0000u;
+        out[n++] = (4u << 24) | 4u; out[n++] = P_TEMP(0) | 0x00080000u;
+        out[n++] = P_TEMP(0) | 0x00AA0000u; out[n++] = P_CONST(11) | 0x00AA0000u;
+        out[n++] = P_TEMP(0) | 0x00FF0000u;
+        /* mul r0.xyz, r0, c9 ; mad r0.xyz, r0.wwww, c8, r0 ; add r0.xyz, r0, c10 */
+        out[n++] = I_MUL(3); out[n++] = P_TEMP(0) | 0x00070000u;
+        out[n++] = P_TEMP(0) | SWZ_ID; out[n++] = P_CONST(9) | SWZ_ID;
+        out[n++] = (4u << 24) | 4u; out[n++] = P_TEMP(0) | 0x00070000u;
+        out[n++] = P_TEMP(0) | 0x00FF0000u; out[n++] = P_CONST(8) | SWZ_ID;
+        out[n++] = P_TEMP(0) | SWZ_ID;
+        out[n++] = (3u << 24) | 2u; out[n++] = P_TEMP(0) | 0x00070000u;
+        out[n++] = P_TEMP(0) | SWZ_ID; out[n++] = P_CONST(10) | SWZ_ID;
+        /* mov r0.w, c11.w */
+        out[n++] = I_MOV(2); out[n++] = P_TEMP(0) | 0x00080000u;
+        out[n++] = P_CONST(11) | 0x00FF0000u;
+    } else {
+        /* mov r0.w, c8.x */
+        out[n++] = I_MOV(2); out[n++] = P_TEMP(0) | 0x00080000u;
+        out[n++] = P_CONST(8) | 0x00000000u;
+    }
+    out[n++] = I_MOV(2); out[n++] = P_COLOROUT(0) | 0x000F0000u;
+    out[n++] = P_TEMP(0) | SWZ_ID;
+    out[n++] = I_END;
+    return n;
+}
+
+static void sw_test_blur(int glass)
+{
+    enum { W = 8, H = 8 };
+    uint32_t rt[W * H];
+    uint32_t texdata[4] = { 0xFF3366CCu, 0xFFCC6633u, 0xFF11AA55u, 0xFFFFFFFFu };
+    uint32_t ps[512];
+    int pslen = build_blur_ps(ps, glass);
+    test_vertex vb[4];
+    sw_rast_context c;
+    int i;
+
+    for (i = 0; i < 4; i++) {
+        memset(&vb[i], 0, sizeof(vb[i]));
+        vb[i].z = 0.0f; vb[i].w = 1.0f;
+        vb[i].u = 0.5f; vb[i].v = 0.5f; /* centre texel (1,1) = white */
+    }
+    vb[0].x = -1; vb[0].y = -1; vb[1].x = 1; vb[1].y = -1;
+    vb[2].x = 1;  vb[2].y = 1;  vb[3].x = -1; vb[3].y = 1;
+    memset(rt, 0, sizeof(rt));
+    memset(&c, 0, sizeof(c));
+    c.rt = (uint8_t *)rt; c.rt_width = W; c.rt_height = H;
+    c.rt_pitch = W * 4; c.rt_format = 21;
+    c.vp_x = 0; c.vp_y = 0; c.vp_w = W; c.vp_h = H;
+    c.color_write_enable = 0xF;
+    c.vs_code = g_vs; c.vs_len = (int)(sizeof(g_vs) / 4);
+    c.ps_code = ps; c.ps_len = pslen;
+    c.streams[0].base = (const uint8_t *)vb;
+    c.streams[0].stride = (int)sizeof(test_vertex);
+    c.elements[0].stream = 0; c.elements[0].offset = 0; c.elements[0].type = 3;
+    c.elements[0].usage = 0; c.elements[0].usage_index = 0;
+    c.elements[1].stream = 0; c.elements[1].offset = 16; c.elements[1].type = 1;
+    c.elements[1].usage = 5; c.elements[1].usage_index = 0;
+    c.element_count = 2;
+    c.tex[0].data = (const uint8_t *)texdata;
+    c.tex[0].width = 2; c.tex[0].height = 2; c.tex[0].pitch = 8; c.tex[0].format = 21;
+    c.tex[0].addr_u = 0; c.tex[0].addr_v = 0;
+    for (i = 0; i < 8; i++) {
+        int k = (i == 0) ? 1 : i; /* wreg: index0->c1, others->c{i} */
+        c.ps_const[k][0] = 0.125f; c.ps_const[k][1] = 0.125f;
+        c.ps_const[k][2] = 0.125f; c.ps_const[k][3] = 0.125f;
+    }
+    c.ps_const[8][0] = 1.0f;
+    c.ps_const[9][0] = 1.0f; c.ps_const[9][1] = 1.0f; c.ps_const[9][2] = 1.0f;
+    c.ps_const[10][0] = 0.0f; c.ps_const[10][1] = 0.0f; c.ps_const[10][2] = 0.0f;
+    c.ps_const[11][0] = 0.7152f; c.ps_const[11][1] = 0.2126f;
+    c.ps_const[11][2] = 0.0722f; c.ps_const[11][3] = 1.0f;
+
+    CHECK_EQ_U32((uint32_t)sw_rast_draw(&c, 5, 2, NULL, 0), 0u);
+    CHECK(c.stat_fast > 0);                 /* blur fast path used */
+    CHECK_EQ_U32((uint32_t)c.stat_pixels, 64u);
+    /* tap0 (c1=1/8) samples t0=(0.5,0.5) -> texel (1,1)=white; tap1 uses
+     * c0=0 (not set in the test) and taps 2..7 (c2..c6=1/8, c7 unset) read
+     * t1..t4=(0,0) -> texel (0,0)=0x3366CC */
+    if (!glass) {
+        CHECK_EQ_U32(rt[0], 0xFF466CB8u);
+    } else {
+        /* r = r + luma(c8=(1,0,0,0)), luma = 105 */
+        CHECK_EQ_U32(rt[0], 0xFFAF6CB8u);
+    }
+}
+TEST_CASE(test_sw_rast_blur8) { sw_test_blur(0); }
+TEST_CASE(test_sw_rast_blur8_glass) { sw_test_blur(1); }
+
 TEST_CASE(test_sw_rast_classify)
 {
     CHECK_EQ_U32((uint32_t)sw_rast_ps_classify(g_ps, (int)(sizeof(g_ps) / 4)),

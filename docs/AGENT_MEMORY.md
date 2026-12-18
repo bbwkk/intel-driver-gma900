@@ -19,6 +19,23 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.106 (целочисленный 8-tap Aero Glass blur)**: `sw_ps_detect_blur`
+  распознаёт 496B (`8×mov, 8×texld, mul, 7×mad, mov, mov`) и 604B
+  (+ `mul,mad,mad,mul,mad,add,mov,mov` = glass tint) и при совпадении
+  отключает quad fast-path; в `sw_raster_triangle` добавлена ветка: 8 тапов
+  `t0.xy,t1.xy,t2.xy,t2.zw,t3.xy,t3.zw,t4.xy,t4.zw` (веса c1,c0,c2..c7,
+  масштаб 256), целочисленная сумма `>>8`, для 604B `luma=(54r+183g+19b)>>8`,
+  `rgb=(rgb*c9 + luma*c8)>>8 + c10`, alpha=255; запись через blend.
+  Тесты: `build_blur_ps` (496B/604B программно) — 266 assertions PASS.
+  Aero (watchdog): blur fast=26616 (draw#6, 204×574) 31 мс, fast=66140
+  (draw#7, strip 68, 66140 px) 78 мс; draw#10 fast=1 0 мс (381808 px);
+  draw#2 fast=16 0 мс.  Остаются медленными: draw#8 (list 208, fast=91 из
+  104) 203 мс — остальные 13 квадов/не-квад треугольники идут через
+  float-интерпретатор; сумма кадра ~510 мс (draw#1..#10 в этом прогоне:
+  0,0,0,0,15,31,78,203,0,0 мс + прочие).  Скриншот aero_screen106.png —
+  100%?? см. лог.  Следующее: ускорить оставшиеся 13 квадов draw#8
+  (интерполяция `t2` в 16.16 fixed-point в raster_tri для 88B) и blur-ветку
+  (вынести barycentric-интерполяцию attr[2..9] за пределы blur-ветки).
 - **preview.105 (быстрый fast-quad + t2)**: `sw_fast_quad` переписан:
   проверки (blend/format/color_write/kind) вынесены из цикла, 1:1 ветка —
   целочисленный сканлайн по строкам (без float в x-цикле), kind 7
