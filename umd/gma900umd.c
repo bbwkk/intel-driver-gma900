@@ -137,6 +137,8 @@ typedef struct _UMD_RESOURCE {
     D3DDDIFORMAT Format;
     UINT Width, Height, Pitch;
     UINT Usage;
+    void *sys_mem;             /* runtime-owned system memory (pSurfList[0].pSysMem) */
+    UINT pool;                 /* D3DDDIPOOL_* */
 } UMD_RESOURCE;
 
 typedef struct _UMD_DEVICE {
@@ -729,8 +731,16 @@ static HRESULT APIENTRY umd_ValidateDevice(HANDLE h, D3DDDIARG_VALIDATETEXTUREST
 static void *umd_lock_alloc(UMD_DEVICE *d, UMD_RESOURCE *r)
 {
     D3DDDICB_LOCK l;
-    if (d == NULL || r == NULL || r->hAllocation == 0 ||
-        d->cbs.pfnLockCb == NULL) {
+    if (d == NULL || r == NULL) {
+        return NULL;
+    }
+    /* preview.102: DWM's ring VB/IB and staging textures live in
+     * D3DDDIPOOL_SYSTEMMEM memory owned by the runtime (pSurfList[0].pSysMem).
+     * There is no WDDM allocation for them - read the system memory directly */
+    if (r->sys_mem != NULL) {
+        return r->sys_mem;
+    }
+    if (r->hAllocation == 0 || d->cbs.pfnLockCb == NULL) {
         return NULL;
     }
     memset(&l, 0, sizeof(l));
@@ -746,7 +756,10 @@ static void *umd_lock_alloc(UMD_DEVICE *d, UMD_RESOURCE *r)
 static void umd_unlock_alloc(UMD_DEVICE *d, UMD_RESOURCE *r)
 {
     D3DDDICB_UNLOCK u;
-    if (d == NULL || r == NULL || r->hAllocation == 0 ||
+    if (d == NULL || r == NULL) {
+        return;
+    }
+    if (r->sys_mem != NULL || r->hAllocation == 0 ||
         d->cbs.pfnUnlockCb == NULL) {
         return;
     }
@@ -1038,11 +1051,15 @@ static HRESULT APIENTRY umd_Lock(HANDLE h, D3DDDIARG_LOCK *p)
                 (void *)p->hResource);
         return E_INVALIDARG;
     }
-    data = umd_lock_alloc(d, r);
-    if (data == NULL) {
-        umd_log("Lock FAILED hr=0x%lx res=%p", (unsigned long)E_FAIL,
-                (void *)p->hResource);
-        return E_FAIL;
+    if (r->sys_mem != NULL || p->Flags.NotifyOnly) {
+        data = r->sys_mem; /* runtime-owned memory, no LockCb */
+    } else {
+        data = umd_lock_alloc(d, r);
+        if (data == NULL) {
+            umd_log("Lock FAILED hr=0x%lx res=%p", (unsigned long)E_FAIL,
+                    (void *)p->hResource);
+            return E_FAIL;
+        }
     }
     {
         /* preview.101: the runtime locks sub-ranges of ring vertex buffers
@@ -1125,9 +1142,30 @@ static HRESULT APIENTRY umd_CreateResource(HANDLE h, D3DDDIARG_CREATERESOURCE *p
     r->Width = w;
     r->Height = hgt;
     r->Pitch = w * 4;
+    r->pool = p->Pool;
+    if (p->pSurfList != NULL && p->pSurfList[0].pSysMem != NULL) {
+        r->sys_mem = (void *)p->pSurfList[0].pSysMem;
+        if (p->pSurfList[0].SysMemPitch != 0) {
+            r->Pitch = p->pSurfList[0].SysMemPitch;
+        }
+    }
     r->Usage = p->Flags.RenderTarget ? 1u
              : (p->Flags.Texture ? 2u
              : ((p->Flags.VertexBuffer || p->Flags.IndexBuffer) ? 3u : 4u));
+    umd_log("CreateResource %p %ux%u fmt=%lu pool=%u sysmem=%p syspitch=%u flags=0x%x",
+            (void *)r, w, hgt, (unsigned long)p->Format, (unsigned)p->Pool,
+            r->sys_mem, (unsigned)r->Pitch, (unsigned)p->Flags.Value);
+    if (r->sys_mem != NULL && p->Pool == 3u /* D3DDDIPOOL_SYSTEMMEM */) {
+        /* pure system-memory resource owned by the runtime: no WDDM
+         * allocation at all (saves aperture and kernel transitions) */
+        p->hResource = (HANDLE)r;
+        if (p->Flags.Primary) {
+            d->primary = r;
+        }
+        umd_log("CreateResource %p SYSTEM pool usage=%lu pitch=%u", (void *)r,
+                (unsigned long)r->Usage, (unsigned)r->Pitch);
+        return S_OK;
+    }
     memset(&ai, 0, sizeof(ai));
     {
         GMA900_UMD_ALLOC_PRIV2 priv;
@@ -1180,7 +1218,7 @@ static HRESULT APIENTRY umd_DestroyResource(HANDLE h, HANDLE res)
         if (d->primary == r) {
             d->primary = NULL;
         }
-        if (r->hRuntimeResource != NULL && d->cbs.pfnDeallocateCb != NULL) {
+        if (r->hAllocation != 0 && d->cbs.pfnDeallocateCb != NULL) {
             D3DDDICB_DEALLOCATE dealloc;
             memset(&dealloc, 0, sizeof(dealloc));
             dealloc.hResource = r->hRuntimeResource;

@@ -19,6 +19,29 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.102 (pSysMem — ЖИВОЙ КАДР AERO!)**: d3d10level9 создаёт
+  D3DDDIPOOL_SYSTEMMEM (3) ресурсы (кольцевой VB 640032×1, IB 120006×1,
+  staging-текстуры) САМ и передаёт буфер через `pSurfList[0].pSysMem`
+  (+ SysMemPitch); при Lock(NotifyOnly) отдаёт приложению именно pSysMem.
+  UMD: `UMD_RESOURCE` += `sys_mem`, `pool`; CreateResource сохраняет
+  sys_mem/SysMemPitch->Pitch, для Pool==3 с sys_mem НЕ вызывает AllocateCb
+  (hAllocation=0, hKMResource=0); umd_lock_alloc/unlock_alloc при sys_mem
+  обходят LockCb/UnlockCb; DDI Lock при sys_mem или NotifyOnly не зовёт
+  LockCb и выставляет pSurfData из sys_mem с учётом Range/Area/Box;
+  DestroyResource зовёт DeallocateCb только если hAllocation!=0.
+  РЕЗУЛЬТАТ (Aero, Composition=1 + рестарт uxsms, watchdog):
+  `vb0: 0.000 0.000 0.500 1.000 … 1280.000 0.000 0.500 1.000` (реальные
+  вершины!), **`stats: pixels=1021921 tris=2`** для draw#1 (обои 1280×800),
+  draw#2 320×47: 14674 px, draw#3 51160 px и т.д.;
+  `aero_screen102.png` — 99.7% ненулевых пикселей, 107 740 уникальных цветов
+  (рабочий стол Windows 7 с обоями, иконками и панелью задач нарисован
+  программным растеризатором!).  Тайминги: draw#1 2090 ms (полный экран,
+  интерпретатор на пиксель — fast-path классифицирован ps=2, но реального
+  ускоренного цикла ещё нет), draw#2 312 ms, draw#3 1139 ms, draw#4 187,
+  #5 109, #6 0 ms.  Present hr=0x0, DestroyDevice нет, DDI stub=0.
+  Watchdog вернул Basic (Composition=0, enabled=0).  Следующее: реальные
+  быстрые пути ps (без интерпретатора на пиксель) и снижение времени кадра
+  (сейчас ~2 с на полноэкранный квад).
 - **preview.101 (Lock range/area/box + диагностика вершин)**: `umd_Lock`
   теперь учитывает RangeValid (Range.Offset), AreaValid (Area.top/left*bpp),
   BoxValid (Box.Top/Left*bpp) и логирует первые 10 Lock (hRes/flags/range/
