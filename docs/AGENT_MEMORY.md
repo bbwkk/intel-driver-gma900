@@ -19,6 +19,26 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **v0.1.0 (подготовка релиза, 1f72735)**: VERSION=0.1.0, INF DriverVer
+  12/17/2026,8.15.1.0; INF: gma900umd.dll → System32 (`Gma900.Sys32 = 11`),
+  AddReg `UserModeDriverName="gma900umd.dll"`, `InstalledDisplayDrivers=
+  "gma900umd"`; добавлен PCI ID 8086:2782 (core/pci.h/.c + INF + тест = 4);
+  provider BBWK-GMA900. Логирование opt-in: UMD пишет лог только при наличии
+  `C:\Users\Public\gma900umd.debug`; KMD дампит Gma900Trace/Milestones/
+  Sticky/Regs (и поток) только при `Gma900DebugTrace != 0` в ключе службы
+  (читается в DriverEntry через `gma900_read_debug_flag`). `scripts/package_release.sh`
+  → `dist/gma900-wddm-v0.1.0-win7-x86.zip` (184 196 байт: INSTALL.txt, LICENSE,
+  gma900-diag.exe, gma900.inf, gma900.sys 76 199, gma900umd.dll 38 400,
+  install.bat, uninstall.bat). Новые: README.md (EN, переписан), README.ru.md,
+  ROADMAP.md, CHANGELOG.md, docs/RELEASE_v0.1.0.md, docs/INSTALL.txt.
+  **Проверено на ноутбуке (release-умолчания)**: после ребута с новым .sys
+  Gma900Trace/Regs не пишутся (удалённые значения не вернулись), лог UMD не
+  создаётся; `d3d9_test.exe 2` → GetDeviceCaps/CreateDeviceEx/Clear/PresentEx =
+  S_OK, `done 20 presents`. С debug-триггерами (gma900umd.debug +
+  Gma900DebugTrace=1 + ребут) лог и Gma900Regs снова появляются. `pnputil -a`
+  неподписанный пакет отклоняет (нет Authenticode-каталога) — установка
+  «Have Disk» из Диспетчера устройств; подписанная тестовая сборка — pnputil.
+  Тег v0.1.0 и GitHub Release НЕ создавались (ждём команды пользователя).
 - **preview.87 РЕЗУЛЬТАТ (подтверждено на ноутбуке, запуск в Session 1 от
   ACER через s1_run.cmd)**: `d3d9_test.exe 2` -> `GetDeviceCaps hr=0`
   (PS=0xffff0200 VS=0xfffe0200 MaxTex=2048x2048), `CheckDeviceType hr=0`,
