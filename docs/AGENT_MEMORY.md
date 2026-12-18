@@ -19,6 +19,31 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.103 (фиксы half-pixel + shadow + быстрые пути)**: в sw_rast
+  убран лишний `-0.5` в screen-трансформе (d3d10level9 уже применяет
+  D3D9 half-pixel offset), центры пикселей целые (px=x, py=y) → покрытие
+  1:1 (1280×800 → 1 024 000 пикселей); в UMD `D3DDDIPOOL_SYSTEMMEM == 1`
+  (было проверка 3) — для pool=1 с pSysMem AllocateCb не вызывается;
+  добавлены **RAM-shadow** буферы (`UMD_RESOURCE.shadow` — calloc для
+  не-shared и не-sysmem ресурсов ≤16 МБ): lock/unlock работают с shadow
+  (без LockCb), Present перед PresentCb копирует shadow→реальную аллокацию
+  через LockCb+memcpy+UnlockCb, DDI Lock с shadow возвращает shadow+offset;
+  DestroyResource free(shadow).  В sw_rast добавлены **быстрые целочисленные
+  сканлайн-пути** для осевыровненных квадов: `sw_ps_fast_analyze` (solid
+  const/v0, tex copy, tex*const, tex*v0), `sw_fast_texel` (nearest,
+  A8R8G8B8/X8R8G8B8/A8/L8/A8L8, wrap/mirror/clamp), `sw_fast_blend`
+  (ONE/INVSRCALPHA premultiplied, SRCALPHA/INVSRCALPHA), `sw_fast_quad`
+  (заполнение прямоугольника с интерполяцией u/v), `sw_try_fast_quad`
+  (детект axis-aligned квада, 2 треугольника, w=1).  Тест: 186 assertions,
+  включая 1:1 покрытие ровно W×H со scissor (stat_pixels==32) — PASS.
+  **На железе Aero не проверено в этом цикле**: рабочий стол был переключён
+  на classic.theme (HKCU Themes\CurrentTheme = classic.theme — окно
+  «Персонализация» открыто, тема «упрощённый стиль»), поэтому
+  DwmIsCompositionEnabled=0 даже при Composition=1 + рестарте uxsms; попытка
+  прописать Aero.theme+ThemeActive=1 без перезахода не помогла.  Скриншот
+  aero_screen103.png — Basic-стол с окном «Персонализация» (98.4% ненулевых
+  пикселей).  `d3d9_test`/`d3d10l9_test` с preview.103 зелёные.
+  Следующее: вернуть Aero-тему (или перезайти) и снять тайминги draw#1..#6.
 - **preview.102 (pSysMem — ЖИВОЙ КАДР AERO!)**: d3d10level9 создаёт
   D3DDDIPOOL_SYSTEMMEM (3) ресурсы (кольцевой VB 640032×1, IB 120006×1,
   staging-текстуры) САМ и передаёт буфер через `pSurfList[0].pSysMem`

@@ -123,6 +123,12 @@ TEST_CASE(test_sw_rast_textured_quad_alpha_scissor)
     CHECK_EQ_U32((uint32_t)sw_rast_draw(&c, 5 /* triangle strip */, 2, NULL, 0),
                  0u);
     CHECK(c.stat_triangles >= 2);
+    /* 1:1 coverage: every scissor pixel (x 0..3, y 0..7 including the
+     * bottom/right edges) must be shaded exactly once */
+    CHECK_EQ_U32((uint32_t)c.stat_pixels, 32u);
+    CHECK(rt[0] != 0u);
+    CHECK(rt[3 + 7 * W] != 0u);
+    CHECK_EQ_U32(rt[4 + 7 * W], 0u);
     /* scissor: columns 4..7 untouched */
     CHECK_EQ_U32(rt[5 + 3 * W], 0u);
     /* clip-space y is flipped: screen bottom (y=7) has texcoord v=0 and

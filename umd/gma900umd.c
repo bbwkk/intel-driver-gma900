@@ -139,6 +139,8 @@ typedef struct _UMD_RESOURCE {
     UINT Usage;
     void *sys_mem;             /* runtime-owned system memory (pSurfList[0].pSysMem) */
     UINT pool;                 /* D3DDDIPOOL_* */
+    void *shadow;              /* cached RAM copy for GPU/WDDM resources */
+    int shadow_dirty;
 } UMD_RESOURCE;
 
 typedef struct _UMD_DEVICE {
@@ -740,6 +742,10 @@ static void *umd_lock_alloc(UMD_DEVICE *d, UMD_RESOURCE *r)
     if (r->sys_mem != NULL) {
         return r->sys_mem;
     }
+    if (r->shadow != NULL) {
+        r->shadow_dirty = 1;
+        return r->shadow;
+    }
     if (r->hAllocation == 0 || d->cbs.pfnLockCb == NULL) {
         return NULL;
     }
@@ -759,7 +765,7 @@ static void umd_unlock_alloc(UMD_DEVICE *d, UMD_RESOURCE *r)
     if (d == NULL || r == NULL) {
         return;
     }
-    if (r->sys_mem != NULL || r->hAllocation == 0 ||
+    if (r->sys_mem != NULL || r->shadow != NULL || r->hAllocation == 0 ||
         d->cbs.pfnUnlockCb == NULL) {
         return;
     }
@@ -1053,6 +1059,9 @@ static HRESULT APIENTRY umd_Lock(HANDLE h, D3DDDIARG_LOCK *p)
     }
     if (r->sys_mem != NULL || p->Flags.NotifyOnly) {
         data = r->sys_mem; /* runtime-owned memory, no LockCb */
+    } else if (r->shadow != NULL) {
+        data = r->shadow;  /* cached RAM copy, no LockCb */
+        r->shadow_dirty = 1;
     } else {
         data = umd_lock_alloc(d, r);
         if (data == NULL) {
@@ -1155,7 +1164,14 @@ static HRESULT APIENTRY umd_CreateResource(HANDLE h, D3DDDIARG_CREATERESOURCE *p
     umd_log("CreateResource %p %ux%u fmt=%lu pool=%u sysmem=%p syspitch=%u flags=0x%x",
             (void *)r, w, hgt, (unsigned long)p->Format, (unsigned)p->Pool,
             r->sys_mem, (unsigned)r->Pitch, (unsigned)p->Flags.Value);
-    if (r->sys_mem != NULL && p->Pool == 3u /* D3DDDIPOOL_SYSTEMMEM */) {
+    /* preview.103: D3DDDIPOOL_SYSTEMMEM is 1 (not 3!) */
+    if (r->sys_mem == NULL && !(p->Flags.Value & 0x800u /* SharedResource */)) {
+        size_t ssz = (size_t)r->Pitch * (size_t)r->Height;
+        if (r->Pitch > 0 && r->Height > 0 && ssz <= 16u * 1024u * 1024u) {
+            r->shadow = calloc(1, ssz);
+        }
+    }
+    if (r->sys_mem != NULL && p->Pool == 1u /* D3DDDIPOOL_SYSTEMMEM */) {
         /* pure system-memory resource owned by the runtime: no WDDM
          * allocation at all (saves aperture and kernel transitions) */
         p->hResource = (HANDLE)r;
@@ -1223,6 +1239,10 @@ static HRESULT APIENTRY umd_DestroyResource(HANDLE h, HANDLE res)
             memset(&dealloc, 0, sizeof(dealloc));
             dealloc.hResource = r->hRuntimeResource;
             d->cbs.pfnDeallocateCb(d->hRTDevice, &dealloc);
+        }
+        if (r->shadow != NULL) {
+            free(r->shadow);
+            r->shadow = NULL;
         }
         umd_res_free(r);
     }
@@ -1328,6 +1348,26 @@ static HRESULT APIENTRY umd_Present(HANDLE h, CONST D3DDDIARG_PRESENT *p)
                               ? dst->hAllocation
                               : 0;
     pres.hContext = d->hContext;
+    if (src->shadow != NULL && src->hAllocation != 0 &&
+        d->cbs.pfnLockCb != NULL && d->cbs.pfnUnlockCb != NULL) {
+        /* preview.103: flush the cached RAM copy into the WDDM allocation
+         * with one linear memcpy right before presenting */
+        D3DDDICB_LOCK l;
+        D3DDDICB_UNLOCK u;
+        D3DKMT_HANDLE ha = src->hAllocation;
+        memset(&l, 0, sizeof(l));
+        l.hAllocation = src->hAllocation;
+        l.Flags.LockEntire = 1;
+        if (SUCCEEDED(d->cbs.pfnLockCb(d->hRTDevice, &l)) && l.pData != NULL) {
+            memcpy(l.pData, src->shadow,
+                   (size_t)src->Pitch * (size_t)src->Height);
+            memset(&u, 0, sizeof(u));
+            u.NumAllocations = 1;
+            u.phAllocations = &ha;
+            d->cbs.pfnUnlockCb(d->hRTDevice, &u);
+        }
+        src->shadow_dirty = 0;
+    }
     {
         HRESULT phr = d->cbs.pfnPresentCb(d->hRTDevice, &pres);
         umd_log("Present flags=0x%x flipInt=%u srcAlloc=%x dstAlloc=%x hr=0x%lx",

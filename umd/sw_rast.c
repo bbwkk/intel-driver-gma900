@@ -967,12 +967,14 @@ static void sw_raster_triangle(sw_rast_context *c, const sw_vertex_out *va,
     sw_vertex_out_to_tri(vb, &b);
     sw_vertex_out_to_tri(vc, &d);
     /* clip -> screen: sx = vx + (x/w*0.5+0.5)*vw - 0.5 */
-    a.x = vx + (a.x / a.inv_w * 0.5f + 0.5f) * vw - 0.5f;
-    a.y = vy + (0.5f - a.y / a.inv_w * 0.5f) * vh - 0.5f;
-    b.x = vx + (b.x / b.inv_w * 0.5f + 0.5f) * vw - 0.5f;
-    b.y = vy + (0.5f - b.y / b.inv_w * 0.5f) * vh - 0.5f;
-    d.x = vx + (d.x / d.inv_w * 0.5f + 0.5f) * vw - 0.5f;
-    d.y = vy + (0.5f - d.y / d.inv_w * 0.5f) * vh - 0.5f;
+    /* preview.103: the D3D9 half-pixel offset is already applied by the
+     * shader (d3d10level9); pixel centers are integers */
+    a.x = vx + (a.x / a.inv_w * 0.5f + 0.5f) * vw;
+    a.y = vy + (0.5f - a.y / a.inv_w * 0.5f) * vh;
+    b.x = vx + (b.x / b.inv_w * 0.5f + 0.5f) * vw;
+    b.y = vy + (0.5f - b.y / b.inv_w * 0.5f) * vh;
+    d.x = vx + (d.x / d.inv_w * 0.5f + 0.5f) * vw;
+    d.y = vy + (0.5f - d.y / d.inv_w * 0.5f) * vh;
     ax = a.x; ay = a.y;
     bx = b.x; by = b.y;
     cx = d.x; cy = d.y;
@@ -1004,7 +1006,7 @@ static void sw_raster_triangle(sw_rast_context *c, const sw_vertex_out *va,
     c->stat_triangles++;
     for (y = miny; y <= maxy; y++) {
         for (x = minx; x <= maxx; x++) {
-            float px = (float)x + 0.5f, py = (float)y + 0.5f;
+            float px = (float)x, py = (float)y;
             float w0 = ((bx - px) * (cy - py) - (by - py) * (cx - px)) / area;
             float w1 = ((cx - px) * (ay - py) - (cy - py) * (ax - px)) / area;
             float w2 = 1.0f - w0 - w1;
@@ -1167,6 +1169,366 @@ int sw_rast_debug_vertex(const sw_rast_context *c, int vtx, float pos[4],
     return 0;
 }
 
+
+/* ------------------------------------------------------------------ */
+/* preview.103: fast integer scanline paths for axis-aligned quads     */
+/* ------------------------------------------------------------------ */
+typedef struct sw_fast_ps {
+    int kind;      /* 0 generic, 1 solid const, 2 solid v0, 3 tex copy,
+                      4 tex * const, 5 tex * vertex colour */
+    int sampler;
+    int const_idx;
+    float const_rgba[4];
+} sw_fast_ps;
+
+static void sw_ps_fast_analyze(const sw_rast_context *c, sw_fast_ps *fp)
+{
+    const uint32_t *code = c->ps_code;
+    int len = c->ps_len;
+    int pc = 0, cnt = 0;
+    int op[8];
+    uint32_t p[8][4];
+    int i;
+    memset(fp, 0, sizeof(*fp));
+    if (code == NULL || len <= 0) {
+        return;
+    }
+    pc = sw_first(code, len);
+    while (pc < len && cnt < 8) {
+        uint32_t tok = code[pc];
+        int o = sw_op(tok);
+        int np = sw_param_count(tok);
+        int n = sw_len(tok);
+        if (o == OP_END) break;
+        if (o == OP_DCL || o == OP_DEF || o == OP_DEFI || o == OP_DEFB ||
+            o == OP_COMMENT) {
+            pc += n;
+            continue;
+        }
+        op[cnt] = o;
+        for (i = 0; i < 4; i++) {
+            p[cnt][i] = (np > i) ? code[pc + 1 + i] : 0;
+        }
+        cnt++;
+        pc += n;
+    }
+    if (cnt == 1 && op[0] == OP_MOV && sw_regtype(p[0][0]) == RT_COLOROUT) {
+        if (sw_regtype(p[0][1]) == RT_CONST) {
+            int k = sw_regnum(p[0][1]);
+            if (k >= 0 && k < SW_RAST_MAX_PS_CONST) {
+                fp->kind = 1;
+                fp->const_idx = k;
+                memcpy(fp->const_rgba, c->ps_const[k], sizeof(fp->const_rgba));
+            }
+        } else if (sw_regtype(p[0][1]) == RT_INPUT) {
+            fp->kind = 2;
+        }
+        return;
+    }
+    if (cnt >= 2 && op[0] == OP_TEX) {
+        int sampler = sw_regnum(p[0][2]);
+        int tex_temp = sw_regnum(p[0][0]);
+        if (cnt == 2 && op[1] == OP_MOV &&
+            sw_regtype(p[1][0]) == RT_COLOROUT &&
+            sw_regnum(p[1][1]) == tex_temp) {
+            fp->kind = 3;
+            fp->sampler = sampler;
+            return;
+        }
+        if (cnt == 3 && op[1] == OP_MUL && op[2] == OP_MOV &&
+            sw_regtype(p[2][0]) == RT_COLOROUT &&
+            sw_regnum(p[1][0]) == sw_regnum(p[2][1])) {
+            int other = (sw_regnum(p[1][1]) == tex_temp) ? p[1][2] : p[1][1];
+            if (sw_regtype(other) == RT_CONST) {
+                int k = sw_regnum(other);
+                if (k >= 0 && k < SW_RAST_MAX_PS_CONST) {
+                    fp->kind = 4;
+                    fp->sampler = sampler;
+                    fp->const_idx = k;
+                    memcpy(fp->const_rgba, c->ps_const[k],
+                           sizeof(fp->const_rgba));
+                }
+                return;
+            }
+            if (sw_regtype(other) == RT_INPUT) {
+                fp->kind = 5;
+                fp->sampler = sampler;
+                return;
+            }
+        }
+    }
+}
+
+static int sw_fast_addr_i(int mode, int i, int size)
+{
+    if (size <= 0) {
+        return 0;
+    }
+    if (mode == 2 /* clamp */) {
+        if (i < 0) i = 0;
+        if (i >= size) i = size - 1;
+        return i;
+    }
+    if (mode == 1 /* mirror */) {
+        int period = size * 2;
+        i = ((i % period) + period) % period;
+        if (i >= size) i = period - 1 - i;
+        return i;
+    }
+    /* wrap */
+    i = ((i % size) + size) % size;
+    return i;
+}
+
+/* nearest texel as 0xAARRGGBB */
+static uint32_t sw_fast_texel(const sw_rast_tex *t, float u, float v)
+{
+    int tx, ty;
+    const uint8_t *p;
+    if (t == NULL || t->data == NULL || t->width <= 0 || t->height <= 0) {
+        return 0;
+    }
+    tx = (int)(u * (float)t->width);
+    ty = (int)(v * (float)t->height);
+    tx = sw_fast_addr_i(t->addr_u, tx, t->width);
+    ty = sw_fast_addr_i(t->addr_v, ty, t->height);
+    p = t->data + (size_t)ty * (size_t)t->pitch;
+    switch (t->format) {
+    case 28: { /* A8 */
+        uint32_t a = p[tx];
+        return (a << 24) | (a << 16) | (a << 8) | a;
+    }
+    case 50: { /* L8 */
+        uint32_t l = p[tx];
+        return 0xFF000000u | (l << 16) | (l << 8) | l;
+    }
+    case 51: { /* A8L8 */
+        uint32_t l = p[tx * 2];
+        uint32_t a = p[tx * 2 + 1];
+        return (a << 24) | (l << 16) | (l << 8) | l;
+    }
+    case 21:
+    case 22:
+    default: {
+        uint32_t d = *(const uint32_t *)(p + (size_t)tx * 4);
+        if (t->format == 22) {
+            d |= 0xFF000000u;
+        }
+        return d;
+    }
+    }
+}
+
+static uint32_t sw_fast_blend(uint32_t s, uint32_t d, const sw_rast_context *c)
+{
+    uint32_t sr, sg, sb, sa, dr, dg, db, da, r, g, b, a;
+    if (!c->blend_enable) {
+        return s;
+    }
+    sr = (s >> 16) & 0xFF; sg = (s >> 8) & 0xFF; sb = s & 0xFF; sa = s >> 24;
+    dr = (d >> 16) & 0xFF; dg = (d >> 8) & 0xFF; db = d & 0xFF; da = d >> 24;
+    if (c->src_blend == 2 && c->dest_blend == 6) {
+        /* premultiplied alpha: src + dst*(1-sa) */
+        uint32_t ia = 255 - sa;
+        sr = sr + (dr * ia + 127) / 255;
+        sg = sg + (dg * ia + 127) / 255;
+        sb = sb + (db * ia + 127) / 255;
+        sa = sa + (da * ia + 127) / 255;
+    } else if (c->src_blend == 5 && c->dest_blend == 6) {
+        uint32_t ia = 255 - sa;
+        sr = (sr * sa + dr * ia + 127) / 255;
+        sg = (sg * sa + dg * ia + 127) / 255;
+        sb = (sb * sa + db * ia + 127) / 255;
+        sa = (sa * sa + da * ia + 127) / 255;
+    } else {
+        /* unsupported blend mode: leave source unchanged */
+        return s;
+    }
+    if (sr > 255) sr = 255;
+    if (sg > 255) sg = 255;
+    if (sb > 255) sb = 255;
+    if (sa > 255) sa = 255;
+    r = sr; g = sg; b = sb; a = sa;
+    return (a << 24) | (r << 16) | (g << 8) | b;
+}
+
+static void sw_fast_quad(sw_rast_context *c, const sw_fast_ps *fp,
+                         float xmin, float xmax, float ymin, float ymax,
+                         float u0, float v0, float dudx, float dudy,
+                         float dvdx, float dvdy,
+                         const float vcol[4])
+{
+    int x0 = (int)ceilf(xmin), x1 = (int)floorf(xmax);
+    int y0 = (int)ceilf(ymin), y1 = (int)floorf(ymax);
+    int x, y;
+    const sw_rast_tex *tex = &c->tex[fp->sampler & 7];
+    uint32_t cr = 0, cg = 0, cb = 0, ca = 255;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > c->rt_width - 1) x1 = c->rt_width - 1;
+    if (y1 > c->rt_height - 1) y1 = c->rt_height - 1;
+    if (c->scissor_enable) {
+        if (x0 < c->sc_left) x0 = c->sc_left;
+        if (y0 < c->sc_top) y0 = c->sc_top;
+        if (x1 > c->sc_right - 1) x1 = c->sc_right - 1;
+        if (y1 > c->sc_bottom - 1) y1 = c->sc_bottom - 1;
+    }
+    if (x0 > x1 || y0 > y1) {
+        return;
+    }
+    if (fp->kind == 1 || fp->kind == 4) {
+        cr = (uint32_t)(fp->const_rgba[0] * 255.0f + 0.5f);
+        cg = (uint32_t)(fp->const_rgba[1] * 255.0f + 0.5f);
+        cb = (uint32_t)(fp->const_rgba[2] * 255.0f + 0.5f);
+        ca = (uint32_t)(fp->const_rgba[3] * 255.0f + 0.5f);
+    } else if (fp->kind == 2 || fp->kind == 5) {
+        cr = (uint32_t)(vcol[0] * 255.0f + 0.5f);
+        cg = (uint32_t)(vcol[1] * 255.0f + 0.5f);
+        cb = (uint32_t)(vcol[2] * 255.0f + 0.5f);
+        ca = (uint32_t)(vcol[3] * 255.0f + 0.5f);
+    }
+    if (cr > 255) cr = 255;
+    if (cg > 255) cg = 255;
+    if (cb > 255) cb = 255;
+    if (ca > 255) ca = 255;
+    for (y = y0; y <= y1; y++) {
+        uint32_t *dst = (uint32_t *)(c->rt + (size_t)y * (size_t)c->rt_pitch);
+        float v = v0 + dvdy * ((float)y - ymin) + dvdx * ((float)x0 - xmin);
+        float u = u0 + dudx * ((float)x0 - xmin) + dudy * ((float)y - ymin);
+        for (x = x0; x <= x1; x++, u += dudx, v += dvdy) {
+            uint32_t s;
+            if (fp->kind == 1) {
+                s = (ca << 24) | (cr << 16) | (cg << 8) | cb;
+            } else if (fp->kind == 2) {
+                s = (ca << 24) | (cr << 16) | (cg << 8) | cb;
+            } else {
+                s = sw_fast_texel(tex, u, v);
+                if (fp->kind == 4 || fp->kind == 5) {
+                    uint32_t sr = (s >> 16) & 0xFF, sg = (s >> 8) & 0xFF;
+                    uint32_t sb = s & 0xFF, sa = s >> 24;
+                    sr = (sr * cr + 127) / 255;
+                    sg = (sg * cg + 127) / 255;
+                    sb = (sb * cb + 127) / 255;
+                    sa = (sa * ca + 127) / 255;
+                    s = (sa << 24) | (sr << 16) | (sg << 8) | sb;
+                }
+            }
+            s = sw_fast_blend(s, dst[x], c);
+            if (c->color_write_enable == 0xF) {
+                dst[x] = s;
+            } else {
+                uint32_t m = 0;
+                if (c->color_write_enable & 1) m |= 0x00FF0000u;
+                if (c->color_write_enable & 2) m |= 0x0000FF00u;
+                if (c->color_write_enable & 4) m |= 0x000000FFu;
+                if (c->color_write_enable & 8) m |= 0xFF000000u;
+                dst[x] = (dst[x] & ~m) | (s & m);
+            }
+            c->stat_pixels++;
+        }
+    }
+}
+
+static int sw_try_fast_quad(sw_rast_context *c, const sw_fast_ps *fp,
+                            const sw_vertex_out *v0, const sw_vertex_out *v1,
+                            const sw_vertex_out *v2, const sw_vertex_out *v3)
+{
+    const sw_vertex_out *vs[4];
+    float sx[4], sy[4];
+    float xmin, xmax, ymin, ymax;
+    float u[4], vv[4];
+    float dudx, dvdy; /* du/dx, dv/dy (affine 2D quad) */
+    int i;
+    float vw = (float)c->vp_w, vh = (float)c->vp_h;
+    float vx = (float)c->vp_x, vy = (float)c->vp_y;
+    if (fp->kind == 0 || fp->kind == 3 || fp->kind == 4 || fp->kind == 5) {
+        /* needs a texture for kinds >= 3 */
+    }
+    if (fp->kind >= 3 && (c->tex[fp->sampler & 7].data == NULL ||
+                          c->tex[fp->sampler & 7].width <= 0 ||
+                          c->tex[fp->sampler & 7].height <= 0)) {
+        return 0;
+    }
+    if (fp->kind >= 3 && c->tex[fp->sampler & 7].min_filter != 0 &&
+        c->tex[fp->sampler & 7].min_filter != 0) {
+        /* keep bilinear textures on the generic path for now */
+        if (c->tex[fp->sampler & 7].mag_filter != 0 ||
+            c->tex[fp->sampler & 7].min_filter != 0) {
+            return 0;
+        }
+    }
+    vs[0] = v0; vs[1] = v1; vs[2] = v2; vs[3] = v3;
+    for (i = 0; i < 4; i++) {
+        if (vs[i]->pos[3] != 1.0f && vs[i]->pos[3] != 0.0f) {
+            return 0; /* perspective: use the generic path */
+        }
+        sx[i] = vx + (vs[i]->pos[0] * 0.5f + 0.5f) * vw;
+        sy[i] = vy + (0.5f - vs[i]->pos[1] * 0.5f) * vh;
+        u[i] = vs[i]->t[0][0];
+        vv[i] = vs[i]->t[0][1];
+    }
+    xmin = xmax = sx[0];
+    ymin = ymax = sy[0];
+    for (i = 1; i < 4; i++) {
+        if (sx[i] < xmin) xmin = sx[i];
+        if (sx[i] > xmax) xmax = sx[i];
+        if (sy[i] < ymin) ymin = sy[i];
+        if (sy[i] > ymax) ymax = sy[i];
+    }
+    /* axis-aligned: every vertex must be at one of the two x / two y edges */
+    for (i = 0; i < 4; i++) {
+        float ex = (fabsf(sx[i] - xmin) < 0.01f) ? xmin :
+                   ((fabsf(sx[i] - xmax) < 0.01f) ? xmax : 1e30f);
+        float ey = (fabsf(sy[i] - ymin) < 0.01f) ? ymin :
+                   ((fabsf(sy[i] - ymax) < 0.01f) ? ymax : 1e30f);
+        if (ex > 1e29f || ey > 1e29f) {
+            return 0;
+        }
+    }
+    if (xmax - xmin < 0.01f || ymax - ymin < 0.01f) {
+        return 0;
+    }
+    /* affine mapping from the corner vertices */
+    {
+        float ux = 0.0f, uy = 0.0f, vx2 = 0.0f, vy2 = 0.0f;
+        int ax = -1, ay = -1;
+        /* find a vertex at (xmin, ymin) and neighbours along the edges */
+        for (i = 0; i < 4; i++) {
+            if (fabsf(sx[i] - xmin) < 0.01f && fabsf(sy[i] - ymin) < 0.01f) {
+                ax = i;
+            }
+            if (fabsf(sx[i] - xmin) < 0.01f && fabsf(sy[i] - ymax) < 0.01f) {
+                ay = i;
+            }
+        }
+        if (ax < 0 || ay < 0) {
+            return 0;
+        }
+        for (i = 0; i < 4; i++) {
+            if (fabsf(sy[i] - sy[ax]) < 0.01f && fabsf(sx[i] - xmin) > 0.01f) {
+                ux = (u[i] - u[ax]) / (sx[i] - sx[ax]);
+                vx2 = (vv[i] - vv[ax]) / (sx[i] - sx[ax]);
+            }
+        }
+        for (i = 0; i < 4; i++) {
+            if (fabsf(sx[i] - sx[ax]) < 0.01f && fabsf(sy[i] - sy[ax]) > 0.01f) {
+                uy = (u[i] - u[ax]) / (sy[i] - sy[ax]);
+                vy2 = (vv[i] - vv[ax]) / (sy[i] - sy[ax]);
+            }
+        }
+        /* 2D quads have no cross dependency; reject rotated/sheared ones */
+        if (fabsf(ux) < 1e-9f || fabsf(vy2) < 1e-9f) {
+            return 0;
+        }
+        dudx = ux;
+        dvdy = vy2;
+        (void)uy; (void)vx2;
+        sw_fast_quad(c, fp, xmin, xmax, ymin, ymax, u[ax], vv[ax], dudx, 0.0f,
+                     0.0f, dvdy, vs[ax]->d0);
+    }
+    return 1;
+}
+
 int sw_rast_draw(sw_rast_context *c, int primitive_type, int primitive_count,
                  const uint32_t *indices, int base_vertex)
 {
@@ -1216,6 +1578,37 @@ int sw_rast_draw(sw_rast_context *c, int primitive_type, int primitive_count,
     }
     c->stat_draws++;
     (void)verts_per_tri;
+    {
+        sw_fast_ps fp;
+        sw_ps_fast_analyze(c, &fp);
+        if (fp.kind != 0 && primitive_count == 2 &&
+            (primitive_type == 5 || primitive_type == 4)) {
+            const sw_vertex_out *q0, *q1, *q2, *q3;
+            int ok = 0;
+            if (primitive_type == 5) {
+                q0 = indices ? &vo[(int)indices[0]] : &vo[0];
+                q1 = indices ? &vo[(int)indices[1]] : &vo[1];
+                q2 = indices ? &vo[(int)indices[2]] : &vo[2];
+                q3 = indices ? &vo[(int)indices[3]] : &vo[3];
+                ok = 1;
+            } else if (indices != NULL) {
+                q0 = &vo[(int)indices[0]];
+                q1 = &vo[(int)indices[1]];
+                q2 = &vo[(int)indices[2]];
+                q3 = &vo[(int)indices[5]];
+                ok = 1;
+            } else {
+                q0 = &vo[0]; q1 = &vo[1]; q2 = &vo[2]; q3 = &vo[5];
+                ok = 1;
+            }
+            if (ok && sw_try_fast_quad(c, &fp, q0, q1, q2, q3)) {
+                c->stat_triangles += 2;
+                c->stat_fast++;
+                free(vo);
+                return 0;
+            }
+        }
+    }
     for (i = 0; i < primitive_count; i++) {
         int i0, i1, i2;
         if (primitive_type == 4) {
