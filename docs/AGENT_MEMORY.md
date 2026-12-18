@@ -19,6 +19,24 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.88 (Stage 3, VSync IRQ проверен)**: `Gma900Regs` дополнен
+  `IMR/IER/IIR/PIPESTAT` и счётчиками `ctrl-irq-on/off` (device->CtrlIrqOn/Off).
+  `tools/vsync_test.c` (D3DKMTWaitForVerticalBlankEvent ×10): **10/10 ok**,
+  интервалы 15–16 мс (первый 46), суммарно **202 мс** (~60 Гц), `vsync=` вырос
+  с 0 до **10**, `ctrl-irq-on/off` 3→13. Прерывание работает — `d3d9_test.exe`
+  его просто не использовал (в конце теста IMR=0xffffffff/IER=0/IIR=0/PIPESTAT=0x202).
+  `tools/dwm_state.c` — печатает DwmIsCompositionEnabled (через dwmapi).
+- **preview.89 (пробный DWM/UxSms)**: в реестр прописаны Composition=1,
+  CompositionPolicy=2, UseMachineCheck=0, Animations=0 (HKU\SID acer\...\DWM
+  и HKLM\SOFTWARE\Microsoft\Windows\DWM). Последовательность
+  stop/start uxsms + watchdog (stop+start в конце): uxsms перезапускается,
+  dwm.exe (session 1) жив, **DwmIsCompositionEnabled = 0** (композиция не
+  включилась; Basic). В логе UMD за время попытки: dwm открывает адаптер
+  (OpenAdapter), `GetCaps 13,3,4,6,7`, затем CloseAdapter — до CreateDevice не
+  доходит; DDI stub'ов / CreateResource / DrawPrimitive / Present от dwm нет.
+  В Application Event Log ошибок dwm.exe/milcore нет. Watchdog вернул рабочий
+  стол (Basic). Дальше: выяснить, почему DWM не создаёт D3D9Ex-устройство
+  (DwmIsCompositionEnabled=0) — возможно нужен WDDM-1.1 признак/иное условие.
 - **v0.1.0 ОПУБЛИКОВАН**: GitHub Release → https://github.com/bbwkk/intel-driver-gma900/releases/tag/v0.1.0 (prerelease, tag v0.1.0 = commit 81c13d4), ассеты: gma900-wddm-v0.1.0-win7-x86.zip (183 997 байт, sha256 9325ddef1c27cae8dcad3f0412f25ba6c87777b93b0da2e7fb81839902e656c3) и SHA256SUMS (769 байт). `gh` на хосте агента не установлен — релиз создан через GitHub REST API (POST /releases + upload assets) на Python urllib с PAT пользователя.
 - **v0.1.0 финал**: install.bat/uninstall.bat переписаны (без Stage 1/code 10
   и без collect-logs/gma900-bind; signed: cert+testsigning+pnputil -i -a,

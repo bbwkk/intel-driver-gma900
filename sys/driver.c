@@ -533,7 +533,9 @@ static ULONG gma900_regs_format(char *out, ULONG cap)
         "VGACNTRL=%08x PIPEACONF=%08x PIPEBCONF=%08x "
         "DPLL_A=%08x DPLL_B=%08x "
         "HTOTAL_B=%08x HBLANK_B=%08x VTOTAL_B=%08x PIPESRC_B=%08x "
-        "PFIT_CTL=%08x PFIT_RATIO=%08x LVDS=%08x vsync=%lu\n",
+        "PFIT_CTL=%08x PFIT_RATIO=%08x LVDS=%08x vsync=%lu "
+        "IMR=%08x IER=%08x IIR=%08x PIPESTAT=%08x "
+        "ctrl-irq-on=%lu ctrl-irq-off=%lu\n",
         (unsigned long)GMA900_RD(GMA900_DSPACNTR),
         (unsigned long)GMA900_RD(GMA900_DSPAADDR),
         (unsigned long)GMA900_RD(GMA900_DSPASTRIDE),
@@ -554,7 +556,13 @@ static ULONG gma900_regs_format(char *out, ULONG cap)
         (unsigned long)GMA900_RD(GMA900_PFIT_CONTROL),
         (unsigned long)GMA900_RD(0x61234u),
         (unsigned long)GMA900_RD(GMA900_LVDS),
-        (unsigned long)(d != NULL ? d->VsyncCount : 0u));
+        (unsigned long)(d != NULL ? d->VsyncCount : 0u),
+        (unsigned long)GMA900_RD(0x020A8u),
+        (unsigned long)GMA900_RD(0x020A0u),
+        (unsigned long)GMA900_RD(0x020A4u),
+        (unsigned long)GMA900_RD(d->PipeIndex == 1u ? 0x71024u : 0x70024u),
+        (unsigned long)(d != NULL ? d->CtrlIrqOn : 0u),
+        (unsigned long)(d != NULL ? d->CtrlIrqOff : 0u));
 }
 
 static const char *const gma900_ms_names[GMA900_MS_COUNT] = {

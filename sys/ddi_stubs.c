@@ -2423,6 +2423,11 @@ NTSTATUS NTAPI DxgkDdiControlInterrupt(PVOID a, ULONG InterruptType,
             gma900_sync_irq_cb(&s);
         }
         device->VsyncEnabled = EnableInterrupt ? 1u : 0u;
+        if (EnableInterrupt) {
+            device->CtrlIrqOn++;
+        } else {
+            device->CtrlIrqOff++;
+        }
         gma900_sticky("vsync", device->VsyncEnabled);
     }
     return STATUS_SUCCESS;
