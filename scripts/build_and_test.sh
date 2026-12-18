@@ -245,7 +245,7 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "CompanyName", "bbwk"
+            VALUE "CompanyName", "BBWK-GMA900"
             VALUE "FileDescription", "gma900 WDDM 1.1 display driver"
             VALUE "FileVersion", "$DRIVER_VERSION_NUM"
             VALUE "InternalName", "gma900.sys"
@@ -376,8 +376,39 @@ if [ -f "$ROOT/.toolchain/umdinc/d3dumddi.h" ]; then
     "$DLLTOOL32" -k -d "$ROOT/umd/gma900umd.def" -l "$BUILD/umd/libgma900umd.a" || \
         die "dlltool for gma900umd failed"
     # shellcheck disable=SC2086
+    cat >"$BUILD/umd/version.rc" <<EOF
+1 VERSIONINFO
+FILEVERSION $DRIVER_VERSION_COMMA
+PRODUCTVERSION $DRIVER_VERSION_COMMA
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "BBWK-GMA900"
+            VALUE "FileDescription", "GMA 900 D3D9Ex user-mode display driver"
+            VALUE "FileVersion", "$DRIVER_VERSION_NUM"
+            VALUE "InternalName", "gma900umd.dll"
+            VALUE "OriginalFilename", "gma900umd.dll"
+            VALUE "ProductName", "gma900 WDDM driver"
+            VALUE "ProductVersion", "$DRIVER_VERSION_NUM"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
+EOF
+    "$TOOLCHAIN/sysroot/usr/bin/i686-w64-mingw32-windres" -c 1252 -O coff \
+        "$BUILD/umd/version.rc" -o "$BUILD/umd/version_rc.o" || die "gma900umd windres failed"
     "$MINGW32_CC" -O2 -s -shared -o "$BUILD/umd/gma900umd.dll" \
-        "$ROOT/umd/gma900umd.c" "$ROOT/umd/gma900umd.def" \
+        "$ROOT/umd/gma900umd.c" "$ROOT/umd/gma900umd.def" "$BUILD/umd/version_rc.o" \
         -idirafter "$ROOT/.toolchain/umdinc" || die "gma900umd build failed"
     info "build/umd/gma900umd.dll ($(stat -c '%s' "$BUILD/umd/gma900umd.dll") bytes)"
 else

@@ -51,6 +51,37 @@ typedef struct _UMD_ADAPTER {
 } UMD_ADAPTER;
 #define UMD_ADAPTER_MAGIC 0x41554D47u /* 'GMUA' */
 
+void umd_log_stub(const char *name);
+
+#include "umd_stubs_gen.h"
+
+static void umd_log_stub_impl(const char *name)
+{
+    static const char *seen[128];
+    static unsigned char count[128];
+    UINT i;
+    for (i = 0; i < 128; i++) {
+        if (seen[i] == name) {
+            if (count[i] < 2) {
+                count[i]++;
+                umd_log("DDI stub %s", name);
+            }
+            return;
+        }
+        if (seen[i] == NULL) {
+            seen[i] = name;
+            count[i] = 1;
+            umd_log("DDI stub %s", name);
+            return;
+        }
+    }
+}
+
+void umd_log_stub(const char *name)
+{
+    umd_log_stub_impl(name);
+}
+
 typedef struct _GMA900_UMD_ALLOC_PRIV2 {
     UINT Magic;
     UINT Width;
@@ -720,6 +751,11 @@ static HRESULT APIENTRY umd_GetCaps(HANDLE hAdapter, D3DDDIARG_GETCAPS *p)
             return S_OK;
         }
         return E_INVALIDARG;
+    case D3DDDICAPS_GETD3DQUERYDATA:
+        if (p->pData != NULL && p->DataSize != 0) {
+            memset(p->pData, 0, p->DataSize);
+        }
+        return S_OK;
     case D3DDDICAPS_GETD3DQUERYCOUNT:
         if (p->pData != NULL && p->DataSize >= sizeof(UINT)) {
             *(UINT *)p->pData = 0;
@@ -881,6 +917,7 @@ static HRESULT APIENTRY umd_CreateDevice(HANDLE hAdapter, D3DDDIARG_CREATEDEVICE
     p->hDevice = (HANDLE)d;
     f = p->pDeviceFuncs;
     memset(f, 0, sizeof(*f));
+    umd_fill_stubs(f); /* preview.87: every one of the 121 slots non-NULL */
     f->pfnSetRenderState = umd_SetRenderState;
     f->pfnUpdateWInfo = umd_UpdateWInfo;
     f->pfnValidateDevice = umd_ValidateDevice;

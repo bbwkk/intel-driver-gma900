@@ -2206,20 +2206,41 @@ NTSTATUS NTAPI DxgkDdiSetPointerShape(PVOID hAdapter, PVOID pArg)
         } else if ((flags & 1u /* Monochrome */) && pixels != 0 && pitch != 0) {
             PUCHAR src = (PUCHAR)(ULONG_PTR)pixels;
             ULONG andBytes = pitch * height;
+            static UCHAR inv[64 * 64];
+            RtlZeroMemory(inv, sizeof(inv));
             for (y = 0; y < h; y++) {
                 ULONG x;
                 for (x = 0; x < w; x++) {
                     int ab = (src[y * pitch + (x >> 3)] >> (7 - (x & 7))) & 1;
                     int xb = (src[andBytes + y * pitch + (x >> 3)] >> (7 - (x & 7))) & 1;
                     ULONG px;
-                    /* WDK monochrome cursor: AND=1 XOR=0 transparent,
-                     * AND=1 XOR=1 white, AND=0 XOR=0 black, AND=0 XOR=1 white */
+                    /* preview.87: monochrome cursor with XOR (e.g. the I-beam
+                     * in a white text field).  AND=1 XOR=1 -> black, the
+                     * transparent pixels next to it become a white outline. */
                     if (ab) {
-                        px = xb ? 0xFFFFFFFFu : 0x00000000u;
+                        px = xb ? 0xFF000000u : 0x00000000u;
+                        if (xb) {
+                            inv[y * 64 + x] = 1;
+                        }
                     } else {
                         px = xb ? 0xFFFFFFFFu : 0xFF000000u;
                     }
                     *(ULONG *)(buf + y * 256u + x * 4u) = px;
+                }
+            }
+            for (y = 0; y < h; y++) {
+                ULONG x;
+                for (x = 0; x < w; x++) {
+                    ULONG px = *(ULONG *)(buf + y * 256u + x * 4u);
+                    if (px != 0x00000000u) {
+                        continue;
+                    }
+                    if ((x > 0 && inv[y * 64 + x - 1]) ||
+                        (x + 1 < w && inv[y * 64 + x + 1]) ||
+                        (y > 0 && inv[(y - 1) * 64 + x]) ||
+                        (y + 1 < h && inv[(y + 1) * 64 + x])) {
+                        *(ULONG *)(buf + y * 256u + x * 4u) = 0xFFFFFFFFu;
+                    }
                 }
             }
         } else if ((flags & 4u /* MaskedColor */) && pixels != 0 && pitch != 0) {

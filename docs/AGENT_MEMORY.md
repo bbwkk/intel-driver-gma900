@@ -19,6 +19,18 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.87 (Stage 3A, десятый шаг — заполнены все 121 слота
+  D3DDDI_DEVICEFUNCS)**: `umd/gen_stubs.py` генерирует `umd/umd_stubs_gen.h`
+  (точные stdcall-сигнатуры из WDK d3dumddi.h, `umd_fill_stubs()`), CreateDevice
+  вызывает `umd_fill_stubs()` до переопределения реальных функций; stub'ы
+  пишут `DDI stub <name>` (не более 2 раз) в лог. + `D3DDDICAPS_GETD3DQUERYDATA`
+  (7): DataSize==0 → S_OK. Курсор (KMD): Monochrome AND=1/XOR=1 → чёрный +
+  1-пиксельный белый контур вокруг; CompanyName "BBWK-GMA900" в version.rc
+  ядра и UMD (новый `$BUILD/umd/version.rc`), `ProviderString="BBWK-GMA900"`.
+  **Раннер Session 1 (Startup\s1_runner.bat) был на PS 2.0, где нет
+  `Get-Content -Raw`** → `$c` пустой, команда не запускалась (s1_out 0 байт,
+  s1_done ok). Исправленный (PS2: `[IO.File]::ReadAllText(...).Trim()`)
+  положен в Startup ACER + ребут.
 - **preview.86 (Stage 3A, девятый шаг)**: PrimitiveMiscCaps = **0x00022CF2**
   (литерал 0x2000, который проверяет d3d9 0x7541bf71, + 0x20000, без 0x4).
   ВАЖНО: `C:\Users\Public\s1_run.cmd`-раннер (session.bat на десктопе acer)
