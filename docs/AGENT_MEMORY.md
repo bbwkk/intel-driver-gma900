@@ -19,6 +19,19 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.108 live-стресс Aero (без watchdog, без debug-логов)**: debug
+  выключен (`gma900umd.debug` удалён, `Gma900DebugTrace=0`), `enable_aero.cmd`
+  (Composition=1, CompositionPolicy=2, UseMachineCheck=0, Aero-тема, рестарт
+  uxsms) → `DwmIsCompositionEnabled=1`; 60-секундный прогон (live_test.cmd,
+  Session 1): открыты notepad+calc, `d3d9_test.exe 2` — все hr=0, PresentEx
+  hr=0x0, 20 presents; `d3d10l9_test` FeatureLevel=0x9100; скриншот
+  aero_live_test.png (99.92% непустых, калькулятор/блокнот/персонализация
+  в Aero-glass).  **dwm.exe WS: 38 132 КБ старт → 55 332 КБ через 60 с (после
+  открытия 2 окон), через несколько минут 55 308 КБ — стабильно, утечки
+  shadow нет**.  Application/System Event Log (последние 25): нет падений
+  dwm/milcore, нет TDR 4101/BugCheck.  Скрипты enable_aero.cmd/
+  disable_aero.cmd/live_test.cmd в <share>/general/l100/.  **Aero оставлен
+  включённым** (Composition=1) для живой проверки пользователем.
 - **preview.108 (стабильность/уборка)**: `DestroyDevice` делает sweep
   таблицы ресурсов (free shadow, memset слот), чтобы не течь и не забивать
   1024 слота при рестартах DWM; `umd_res_new` логирует `resource table FULL`.
