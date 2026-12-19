@@ -48,6 +48,10 @@ Debug logging
 - KMD trace: set DWORD Gma900DebugTrace = 1 under
   HKLM\SYSTEM\CurrentControlSet\Services\gma900; the driver then dumps
   Gma900Trace / Gma900Milestones / Gma900Sticky / Gma900Regs there.
+- Ring diagnostics (preview.113+): `gma900-diag.exe --test-ring 100` runs the
+  PRB0 self-test through D3DKMTEscape and prints HEAD/TAIL, seqno, HWS,
+  IIR/IMR/IER, IPEHR, INSTDONE, ESR/EIR and latency.  DWORD
+  Gma900EnableRing = 0 disables the ring completely (default 1).
 
 Uninstall
 ---------

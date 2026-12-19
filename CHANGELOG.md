@@ -3,6 +3,58 @@
 All notable changes to this project are documented here.
 Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-19 (preview.113)
+
+Stage 4, step 1: the hardware command processor is alive — `PRB0` ring,
+Hardware Status Page and the `MI_USER_INTERRUPT` interrupt path. The display
+and Aero paths still run on the proven v0.2.0 software 2D renderer.
+
+### Added
+- **`sys/gma900_ring.c/.h`** — portable ring module (also compiled on Linux
+  for the unit tests): PRB0 ring (4 pages = 16 KiB, write-combined, QWORD
+  aligned tail with `MI_NOOP` padding, `mfence` + posting read-back before
+  `PRB0_TAIL`), Hardware Status Page (1 page, cached, seqno at HWS dword
+  0x20 = byte 0x80, `HWS_PGA`), GTT slot reserved at the top of the aperture
+  (GPU address `0x0FFFC000`; the WDDM aperture is reduced by 16 KiB so no
+  WDDM allocation can alias the ring). `MI_NOOP`, `MI_FLUSH`,
+  `MI_USER_INTERRUPT`, `MI_STORE_DATA_INDEX`, `XY_COLOR_BLT`,
+  `XY_SRC_COPY_BLT` encoders.
+- **Ring bring-up in `DxgkDdiStartDevice`**: allocate, start (`PRB0_CTL =
+  0x3001`), 100 ms self-test (`MI_FLUSH` + `MI_STORE_DATA_INDEX` +
+  `MI_USER_INTERRUPT`), automatic disable on timeout — `StartDevice` always
+  returns `STATUS_SUCCESS`; teardown (50 ms drain + `PRB0_CTL = 0`) in
+  `DxgkDdiStopDevice`. `Gma900EnableRing` service-key kill-switch (default
+  1; 0 leaves the ring registers untouched).
+- **ISR**: `I915_USER_INTERRUPT` (IIR bit 1, `0x2`) handled next to the
+  VSync path — IIR W1C, `user_irq_count++`, `completed_seqno` from HWS,
+  `DxgkCbQueueDpc`; `IER`/`IMR` only touch bit 1.
+- **Escape + diagnostic**: `DxgkDdiEscape` (private `gma900_ring_escape`
+  protocol) and `gma900-diag.exe --test-ring [N]` (HEAD/TAIL, seqno, HWS,
+  IIR/IMR/IER, IPEHR, INSTDONE, ESR/EIR, latency, ISR counters).
+- **`tests/test_ring.c`** — ring wrap-around, QWORD alignment, free space,
+  MI/XY packet encoding, start/stop sequencing, self-test (ok/timeout), ISR
+  seqno latch (467 assertions total under ASan/UBSan).
+- Import `MmAllocateContiguousMemorySpecifyCache` (kernel, x86/x64).
+
+### Verified on hardware (Acer Aspire 1640, Windows 7 x86)
+- `gma900-diag.exe --test-ring 100`: `failed=0`, seqno 2 -> 102 (+100),
+  user IRQ +100, `HEAD == TAIL`, `EIR = ESR = 0`, `INSTDONE = 0x03ffffc0`,
+  latency 1 us.
+- Aero still active (`DwmIsCompositionEnabled = 1`), `d3d9_test` and
+  `d3d10l9_test` (FL 9_1) green with the ring running.
+
+### Notes
+- `MI_USER_INTERRUPT` is `MI_INSTR(0x02, 0) = 0x01000000` and `MI_FLUSH` is
+  `MI_INSTR(0x04, 0) = 0x02000000` (i915_reg.h v3.11, lines 187-194); the
+  first draft used `0x02000000` / `0x04000000`, which never raised the user
+  interrupt (`IIR` bit 1 stayed 0).
+
+### Known limitations
+- The ring is exercised by the self-test and the escape only; rendering/
+  Aero still uses the v0.2.0 software 2D path.
+- `XY_COLOR_BLT` / `XY_SRC_COPY_BLT` are encoded and unit-tested but not
+  executed on the hardware yet (Stage 4, next step).
+
 ## [0.2.0] - 2026-12-19
 
 Windows 7 Aero Glass (DWM) works live through the software 2D pipeline, the

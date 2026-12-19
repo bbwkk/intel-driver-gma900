@@ -33,20 +33,39 @@ has been confirmed on the machine, not just compiled.
 - [x] `Direct3DCreate9Ex → CreateDeviceEx → Clear → PresentEx = S_OK`,
       `done 20 presents` on hardware
 
-## Stage 3 — Aero / DWM (`v0.2.0`)
-- [ ] VSync IRQ debugging: make the CRTC_VSYNC interrupt counter grow at 60 Hz
-      (the ISR is installed, `GetScanLine` is actively used)
-- [ ] `OpenResource` shared surfaces (cross-process shared primary for DWM)
-- [ ] 2D rasterisation: `DrawPrimitive*` with textured quads and alpha
-      blending (software renderer first)
-- [ ] Enable Windows Aero / DWM (`UxSms`; `UseMachineCheck=0` may be needed)
-- [ ] Smooth 60 Hz composition, no visible tearing/flicker
+## Stage 3 — Aero / DWM (`v0.2.0`, done)
+- [x] VSync IRQ working (CRTC_VSYNC counter at 60 Hz, `GetScanLine` in use)
+- [x] Shared surfaces for DWM (`OpenResource`, shared primary)
+- [x] 2D rasterisation: `DrawPrimitive*` with textured quads and alpha
+      blending (software renderer `umd/sw_rast.c`, vs_2_0 / ps_2_0
+      interpreter, fast paths for the DWM shaders)
+- [x] Enable Windows Aero / DWM (`enable_aero.cmd`; `CompositionPolicy=2`,
+      `UseMachineCheck=0`, Aero theme)
+- [x] Live Aero Glass composition: 8-tap blur, window shadows, transparent
+      taskbar/frames (~30 FPS while dragging windows; full frame ~48-70 ms)
+- [x] D3D10Level9 FL 9_1 (`d3d10l9_test`), `d3d9_test` green with Aero on
+- [x] Apache License 2.0, `NOTICE`, `bbwk` branding (logo, .ico, installer)
 
 ## Stage 4 — Hardware acceleration (`v0.3.0`)
-- [ ] Primary Ring Buffer (`PRB0`) command submission
-- [ ] Hardware 2D BLT engine (`XY_SRC_COPY_BLT`, `XY_COLOR_BLT`)
+- [x] **Step 1 (preview.113): Primary Ring Buffer (`PRB0`) + Hardware
+      Status Page + `MI_USER_INTERRUPT`** — `sys/gma900_ring.c`: 16 KiB ring
+      in a GTT slot at the top of the aperture, HWS page (seqno at HWS dword
+      0x20), QWORD-aligned tail, MI_FLUSH / MI_STORE_DATA_INDEX /
+      MI_USER_INTERRUPT / XY_COLOR_BLT / XY_SRC_COPY_BLT encoders, 100 ms
+      self-test at `StartDevice` (automatic disable on timeout,
+      `Gma900EnableRing=0` kill-switch), ISR user-interrupt path, escape +
+      `gma900-diag.exe --test-ring [N]`. Verified on hardware: 100/100
+      iterations, seqno +100, user IRQ +100, HEAD == TAIL, EIR = ESR = 0,
+      latency 1 us. Display path still on the v0.2.0 software renderer.
+- [ ] Write commands through the ring from the miniport (paging / present /
+      DMA fences)
+- [ ] Hardware 2D BLT engine (`XY_SRC_COPY_BLT`, `XY_COLOR_BLT`) verified on
+      hardware (register-level 2D mode: pitch/rop/depth, base addresses in
+      the GTT aperture)
+- [ ] Route software `Clear`/`ColorFill`/`Blt`/`TexBlt` to the BLT engine
+      (UMD -> KMD ring submission, fence completion via `MI_USER_INTERRUPT`)
 - [ ] Hardware 3D pipeline and PS 2.0 (reference: Mesa `i915`, Linux i915)
-- [ ] Replace software `Clear`/`ColorFill`/`Blt`/quads with GPU commands
+- [ ] Replace software quads with GPU commands (3D render path)
 
 ## Stage 5 — Full driver (`v1.0.0`)
 - [ ] External VGA output (`ADPA`) + EDID over GMBUS

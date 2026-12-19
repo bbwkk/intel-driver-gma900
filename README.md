@@ -89,6 +89,26 @@ an Acer Aspire 1640 (Windows 7 x86).*
 - The project is licensed under **Apache License 2.0** (see `LICENSE` and
   `NOTICE`).
 
+### Stage 4 in progress: PRB0 command ring (preview.113)
+
+- `sys/gma900_ring.c/.h`: Primary Ring Buffer **PRB0** (4 pages = 16 KiB in a
+  GTT slot at the top of the aperture, `0x0FFFC000`, WDDM aperture reduced by
+  16 KiB), **Hardware Status Page** (seqno at HWS dword `0x20` = byte `0x80`,
+  `HWS_PGA`), QWORD-aligned tail, `MI_FLUSH` / `MI_STORE_DATA_INDEX` /
+  `MI_USER_INTERRUPT` / `XY_COLOR_BLT` / `XY_SRC_COPY_BLT` encoders.
+- 100 ms ring self-test at `StartDevice` (automatic disable on timeout —
+  the desktop is never at risk), 50 ms drain + `PRB0_CTL = 0` on stop,
+  `Gma900EnableRing` service-key kill-switch (default 1).
+- `I915_USER_INTERRUPT` (IIR bit 1) handled in `DxgkDdiInterruptRoutine`
+  next to the VSync path (W1C, `user_irq_count`, HWS seqno, DPC).
+- `gma900-diag.exe --test-ring [N]` runs the self-test via `D3DKMTEscape`
+  and prints HEAD/TAIL, seqno, HWS, IIR/IMR/IER, IPEHR, INSTDONE, ESR/EIR
+  and latency.
+- Verified on hardware: 100/100 iterations, seqno +100, user IRQ +100,
+  `HEAD == TAIL`, `EIR = ESR = 0`, latency 1 us; Aero still runs on the
+  v0.2.0 software 2D path.
+- Next: the hardware 2D BLT engine and GPU command submission.
+
 ### Known limitations (v0.2.0)
 
 - The 2D pipeline is a **CPU software rasterizer** — no hardware 2D/3D engine
