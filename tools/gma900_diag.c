@@ -31,6 +31,10 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
+#include <stdlib.h>
+
+#define GMA900_RING_HOST 1
+#include "../sys/gma900_ring.h"
 
 #define GMA900_VENDOR_DEVICE L"PCI\\VEN_8086&DEV_2592"
 #define GMA900_SERVICE_NAME L"gma900"
@@ -480,7 +484,175 @@ static void dump_mode(void)
            "note");
 }
 
-int main(void)
+/* D3DKMT escape plumbing (Win7 x86 layouts, d3dkmthk.h) */
+typedef struct _GMA900_D3DKMT_OPENADAPTERFROMHDC {
+    HDC hDc;
+    UINT hAdapter;
+    UINT VidPnSourceId;
+} GMA900_D3DKMT_OPENADAPTERFROMHDC;
+
+typedef struct _GMA900_D3DKMT_CLOSEADAPTER {
+    UINT hAdapter;
+} GMA900_D3DKMT_CLOSEADAPTER;
+
+typedef struct _GMA900_D3DKMT_ESCAPE {
+    UINT hAdapter;
+    UINT hDevice;
+    UINT Type;  /* D3DKMT_ESCAPE_DRIVERPRIVATE = 0 */
+    UINT Flags;
+    void *pPrivateDriverData;
+    UINT PrivateDriverDataSize;
+    UINT hContext;
+} GMA900_D3DKMT_ESCAPE;
+
+typedef LONG (WINAPI *GMA900_FN_OPENFROMHDC)(GMA900_D3DKMT_OPENADAPTERFROMHDC *);
+typedef LONG (WINAPI *GMA900_FN_ESCAPE)(const GMA900_D3DKMT_ESCAPE *);
+typedef LONG (WINAPI *GMA900_FN_CLOSEADAPTER)(const GMA900_D3DKMT_CLOSEADAPTER *);
+
+/*
+ * --test-ring [count]: run the PRB0 ring self-test via D3DKMTEscape and print
+ * the full ring/HWS/interrupt state per iteration.
+ * Returns 0 when every iteration succeeded (seqno/HWS advanced, irq count
+ * followed, HEAD == TAIL, EIR == ESR == 0).
+ */
+static int run_ring_test(int iterations)
+{
+    HMODULE gdi;
+    GMA900_FN_OPENFROMHDC fn_open;
+    GMA900_FN_ESCAPE fn_escape;
+    GMA900_FN_CLOSEADAPTER fn_close;
+    GMA900_D3DKMT_OPENADAPTERFROMHDC oa;
+    HDC hdc = GetDC(NULL);
+    LONG nt;
+    int i, failed = 0;
+    gma900_ring_escape io;
+    ULONG first_seqno = 0, first_irq = 0;
+    uint32_t last_seqno = 0, last_irq = 0;
+    uint32_t max_latency = 0, total_latency = 0;
+
+    printf("\n[ring self-test via D3DKMTEscape]\n");
+    gdi = GetModuleHandleA("gdi32.dll");
+    fn_open = gdi ? (GMA900_FN_OPENFROMHDC)GetProcAddress(
+                        gdi, "D3DKMTOpenAdapterFromHdc")
+                  : NULL;
+    fn_escape = gdi ? (GMA900_FN_ESCAPE)GetProcAddress(gdi, "D3DKMTEscape")
+                    : NULL;
+    fn_close = gdi ? (GMA900_FN_CLOSEADAPTER)GetProcAddress(
+                         gdi, "D3DKMTCloseAdapter")
+                   : NULL;
+    printf("  gdi32 D3DKMTOpenAdapterFromHdc=%p D3DKMTEscape=%p\n",
+           (void *)fn_open, (void *)fn_escape);
+    if (fn_open == NULL || fn_escape == NULL || hdc == NULL) {
+        printf("  error: gdi32 entry points unavailable\n");
+        return 1;
+    }
+    memset(&oa, 0, sizeof(oa));
+    oa.hDc = hdc;
+    nt = fn_open(&oa);
+    printf("  D3DKMTOpenAdapterFromHdc nt=0x%08lx hAdapter=%x src=%u\n",
+           (unsigned long)nt, (unsigned)oa.hAdapter,
+           (unsigned)oa.VidPnSourceId);
+    if (nt != 0 || oa.hAdapter == 0) {
+        printf("  error: cannot open the display adapter\n");
+        ReleaseDC(NULL, hdc);
+        return 1;
+    }
+    memset(&io, 0, sizeof(io));
+    io.size = (uint32_t)sizeof(io);
+    io.op = GMA900_RING_ESCAPE_OP_TEST;
+    {
+        GMA900_D3DKMT_ESCAPE esc;
+        memset(&esc, 0, sizeof(esc));
+        esc.hAdapter = oa.hAdapter;
+        esc.hDevice = 0;
+        esc.Type = 0; /* D3DKMT_ESCAPE_DRIVERPRIVATE */
+        esc.Flags = 0;
+        esc.pPrivateDriverData = &io;
+        esc.PrivateDriverDataSize = (UINT)sizeof(io);
+        nt = fn_escape(&esc);
+        printf("  initial escape nt=0x%08lx status=%u ready=%u enabled=%u "
+               "ctl=0x%08x start=0x%08x hws_phys=0x%08x ring_phys=0x%08x\n",
+               (unsigned long)nt, (unsigned)io.status, (unsigned)io.ready,
+               (unsigned)io.enabled, (unsigned)io.ctl, (unsigned)io.start,
+               (unsigned)io.hws_phys, (unsigned)io.ring_phys);
+        if (nt != 0) {
+            printf("  error: D3DKMTEscape failed (is this a WDDM driver?)\n");
+            if (fn_close != NULL) {
+                GMA900_D3DKMT_CLOSEADAPTER ca;
+                memset(&ca, 0, sizeof(ca));
+                ca.hAdapter = oa.hAdapter;
+                fn_close(&ca);
+            }
+            ReleaseDC(NULL, hdc);
+            return 1;
+        }
+    }
+    for (i = 0; i < iterations; i++) {
+        GMA900_D3DKMT_ESCAPE esc;
+        memset(&io, 0, sizeof(io));
+        io.size = (uint32_t)sizeof(io);
+        io.op = GMA900_RING_ESCAPE_OP_TEST;
+        memset(&esc, 0, sizeof(esc));
+        esc.hAdapter = oa.hAdapter;
+        esc.pPrivateDriverData = &io;
+        esc.PrivateDriverDataSize = (UINT)sizeof(io);
+        nt = fn_escape(&esc);
+        if (i == 0) {
+            first_seqno = io.seqno_before;
+            first_irq = io.irq_before;
+        }
+        last_seqno = io.seqno_after;
+        last_irq = io.irq_after;
+        if (io.latency_us > max_latency) {
+            max_latency = io.latency_us;
+        }
+        total_latency += io.latency_us;
+        if (nt != 0 || io.status != GMA900_RING_ESCAPE_STATUS_OK ||
+            io.head_after != io.tail_after || io.hws_after != io.seqno_after ||
+            io.irq_after != io.irq_before + 1u || io.eir != 0u ||
+            io.esr != 0u) {
+            failed++;
+        }
+        printf("  #%03d nt=0x%08lx status=%u ready=%u seqno %u->%u hws "
+               "%u->%u irq %u->%u head 0x%x->0x%x tail 0x%x->0x%x "
+               "ctl=0x%x ipehr=0x%08x instdone=0x%08x esr=0x%08x eir=0x%08x "
+               "iir=0x%08x imr=0x%08x ier=0x%08x latency=%uus "
+               "vsync=%u isr=%u isr_user=%u\n",
+               i, (unsigned long)nt, (unsigned)io.status, (unsigned)io.ready,
+               (unsigned)io.seqno_before, (unsigned)io.seqno_after,
+               (unsigned)io.hws_before, (unsigned)io.hws_after,
+               (unsigned)io.irq_before, (unsigned)io.irq_after,
+               (unsigned)io.head_before, (unsigned)io.head_after,
+               (unsigned)io.tail_before, (unsigned)io.tail_after,
+               (unsigned)io.ctl, (unsigned)io.ipehr, (unsigned)io.instdone,
+               (unsigned)io.esr, (unsigned)io.eir, (unsigned)io.iir,
+               (unsigned)io.imr, (unsigned)io.ier, (unsigned)io.latency_us,
+               (unsigned)io.vsync_count, (unsigned)io.isr_calls,
+               (unsigned)io.isr_user);
+    }
+    printf("  summary: iterations=%d failed=%d seqno %lu->%lu (+%ld) "
+           "irq %lu->%lu (+%ld) hws=%u head==tail=%s EIR=%s ESR=%s "
+           "latency avg=%lu us max=%lu us\n",
+           iterations, failed, (unsigned long)first_seqno,
+           (unsigned long)last_seqno, (long)(last_seqno - first_seqno),
+           (unsigned long)first_irq, (unsigned long)last_irq,
+           (long)(last_irq - first_irq), (unsigned)io.hws_after,
+           io.head_after == io.tail_after ? "yes" : "NO",
+           io.eir == 0u ? "0" : "NONZERO", io.esr == 0u ? "0" : "NONZERO",
+           (unsigned long)(iterations > 0 ? total_latency / (uint32_t)iterations
+                                          : 0u),
+           (unsigned long)max_latency);
+    if (fn_close != NULL) {
+        GMA900_D3DKMT_CLOSEADAPTER ca;
+        memset(&ca, 0, sizeof(ca));
+        ca.hAdapter = oa.hAdapter;
+        fn_close(&ca);
+    }
+    ReleaseDC(NULL, hdc);
+    return failed == 0 ? 0 : 1;
+}
+
+int main(int argc, char **argv)
 {
     HDEVINFO devices;
     SP_DEVINFO_DATA info;
@@ -489,6 +661,28 @@ int main(void)
     int found = 0;
 
     open_diag_log();
+    {
+        int argi;
+        for (argi = 1; argi < argc; argi++) {
+            if (strcmp(argv[argi], "--test-ring") == 0) {
+                int count = 1;
+                if (argi + 1 < argc) {
+                    count = atoi(argv[argi + 1]);
+                }
+                if (count < 1) {
+                    count = 1;
+                }
+                {
+                    int rc = run_ring_test(count);
+                    if (g_diag_log != NULL) {
+                        fclose(g_diag_log);
+                        g_diag_log = NULL;
+                    }
+                    return rc;
+                }
+            }
+        }
+    }
     ZeroMemory(&version, sizeof(version));
     version.dwOSVersionInfoSize = sizeof(version);
     printf("gma900 diagnostic tool\n");

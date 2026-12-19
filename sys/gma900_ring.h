@@ -1,0 +1,177 @@
+/*
+ * sys/gma900_ring.h - Primary Ring Buffer (PRB0) + Hardware Status Page (HWS)
+ * and MI_* command encoders for the Intel GMA 900 (Gen3, Windows 7 WDDM 1.1).
+ *
+ * PORTABILITY
+ * -----------
+ * The core of this module (ring bookkeeping, QWORD alignment, free-space
+ * computation, MI_* / XY_* packet encoding, start/stop/selftest sequences)
+ * touches only the ring state, the mapped MMIO window and the ring/HWS memory.
+ * It is therefore compiled twice:
+ *   - into the Windows kernel driver (sys/gma900_ring.c), and
+ *   - into the native Linux unit tests (tests/test_ring.c) with
+ *     -DGMA900_RING_HOST, where the MMIO window is a plain array.
+ *
+ * REGISTER PROVENANCE (i915_reg.h, Linux v6.1)
+ * --------------------------------------------
+ *   PRB0_TAIL  0x02030   PRB0_HEAD 0x02034   PRB0_START 0x02038
+ *   PRB0_CTL   0x0203c   HWS_PGA   0x02080   IPEIR      0x02088
+ *   IPEHR      0x0208c   INSTDONE  0x02090   ACTHD      0x020c8
+ *   EIR        0x020b0   ESR       0x020b8
+ *   IER        0x020a0   IIR       0x020a4   IMR        0x020a8
+ *   ISR        0x020ac
+ * (the offsets themselves live in core/regs.h, the register-address subset of
+ * this driver's map).
+ *
+ * MI command opcodes: i915_reg.h MI_INSTR(opcode, flags) = (opcode << 23) | flags
+ *   MI_NOOP              = MI_INSTR(0x00, 0) = 0x00000000
+ *   MI_USER_INTERRUPT    = MI_INSTR(0x02, 0) = 0x01000000
+ *   MI_FLUSH             = MI_INSTR(0x04, 0) = 0x02000000
+ *   (verified against i915_reg.h v3.11 lines 187-194; the preview.113 task
+ *    text listed 0x02000000 / 0x04000000, which is MI_FLUSH / opcode 0x08 -
+ *    with those values the GPU executed a flush but no user interrupt was
+ *    ever raised, so I915_USER_INTERRUPT (IIR bit 1) stayed 0)
+ *   MI_STORE_DATA_INDEX  = (0x21 << 23) | 1 = 0x10800001
+ *     DW1 = byte offset inside the HWS page (e.g. dword 0x20 -> 0x80)
+ *     DW2 = 32-bit value (the seqno)
+ * 2D blitter packets (i915_reg.h / igt intel_reg.h):
+ *   XY_COLOR_BLT_CMD      = (2<<29) | (0x50<<22) | 4 = 0x54000004  (6 DWORDs)
+ *   XY_SRC_COPY_BLT_CMD   = (2<<29) | (0x53<<22) | 6 = 0x54C00006  (8 DWORDs)
+ *   the low 8 bits of the header are the packet length in DWORDs minus 2.
+ */
+#ifndef GMA900_SYS_GMA900_RING_H
+#define GMA900_SYS_GMA900_RING_H
+
+#include <stdint.h>
+#include "../core/regs.h"
+
+/* ---- ring geometry -------------------------------------------------- */
+#define GMA900_RING_PAGES 4u
+#define GMA900_RING_SIZE (GMA900_RING_PAGES * 4096u) /* 16384 bytes */
+#define GMA900_RING_CTL_ENABLE 1u
+/* i915: the ring head/tail registers carry a dword offset and Gen3 uses a
+ * 4 KiB aligned head/tail (mask 0x001FFFFC). */
+#define GMA900_RING_HEAD_MASK 0x001FFFFCu
+#define GMA900_RING_ADDR_MASK 0x001FFFFCu
+#define GMA900_HWS_SIZE 4096u
+/* Hardware status page: the ring seqno lives at dword 0x20 (byte 0x80) */
+#define GMA900_HWS_SEQNO_DWORD 0x20u
+#define GMA900_HWS_SEQNO_OFFSET (GMA900_HWS_SEQNO_DWORD * 4u)
+
+/* ---- MI commands ---------------------------------------------------- */
+#define GMA900_MI_NOOP 0x00000000u
+#define GMA900_MI_USER_INTERRUPT 0x01000000u
+#define GMA900_MI_FLUSH 0x02000000u
+#define GMA900_MI_STORE_DATA_INDEX 0x10800001u
+
+/* ---- 2D blitter packets -------------------------------------------- */
+#define GMA900_XY_COLOR_BLT_CMD 0x54000004u
+#define GMA900_XY_SRC_COPY_BLT_CMD 0x54C00006u
+#define GMA900_BLT_WRITE_RGB (1u << 20)
+#define GMA900_BLT_WRITE_ALPHA (1u << 21)
+#define GMA900_BLT_DEPTH_32BPP (3u << 24)
+#define GMA900_BLT_ROP_COPY 0xCCu
+
+/* ---- escape protocol shared with tools/gma900_diag.c ----------------
+ * D3DKMTEscape(D3DKMT_ESCAPE_DRIVERPRIVATE) -> DxgkDdiEscape with this
+ * structure as pPrivateDriverData. */
+#define GMA900_RING_ESCAPE_OP_TEST 1u
+#define GMA900_RING_ESCAPE_STATUS_OK 0u
+#define GMA900_RING_ESCAPE_STATUS_NOT_READY 1u
+#define GMA900_RING_ESCAPE_STATUS_TIMEOUT 2u
+#define GMA900_RING_ESCAPE_STATUS_NO_SPACE 3u
+
+typedef struct gma900_ring_escape {
+    uint32_t size;      /* in: sizeof(gma900_ring_escape) */
+    uint32_t op;        /* in: GMA900_RING_ESCAPE_OP_TEST */
+    uint32_t status;    /* out: GMA900_RING_ESCAPE_STATUS_* */
+    uint32_t ready;
+    uint32_t seqno_before, seqno_after;
+    uint32_t hws_before, hws_after;
+    uint32_t irq_before, irq_after;
+    uint32_t head_before, tail_before;
+    uint32_t head_after, tail_after;
+    uint32_t ctl, start;
+    uint32_t ipehr, ipeir, instdone, acthd;
+    uint32_t esr, eir, iir, imr, ier;
+    uint32_t latency_us;
+    uint32_t enabled;
+    uint32_t gtt_addr;
+    uint32_t ring_phys, hws_phys;
+    uint32_t vsync_count;
+    uint32_t isr_calls;
+    uint32_t isr_user;
+} gma900_ring_escape;
+
+typedef struct gma900_ring {
+    volatile uint32_t *mmio; /* BAR0 MMIO window */
+    uint8_t *ring;           /* CPU view of the PRB0 buffer */
+    uint8_t *hws;            /* CPU view of the HWS page */
+    uint32_t ring_phys;
+    uint32_t hws_phys;
+    uint32_t gtt_addr;       /* PRB0_START: GPU address of the ring */
+    uint32_t size;           /* GMA900_RING_SIZE */
+    uint32_t tail;           /* shadow: next ring offset (bytes) */
+    uint32_t seqno;
+    uint32_t completed_seqno; /* last seqno observed via MI_USER_INTERRUPT */
+    uint32_t user_irq_count;
+    uint32_t started;
+    uint32_t ready;
+    uint32_t isr_calls;      /* ISR entries since AddDevice (diag) */
+    uint32_t isr_user;       /* ISR entries that saw MI_USER_INTERRUPT */
+    uint32_t enabled;        /* Gma900EnableRing -> 0 disables the ring */
+    uint32_t last_status;    /* GMA900_RING_ESCAPE_STATUS_* */
+    uint32_t last_latency_us;
+    uint32_t snap_head, snap_tail, snap_ctl, snap_start, snap_hws;
+} gma900_ring;
+
+/* ---- portable core (compiled on Linux as well) ---------------------- */
+void gma900_ring_core_init(gma900_ring *r, volatile uint32_t *mmio,
+                           uint8_t *ring, uint8_t *hws, uint32_t gtt_addr,
+                           uint32_t size);
+uint32_t gma900_ring_head(const gma900_ring *r);
+uint32_t gma900_ring_free_bytes(const gma900_ring *r);
+int gma900_ring_begin(gma900_ring *r, uint32_t dwords);
+void gma900_ring_emit(gma900_ring *r, uint32_t dw);
+void gma900_ring_put(gma900_ring *r, uint32_t dw);
+uint32_t gma900_ring_align_qword(gma900_ring *r);
+void gma900_ring_write_tail(gma900_ring *r);
+void gma900_ring_emit_mi_flush(gma900_ring *r);
+void gma900_ring_emit_mi_user_interrupt(gma900_ring *r);
+int gma900_ring_emit_mi_store_data_index(gma900_ring *r, uint32_t hws_offset,
+                                         uint32_t value);
+void gma900_ring_emit_xy_color_blt(gma900_ring *r, uint32_t dst_pitch,
+                                   int32_t x1, int32_t y1, int32_t x2,
+                                   int32_t y2, uint32_t dst_base,
+                                   uint32_t color);
+void gma900_ring_emit_xy_src_copy_blt(gma900_ring *r, uint32_t dst_pitch,
+                                      int32_t dst_x, int32_t dst_y, int32_t w,
+                                      int32_t h, uint32_t dst_base,
+                                      int32_t src_x, int32_t src_y,
+                                      uint32_t src_base, uint32_t src_pitch);
+void gma900_ring_start(gma900_ring *r);
+void gma900_ring_stop(gma900_ring *r, uint32_t timeout_us);
+uint32_t gma900_ring_selftest(gma900_ring *r);
+uint32_t gma900_ring_isr(gma900_ring *r, uint32_t iir);
+void gma900_ring_snapshot(gma900_ring *r);
+uint32_t gma900_ring_selftest_latency_us(const gma900_ring *r);
+uint32_t gma900_ring_build_ctl(void);
+
+#if defined(GMA900_RING_HOST)
+/* Provided by the host test: simulates the GPU consuming the ring. */
+void gma900_ring_host_spin(uint32_t us);
+#endif
+
+#ifndef GMA900_RING_HOST
+/* ---- Windows kernel glue (sys/gma900_ring.c) ------------------------ */
+/* GMA900_DEVICE is defined in sys/driver.h (which includes this header
+ * before the device structure, so only a forward declaration here). */
+typedef struct _GMA900_DEVICE GMA900_DEVICE;
+
+NTSTATUS gma900_ring_init_device(GMA900_DEVICE *device);
+void gma900_ring_free_device(GMA900_DEVICE *device);
+NTSTATUS gma900_ring_escape_io(GMA900_DEVICE *device, PVOID private_data,
+                               ULONG size);
+#endif /* !GMA900_RING_HOST */
+
+#endif /* GMA900_SYS_GMA900_RING_H */

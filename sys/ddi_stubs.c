@@ -139,6 +139,10 @@ static ULONG gma900_aperture_size(GMA900_DEVICE *device)
 {
     unsigned long long bar2 = 0;
     ULONG stolen = gma900_aperture_stolen(device);
+    /* preview.113: the last 4 GTT pages (16 KiB) are reserved for the KMD
+     * PRB0 ring (gma900_ring_gtt_addr) - the WDDM segment stops short of
+     * them so a WDDM allocation can never alias the ring pages. */
+    ULONG reserve = GMA900_RING_SIZE;
 
     if (device != NULL) {
         bar2 = device->bars.bar[2].size;
@@ -146,10 +150,10 @@ static ULONG gma900_aperture_size(GMA900_DEVICE *device)
     if (bar2 == 0) {
         bar2 = 0x10000000ULL; /* fallback: 256 MiB */
     }
-    if (bar2 <= stolen) {
+    if (bar2 <= (unsigned long long)stolen + reserve) {
         return 0;
     }
-    return (ULONG)(bar2 - stolen);
+    return (ULONG)(bar2 - stolen - reserve);
 }
 
 typedef struct _GMA900_ALLOC {
@@ -251,11 +255,27 @@ BOOLEAN NTAPI DxgkDdiInterruptRoutine(PVOID hAdapter, ULONG MessageNumber)
      * I915_DISPLAY_PIPE_B_EVENT_INTERRUPT = bit 5 (0x20); pipe A = bit 4. */
     event_bit = (device->PipeIndex == 1u) ? 0x20u : 0x10u;
     pipestat_reg = (device->PipeIndex == 1u) ? 0x71024u : 0x70024u;
+    device->ring.isr_calls++;
     {
         volatile ULONG *mmio = (volatile ULONG *)device->MmioBase;
         iir = mmio[0x020A4u / 4];
-        if ((iir & event_bit) == 0u) {
+        if ((iir & (event_bit | GMA900_I915_USER_INTERRUPT)) == 0u) {
             return FALSE; /* not ours: shared IRQ line */
+        }
+        /* preview.113: MI_USER_INTERRUPT from the PRB0 ring (Stage 4).
+         * Ack it (IIR W1C), latch the HWS seqno and let the DPC run. */
+        if ((iir & GMA900_I915_USER_INTERRUPT) != 0u) {
+            gma900_ring_isr(&device->ring, iir);
+            if (device->Interface.DxgkCbQueueDpc != NULL) {
+                ((VOID (NTAPI *)(HANDLE))device->Interface.DxgkCbQueueDpc)(
+                    device->DxgkDeviceHandle);
+            }
+            if ((iir & event_bit) == 0u) {
+                return TRUE; /* user interrupt only */
+            }
+        }
+        if ((iir & event_bit) == 0u) {
+            return TRUE;
         }
         ps = mmio[pipestat_reg / 4];
         /* preview.77: even if the VBlank bit is not the one that fired (FIFO
@@ -1836,7 +1856,27 @@ NTSTATUS NTAPI DxgkDdiBuildPagingBuffer(PVOID hAdapter, PVOID pArg)
     return STATUS_SUCCESS;
 }
 
-GMA900_STUB_2(DxgkDdiEscape)
+/*
+ * DxgkDdiEscape - DXGKARG_ESCAPE (x86):
+ *   +0x00 hDevice, +0x04 Flags, +0x08 pPrivateDriverData,
+ *   +0x0C PrivateDriverDataSize, +0x10 hContext.
+ * preview.113: private data carries a gma900_ring_escape request
+ * (gma900-diag.exe --test-ring); everything else is rejected politely.
+ */
+NTSTATUS NTAPI DxgkDdiEscape(PVOID hAdapter, PVOID pEscape)
+{
+    GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
+    ULONG *a = (ULONG *)pEscape;
+
+    gma900_trace_push(0, "escape", 0);
+    if (device == NULL || a == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (a[3] < sizeof(gma900_ring_escape) || a[2] == 0) {
+        return STATUS_NOT_SUPPORTED;
+    }
+    return gma900_ring_escape_io(device, (PVOID)(ULONG_PTR)a[2], a[3]);
+}
 GMA900_STUB_2(DxgkDdiStopCapture)
 GMA900_STUB_2(DxgkDdiCreateOverlay)
 /*

@@ -233,4 +233,37 @@
 #define GMA900_EDID_BLOCK_SIZE 128u
 #define GMA900_EDID_MAX_BLOCKS 4u
 
+
+/* ------------------------------------------------------------------ */
+/* Instruction ring (PRB0) + hardware status page + GPU interrupts    */
+/* (Stage 4, preview.113)                                              */
+/*                                                                    */
+/* i915_reg.h (v6.1) "Instruction and interrupt control regs":         */
+/*   PRB0_TAIL 0x02030, PRB0_HEAD 0x02034, PRB0_START 0x02038,        */
+/*   PRB0_CTL 0x0203c, HWS_PGA 0x02080, IPEIR 0x02088, IPEHR 0x0208c, */
+/*   INSTDONE 0x02090, ACTHD 0x020c8, EIR 0x020b0, ESR 0x020b8,       */
+/*   IER 0x020a0, IIR 0x020a4 (W1C), IMR 0x020a8 (1 = masked),        */
+/*   ISR 0x020ac; interrupt bits: I915_USER_INTERRUPT (1 << 1).       */
+/* The driver's own ring registers live in sys/gma900_ring.h next to   */
+/* the MI_* command encoders; this is the register-address subset.     */
+/* ------------------------------------------------------------------ */
+#define GMA900_PRB0_TAIL 0x02030u
+#define GMA900_PRB0_HEAD 0x02034u
+#define GMA900_PRB0_START 0x02038u
+#define GMA900_PRB0_CTL 0x0203Cu
+#define GMA900_HWS_PGA 0x02080u
+#define GMA900_HWSTAM 0x02098u /* hardware status mask (i915 preinstall: 0xeffe) */
+#define GMA900_IPEIR 0x02088u
+#define GMA900_IPEHR 0x0208Cu
+#define GMA900_INSTDONE 0x02090u
+#define GMA900_ACTHD 0x020C8u
+#define GMA900_EIR 0x020B0u
+#define GMA900_ESR 0x020B8u
+#define GMA900_IER 0x020A0u
+#define GMA900_IIR 0x020A4u
+#define GMA900_IMR 0x020A8u
+#define GMA900_ISR 0x020ACu
+/* i915_reg.h: #define I915_USER_INTERRUPT (1<<1) - user interrupt (MI) */
+#define GMA900_I915_USER_INTERRUPT (1u << 1)
+
 #endif /* GMA900_CORE_REGS_H */

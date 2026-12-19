@@ -14,6 +14,7 @@ MmGetPhysicalAddress
 MmMapLockedPagesSpecifyCache
 MmFreeContiguousMemory
 MmAllocateContiguousMemory
+MmAllocateContiguousMemorySpecifyCache
 
 ObReferenceObjectByHandle
 ObfDereferenceObject

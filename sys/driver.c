@@ -95,6 +95,7 @@ static void gma900_record_entry_marker(PUNICODE_STRING registry_path)
  * Sticky/Regs) runs only when the service key has Gma900DebugTrace != 0
  * (default 0 in release). */
 ULONG gma900_debug_trace;
+ULONG gma900_enable_ring = 1;
 
 static void gma900_read_debug_flag(void)
 {
@@ -120,6 +121,16 @@ static void gma900_read_debug_flag(void)
                                    buf, sizeof(buf), &len)) &&
         info->Type == REG_DWORD && info->DataLength >= sizeof(ULONG)) {
         gma900_debug_trace = *(ULONG *)info->Data;
+    }
+    /* preview.113: ring kill-switch.  Default 1 (enabled); Gma900EnableRing=0
+     * means the PRB0 / HWS / interrupt registers are never touched. */
+    gma900_enable_ring = 1;
+    len = 0;
+    RtlInitUnicodeString(&value_name, L"Gma900EnableRing");
+    if (NT_SUCCESS(ZwQueryValueKey(key, &value_name, KeyValuePartialInformation,
+                                   buf, sizeof(buf), &len)) &&
+        info->Type == REG_DWORD && info->DataLength >= sizeof(ULONG)) {
+        gma900_enable_ring = *(ULONG *)info->Data ? 1u : 0u;
     }
     ZwClose(key);
 }
@@ -838,6 +849,56 @@ NTSTATUS NTAPI DxgkDdiStartDevice(PVOID hAdapter,
     }
     gma900_mark_stage("start-ok", 0);
 
+    /* preview.113 (Stage 4, step 1): bring up the PRB0 ring + HWS and prove
+     * the command path with a MI_USER_INTERRUPT self-test.  Purely
+     * additive: the display path stays on the v0.2.0 software 2D renderer.
+     * On any failure the ring is switched off and StartDevice still succeeds
+     * (STATUS_SUCCESS) so the working desktop can never be lost. */
+    device->ring.enabled = gma900_enable_ring ? 1u : 0u;
+    if (device->ring.enabled != 0u) {
+        NTSTATUS rstatus = gma900_ring_init_device(device);
+        if (NT_SUCCESS(rstatus)) {
+            gma900_ring_start(&device->ring);
+            if (device->ring.started) {
+                uint32_t sstatus = gma900_ring_selftest(&device->ring);
+                gma900_mark_value("Gma900RingReady",
+                                  device->ring.ready ? 1u : 0u);
+                gma900_mark_value("Gma900RingStatus", sstatus);
+                gma900_mark_value("Gma900RingSeqno", device->ring.seqno);
+                gma900_mark_value("Gma900RingIrq", device->ring.user_irq_count);
+                gma900_mark_value("Gma900RingLatency",
+                                  device->ring.last_latency_us);
+                if (device->MmioBase != NULL) {
+                    volatile ULONG *mmio = (volatile ULONG *)device->MmioBase;
+                    gma900_mark_value("Gma900RingIpehr", mmio[GMA900_IPEHR >> 2]);
+                    gma900_mark_value("Gma900RingInstDONE",
+                                      mmio[GMA900_INSTDONE >> 2]);
+                    gma900_mark_value("Gma900RingEsr", mmio[GMA900_ESR >> 2]);
+                    gma900_mark_value("Gma900RingEir", mmio[GMA900_EIR >> 2]);
+                }
+                DbgPrint("gma900: ring self-test status=%u ready=%u "
+                         "seqno=%u irq=%u latency=%uus\n",
+                         (unsigned)sstatus, (unsigned)device->ring.ready,
+                         (unsigned)device->ring.seqno,
+                         (unsigned)device->ring.user_irq_count,
+                         (unsigned)device->ring.last_latency_us);
+            } else {
+                gma900_mark_value("Gma900RingReady", 0);
+                gma900_mark_value("Gma900RingStatus",
+                                  GMA900_RING_ESCAPE_STATUS_NOT_READY);
+                DbgPrint("gma900: ring start failed (PRB0_CTL readback)\n");
+            }
+        } else {
+            DbgPrint("gma900: ring init failed 0x%08lx\n",
+                     (unsigned long)rstatus);
+        }
+    } else {
+        gma900_mark_value("Gma900RingReady", 0);
+        gma900_mark_value("Gma900RingStatus",
+                          GMA900_RING_ESCAPE_STATUS_NOT_READY);
+        DbgPrint("gma900: ring disabled by Gma900EnableRing\n");
+    }
+
     /*
      * GMA 900 has two display pipes (A and B): pipe A drives the internal
      * LVDS panel, pipe B the VGA output.  WDDM video present sources are the
@@ -875,6 +936,7 @@ NTSTATUS NTAPI DxgkDdiStopDevice(PVOID hAdapter)
         gma900_device = NULL;
     }
     gma900_trace_thread_stop();
+    gma900_ring_free_device(device);
     gma900_hw_stop(device);
     return STATUS_SUCCESS;
 }

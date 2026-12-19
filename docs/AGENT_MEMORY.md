@@ -1,3 +1,34 @@
+- **preview.113 (Stage 4, step 1 — PRB0 ring + HWS + MI_USER_INTERRUPT)**:
+  новый модуль `sys/gma900_ring.c/h` (ядро компилируется и на Linux под
+  `-DGMA900_RING_HOST`; тесты `tests/test_ring.c`, +115 проверок).  В
+  `DxgkDdiStartDevice`: HWS (1 стр., `MmAllocateContiguousMemorySpecifyCache
+  MmCached`, <4ГБ, zeroed → HWS_PGA 0x02080), PRB0 (4 стр. = 16 КБ, WC,
+  zeroed), GTT-слот в конце апертуры (GPU addr 0x0FFFC000, в GTT записи
+  `page|1`); WDDM-апертура уменьшена на 16 КБ (`gma900_aperture_size`
+  вычитает `GMA900_RING_SIZE`) — WDDM-аллокации не пересекают кольцо.
+  `gma900_ring_start()`: PRB0_CTL=0, HEAD=TAIL=0, START=gtt_addr,
+  CTL=0x3001 ((4-1)<<12|1), HWSTAM=0xEFFE (как i915), IIR=0x2, IER|=0x2,
+  IMR&=~0x2 (VSync-биты не тронуты).  `gma900_ring_selftest()`: MI_FLUSH +
+  MI_STORE_DATA_INDEX(HWS dword 0x20 → 0x80, seqno) + MI_USER_INTERRUPT +
+  NOOP (QWORD-выравнивание tail), poll до 100 мс (HWS[0x80]==seqno &&
+  HEAD==TAIL); при таймауте — snapshot, PRB0_CTL=0, STATUS_SUCCESS.
+  `gma900_ring_isr()` из ISR: IIR bit1 W1C, user_irq_count++,
+  completed_seqno из HWS.  Kill-switch `Gma900EnableRing` (default 1; 0 →
+  кольцо не трогается).  Escape `DxgkDdiEscape` (D3DKMTEscape) →
+  `gma900_ring_escape_io`; `gma900-diag.exe --test-ring [N]` печатает
+  HEAD/TAIL/seqno/HWS/irq/EIR/ESR/INSTDONE/IPEHR/латентность + счётчики
+  isr/isr_user.
+  **ВАЖНО: opcode MI_USER_INTERRUPT = 0x01000000 (MI_INSTR(0x02,0)),
+  MI_FLUSH = 0x02000000 (MI_INSTR(0x04,0)) по i915_reg.h v3.11 (строки
+  187-194); в тексте задания были 0x02000000/0x04000000 — это MI_FLUSH и
+  opcode 0x08, прерывание не поднималось (IIR bit1 вечно 0, isr_user=0).
+  MI_STORE_DATA_INDEX = 0x10800001 (MI_INSTR(0x21,1)) — совпало.**
+  Итог на железе: `--test-ring 100`: failed=0, seqno 2→102 (+100), irq
+  2→102 (+100), isr_user=102, HEAD==TAIL, EIR=0, ESR=0, INSTDONE=0x03ffffc0,
+  латентность 1 мкс; Aero enabled=1, d3d9_test done 10 presents,
+  d3d10l9 FeatureLevel 0x9100; вывод в general/l113/ringtest.txt,
+  aero_113.png.  VERSION=0.3.0-preview.113, INF 12/19/2026,8.15.3.113;
+  добавлен импорт MmAllocateContiguousMemorySpecifyCache@32.
 - **Брендинг bbwk (v0.2.0, после релиза)**: логотип из
   general/bbwk-logo.svg → `assets/bbwk-logo-dark.svg` (копия) и
   `assets/bbwk-logo-light.svg` (все `#FFFFFF` → `#0F172A`: текст + белые

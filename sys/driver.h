@@ -10,6 +10,7 @@
 #include "../core/display.h"
 #include "../core/hal.h"
 #include "wddm_compat.h"
+#include "gma900_ring.h"
 
 /*
  * GMA900_WDDM_ABI_CONFIRMED
@@ -77,6 +78,9 @@ typedef struct _GMA900_DEVICE {
     /* preview.76: VSync interrupt state */
     ULONG VsyncEnabled;
     volatile ULONG VsyncCount;
+    /* preview.113: PRB0 ring + HWS (Stage 4, step 1) */
+    gma900_ring ring;
+    ULONG EnableRing; /* service key Gma900EnableRing, default 1 */
     ULONG PrimaryOffset;   /* segment offset passed to SetVidPnSourceAddress */
     ULONG IrqCount;        /* interrupt resources found in the translated list */
     ULONG CtrlIrqOn;       /* DxgkDdiControlInterrupt(CRTC_VSYNC, TRUE) calls */

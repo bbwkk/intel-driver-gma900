@@ -174,8 +174,10 @@ if [ "${SKIP_TESTS:-0}" != "1" ]; then
     TEST_BIN="$BUILD/unit_tests"
     # shellcheck disable=SC2086
     "$NATIVE_CC" $CFLAGS_NATIVE_BASE $CFLAGS_NATIVE_SAN \
-        -I"$ROOT/core" -I"$ROOT/tests" -I"$ROOT/umd" \
+        -I"$ROOT/core" -I"$ROOT/tests" -I"$ROOT/umd" -I"$ROOT/sys" \
+        -DGMA900_RING_HOST \
         "$ROOT"/core/*.c "$ROOT"/tests/*.c "$ROOT/umd/sw_rast.c" \
+        "$ROOT/sys/gma900_ring.c" \
         -o "$TEST_BIN" -lm
 
     TEST_LOG="$BUILD/unit_tests.log"
