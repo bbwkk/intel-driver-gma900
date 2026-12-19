@@ -19,6 +19,26 @@
   `last-commit-pfit=[8]`, `last-disp-size=[1280x800]`, `last-disp-stride=[1400]`,
   `PIPESRC_B=04ff031f`, `PFIT_CTL=00000008`, `DSPBSTRIDE=1400`,
   `DSPBSIZE=031f04ff`, `PFIT_RATIO=0`. `max-subrects=0x34` (52).
+- **preview.111 (112B/76B fast-path, dirty-rect Present, fixed-point scale)**:
+  1) `sw_ps_fast_analyze`: константный множитель теперь применяется со
+  swizzle (`sw_const_swiz` — c0.wwww = 0xFF → все каналы = c0[3]); добавлен
+  паттерн 112B `texld; mov rA.w, cK; mul rA, rA, cM.<swiz>; mov oC0, rA`
+  (kind=4 + alpha_override); alpha_override применяется ДО умножения
+  (итоговая альфа = (aov*ka+128)>>8) во всех fast-путях (1:1, generic,
+  light_tri).  2) UMD dirty-rect: `UMD_RESOURCE` += dirty_valid/dirty_l/t/r/b,
+  `umd_res_mark_dirty`; отмечается в Clear/ColorFill/Blt/TexBlt/Lock/draw
+  (bbox рендеренных пикселей из sw_rast — новые поля ctx.bbox_x0..y1);
+  Present копирует в BAR2 только dirty-прямоугольник (dirty_valid==0 → без
+  LockCb/memcpy), логирует `copy_ms= cb_ms= dirty=WxH`.  3) масштабируемая
+  ветка `sw_fast_quad` — 16.16 fixed-point (u_fp >> 16, inline clamp, без
+  float/fldcw), проверки fmt/color_write вынесены.  4) `enable_aero.cmd` +=
+  Animations=0.  Тест `test_sw_rast_fast_112b_mul_wwww` (c0.w=0.5, c1.x=1.0,
+  сравнение с float-эталоном) — 322 assertions PASS.
+  На железе: 112B/76B шейдеры созданы при открытии «Персонализации»,
+  **спайков >100 мс нет** (draws=300 acc_ms=1092; в 110 было 343/359 мс),
+  Present: copy_ms 0..16 (GetTickCount 15.6 мс), cb_ms=0, dirty-прямоугольники
+  1280×800 первый, далее 747×800, 910×567, 882×508, 1280×550, 1280×68;
+  Aero включён (DwmIsCompositionEnabled=1), debug выключен.
 - **preview.110 (45°-скашивание 9-slice исправлено)**: в `sw_fast_quad`
   масштабируемая (не 1:1) ветка делала `u += dudx, v += dvdy` в x-цикле
   (на шаг по X прибавлялся вертикальный шаг!) → все 9-slice элементы

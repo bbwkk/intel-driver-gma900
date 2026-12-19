@@ -643,6 +643,89 @@ TEST_CASE(test_sw_rast_scaled_quad_blend_t2_fast_vs_float)
     }
 }
 
+
+/* ps_2_0 (112-byte DWM style): def c1=(1,0,0,0); dcl t1; dcl_2d s0;
+ * texld r0, t1, s0; mov r0.w, c1.x; mul r0, r0, c0.wwww; mov oC0, r0; end */
+static const uint32_t g_ps_112[] = {
+    (5u << 24) | 0x51u, P_CONST(1), 0x3F800000u, 0u, 0u, 0u,
+    I_DCL(2), P_TEXREG(1), 0x00000000u,
+    I_DCL(2), P_SAMPLER(0), 0x00000000u,
+    I_TEX(3), P_TEMP(0) | 0x000F0000u, P_TEXREG(1) | SWZ_ID, P_SAMPLER(0),
+    I_MOV(2), P_TEMP(0) | 0x00080000u, P_CONST(1),
+    I_MUL(3), P_TEMP(0) | 0x000F0000u, P_TEMP(0) | SWZ_ID,
+    P_CONST(0) | 0x00FF0000u,
+    I_MOV(2), P_COLOROUT(0) | 0x000F0000u, P_TEMP(0) | SWZ_ID,
+    I_END
+};
+
+TEST_CASE(test_sw_rast_fast_112b_mul_wwww)
+{
+    enum { W = 8, H = 8 };
+    uint32_t rt[W * H], ref[W * H];
+    uint32_t tex[4] = { 0xFFFF0000u, 0xFF00FF00u, 0xFF0000FFu, 0xFFFFFFFFu };
+    test_vertex vb[4];
+    sw_rast_element els[2];
+    sw_rast_context c;
+    unsigned long fast = 0;
+    int i;
+    sw_set_vertex(&vb[0], -1.0f, 1.0f, 0.0f, 0.0f);
+    sw_set_vertex(&vb[1], 1.0f, 1.0f, 1.0f, 0.0f);
+    sw_set_vertex(&vb[2], -1.0f, -1.0f, 0.0f, 1.0f);
+    sw_set_vertex(&vb[3], 1.0f, 1.0f + 0.0f, 1.0f, 1.0f);
+    sw_set_vertex(&vb[2], -1.0f, -1.0f, 0.0f, 1.0f);
+    sw_set_vertex(&vb[3], 1.0f, -1.0f, 1.0f, 1.0f);
+    memset(els, 0, sizeof(els));
+    els[0].stream = 0; els[0].offset = 0; els[0].type = 3; els[0].usage = 0; els[0].usage_index = 0;
+    els[1].stream = 0; els[1].offset = 16; els[1].type = 1; els[1].usage = 5; els[1].usage_index = 0;
+    memset(&c, 0, sizeof(c));
+    c.rt = (uint8_t *)rt; c.rt_width = W; c.rt_height = H;
+    c.rt_pitch = W * 4; c.rt_format = 21;
+    c.vp_x = 0; c.vp_y = 0; c.vp_w = W; c.vp_h = H;
+    c.color_write_enable = 0xF;
+    c.vs_code = g_vs_t1; c.vs_len = (int)(sizeof(g_vs_t1) / 4);
+    c.ps_code = g_ps_112; c.ps_len = (int)(sizeof(g_ps_112) / 4);
+    c.streams[0].base = (const uint8_t *)vb;
+    c.streams[0].stride = (int)sizeof(test_vertex);
+    memcpy(c.elements, els, sizeof(els));
+    c.element_count = 2;
+    c.tex[0].data = (const uint8_t *)tex;
+    c.tex[0].width = 2; c.tex[0].height = 2; c.tex[0].pitch = 8; c.tex[0].format = 21;
+    c.tex[0].addr_u = 0; c.tex[0].addr_v = 0;
+    c.ps_const[0][0] = 0.0f; c.ps_const[0][1] = 0.0f;
+    c.ps_const[0][2] = 0.0f; c.ps_const[0][3] = 0.5f;
+    c.ps_const[1][0] = 1.0f;
+    memset(rt, 0, sizeof(rt));
+    sw_rast_draw(&c, 5, 2, NULL, 0);
+    fast = c.stat_fast;
+    CHECK(fast >= 1);
+    /* RGBA: texel * 0.5, alpha = (1.0 * 0.5) = 127 or 128 */
+    CHECK((rt[0] >> 24) == 127u || (rt[0] >> 24) == 128u);
+    CHECK(((rt[0] >> 16) & 0xFFu) >= 127u);
+    /* compare against the float interpreter */
+    memset(&c, 0, sizeof(c));
+    c.rt = (uint8_t *)ref; c.rt_width = W; c.rt_height = H;
+    c.rt_pitch = W * 4; c.rt_format = 21;
+    c.vp_x = 0; c.vp_y = 0; c.vp_w = W; c.vp_h = H;
+    c.color_write_enable = 0xF;
+    c.vs_code = g_vs_t1; c.vs_len = (int)(sizeof(g_vs_t1) / 4);
+    c.ps_code = g_ps_112; c.ps_len = (int)(sizeof(g_ps_112) / 4);
+    c.streams[0].base = (const uint8_t *)vb;
+    c.streams[0].stride = (int)sizeof(test_vertex);
+    memcpy(c.elements, els, sizeof(els));
+    c.element_count = 2;
+    c.tex[0].data = (const uint8_t *)tex;
+    c.tex[0].width = 2; c.tex[0].height = 2; c.tex[0].pitch = 8; c.tex[0].format = 21;
+    c.tex[0].addr_u = 0; c.tex[0].addr_v = 0;
+    c.ps_const[0][3] = 0.5f;
+    c.ps_const[1][0] = 1.0f;
+    memset(ref, 0, sizeof(ref));
+    sw_rast_no_fast_override = 1;
+    sw_rast_draw(&c, 5, 2, NULL, 0);
+    sw_rast_no_fast_override = 0;
+    CHECK(sw_max_diff(rt, ref, W * H) <= 2);
+    (void)i;
+}
+
 TEST_CASE(test_sw_rast_classify)
 {
     CHECK_EQ_U32((uint32_t)sw_rast_ps_classify(g_ps, (int)(sizeof(g_ps) / 4)),

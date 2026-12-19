@@ -141,6 +141,9 @@ typedef struct _UMD_RESOURCE {
     UINT pool;                 /* D3DDDIPOOL_* */
     void *shadow;              /* cached RAM copy for GPU/WDDM resources */
     int shadow_dirty;
+    /* preview.111: dirty rectangle of the shadow buffer (half-open) */
+    int dirty_valid;
+    LONG dirty_l, dirty_t, dirty_r, dirty_b;
 } UMD_RESOURCE;
 
 typedef struct _UMD_DEVICE {
@@ -215,6 +218,32 @@ static UMD_RESOURCE *umd_res_find(HANDLE h)
     }
     return NULL;
 }
+static void umd_res_mark_dirty(UMD_RESOURCE *r, int l, int t, int rgt, int b)
+{
+    if (r == NULL || r->shadow == NULL) {
+        return;
+    }
+    if (l < 0) l = 0;
+    if (t < 0) t = 0;
+    if (rgt > (int)r->Width) rgt = (int)r->Width;
+    if (b > (int)r->Height) b = (int)r->Height;
+    if (l >= rgt || t >= b) {
+        return;
+    }
+    if (!r->dirty_valid) {
+        r->dirty_l = l;
+        r->dirty_t = t;
+        r->dirty_r = rgt;
+        r->dirty_b = b;
+        r->dirty_valid = 1;
+    } else {
+        if (l < r->dirty_l) r->dirty_l = l;
+        if (t < r->dirty_t) r->dirty_t = t;
+        if (rgt > r->dirty_r) r->dirty_r = rgt;
+        if (b > r->dirty_b) r->dirty_b = b;
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* preview.99: software rasterizer pipeline state                      */
 /* ------------------------------------------------------------------ */
@@ -978,6 +1007,10 @@ static HRESULT umd_draw_core(UMD_DEVICE *d, int ptype, int pcount,
     t0 = GetTickCount();
     sw_rast_draw(&ctx, ptype, pcount, idx, base_vertex);
     dt = GetTickCount() - t0;
+    if (ctx.bbox_x1 > ctx.bbox_x0 && ctx.bbox_y1 > ctx.bbox_y0) {
+        umd_res_mark_dirty(rt, ctx.bbox_x0, ctx.bbox_y0, ctx.bbox_x1,
+                           ctx.bbox_y1);
+    }
     d->draw_count++;
     d->draw_ms_accum += dt;
     if (d->draw_count <= 10) {
@@ -1103,6 +1136,17 @@ static HRESULT APIENTRY umd_Lock(HANDLE h, D3DDDIARG_LOCK *p)
     p->pSurfData = data;
     p->Pitch = r->Pitch;
     p->SlicePitch = r->Pitch * r->Height;
+    if (r->shadow != NULL) {
+        if (p->Flags.AreaValid) {
+            umd_res_mark_dirty(r, p->Area.left, p->Area.top, p->Area.right,
+                               p->Area.bottom);
+        } else if (p->Flags.BoxValid) {
+            umd_res_mark_dirty(r, p->Box.Left, p->Box.Top, p->Box.Right,
+                               p->Box.Bottom);
+        } else if (r->shadow != NULL) {
+            umd_res_mark_dirty(r, 0, 0, (int)r->Width, (int)r->Height);
+        }
+    }
     {
         static ULONG lock_logged;
         if (lock_logged < 10) {
@@ -1185,6 +1229,13 @@ static HRESULT APIENTRY umd_CreateResource(HANDLE h, D3DDDIARG_CREATERESOURCE *p
         size_t ssz = (size_t)r->Pitch * (size_t)r->Height;
         if (r->Pitch > 0 && r->Height > 0 && ssz <= 16u * 1024u * 1024u) {
             r->shadow = calloc(1, ssz);
+            if (r->shadow != NULL) {
+                r->dirty_valid = 1;
+                r->dirty_l = 0;
+                r->dirty_t = 0;
+                r->dirty_r = (LONG)r->Width;
+                r->dirty_b = (LONG)r->Height;
+            }
         }
     }
     if (r->sys_mem != NULL && p->Pool == 1u /* D3DDDIPOOL_SYSTEMMEM */) {
@@ -1364,33 +1415,60 @@ static HRESULT APIENTRY umd_Present(HANDLE h, CONST D3DDDIARG_PRESENT *p)
                               ? dst->hAllocation
                               : 0;
     pres.hContext = d->hContext;
-    if (src->shadow != NULL && src->hAllocation != 0 &&
-        d->cbs.pfnLockCb != NULL && d->cbs.pfnUnlockCb != NULL) {
-        /* preview.103: flush the cached RAM copy into the WDDM allocation
-         * with one linear memcpy right before presenting */
-        D3DDDICB_LOCK l;
-        D3DDDICB_UNLOCK u;
-        D3DKMT_HANDLE ha = src->hAllocation;
-        memset(&l, 0, sizeof(l));
-        l.hAllocation = src->hAllocation;
-        l.Flags.LockEntire = 1;
-        if (SUCCEEDED(d->cbs.pfnLockCb(d->hRTDevice, &l)) && l.pData != NULL) {
-            memcpy(l.pData, src->shadow,
-                   (size_t)src->Pitch * (size_t)src->Height);
-            memset(&u, 0, sizeof(u));
-            u.NumAllocations = 1;
-            u.phAllocations = &ha;
-            d->cbs.pfnUnlockCb(d->hRTDevice, &u);
-        }
-        src->shadow_dirty = 0;
-    }
     {
-        HRESULT phr = d->cbs.pfnPresentCb(d->hRTDevice, &pres);
-        umd_log("Present flags=0x%x flipInt=%u srcAlloc=%x dstAlloc=%x hr=0x%lx",
-                (unsigned)p->Flags.Value, (unsigned)p->FlipInterval,
-                (unsigned)pres.hSrcAllocation, (unsigned)pres.hDstAllocation,
-                (unsigned long)phr);
-        return phr;
+        DWORD copy_ms = 0, cb_ms = 0;
+        int dw = 0, dh = 0;
+        DWORD t0 = GetTickCount();
+        if (src->shadow != NULL && src->hAllocation != 0 &&
+            d->cbs.pfnLockCb != NULL && d->cbs.pfnUnlockCb != NULL) {
+            if (src->dirty_valid && src->dirty_r > src->dirty_l &&
+                src->dirty_b > src->dirty_t) {
+                /* preview.111: flush only the dirty rectangle into the WDDM
+                 * allocation (full-screen memcpy only when something was
+                 * drawn across the whole surface) */
+                D3DDDICB_LOCK l;
+                D3DDDICB_UNLOCK u;
+                D3DKMT_HANDLE ha = src->hAllocation;
+                int l0 = (int)src->dirty_l, t0r = (int)src->dirty_t;
+                int r0 = (int)src->dirty_r, b0 = (int)src->dirty_b;
+                memset(&l, 0, sizeof(l));
+                l.hAllocation = src->hAllocation;
+                l.Flags.LockEntire = 1;
+                if (SUCCEEDED(d->cbs.pfnLockCb(d->hRTDevice, &l)) &&
+                    l.pData != NULL) {
+                    int y2;
+                    for (y2 = t0r; y2 < b0; y2++) {
+                        const uint8_t *sp = (const uint8_t *)src->shadow +
+                            (size_t)y2 * src->Pitch + (size_t)l0 * 4u;
+                        uint8_t *dp = (uint8_t *)l.pData +
+                            (size_t)y2 * src->Pitch + (size_t)l0 * 4u;
+                        memcpy(dp, sp, (size_t)(r0 - l0) * 4u);
+                    }
+                    memset(&u, 0, sizeof(u));
+                    u.NumAllocations = 1;
+                    u.phAllocations = &ha;
+                    d->cbs.pfnUnlockCb(d->hRTDevice, &u);
+                }
+                dw = r0 - l0;
+                dh = b0 - t0r;
+                src->shadow_dirty = 0;
+                src->dirty_valid = 0;
+            } else if (!src->dirty_valid) {
+                /* nothing was drawn into this buffer since the last present */
+            }
+        }
+        copy_ms = GetTickCount() - t0;
+        {
+            DWORD tb = GetTickCount();
+            HRESULT phr = d->cbs.pfnPresentCb(d->hRTDevice, &pres);
+            cb_ms = GetTickCount() - tb;
+            umd_log("Present flags=0x%x flipInt=%u srcAlloc=%x dstAlloc=%x hr=0x%lx copy_ms=%lu cb_ms=%lu dirty=%dx%d",
+                    (unsigned)p->Flags.Value, (unsigned)p->FlipInterval,
+                    (unsigned)pres.hSrcAllocation, (unsigned)pres.hDstAllocation,
+                    (unsigned long)phr, (unsigned long)copy_ms,
+                    (unsigned long)cb_ms, dw, dh);
+            return phr;
+        }
     }
 }
 
@@ -1438,10 +1516,13 @@ static HRESULT APIENTRY umd_Clear(HANDLE h, CONST D3DDDIARG_CLEAR *p,
     }
     if (rect_count == 0 || rects == NULL) {
         umd_fill(rt, data, 0, 0, (int)rt->Width, (int)rt->Height, p->FillColor);
+        umd_res_mark_dirty(rt, 0, 0, (int)rt->Width, (int)rt->Height);
     } else {
         for (i = 0; i < rect_count; i++) {
             umd_fill(rt, data, rects[i].left, rects[i].top, rects[i].right,
                      rects[i].bottom, p->FillColor);
+            umd_res_mark_dirty(rt, rects[i].left, rects[i].top,
+                               rects[i].right, rects[i].bottom);
         }
     }
     umd_unlock_alloc(d, rt);
@@ -1468,6 +1549,8 @@ static HRESULT APIENTRY umd_ColorFill(HANDLE h, CONST D3DDDIARG_COLORFILL *p)
     }
     umd_fill(r, data, p->DstRect.left, p->DstRect.top, p->DstRect.right,
              p->DstRect.bottom, p->Color);
+    umd_res_mark_dirty(r, p->DstRect.left, p->DstRect.top, p->DstRect.right,
+                       p->DstRect.bottom);
     umd_unlock_alloc(d, r);
     return S_OK;
 }
@@ -1527,6 +1610,8 @@ static HRESULT APIENTRY umd_Blt(HANDLE h, CONST D3DDDIARG_BLT *p)
             }
         }
     }
+    umd_res_mark_dirty(dst, p->DstRect.left, p->DstRect.top,
+                       p->DstRect.right, p->DstRect.bottom);
     umd_unlock_alloc(d, src);
     umd_unlock_alloc(d, dst);
     return S_OK;
@@ -1650,6 +1735,8 @@ static HRESULT APIENTRY umd_TexBlt(HANDLE h, CONST D3DDDIARG_TEXBLT *p)
             }
         }
     }
+    umd_res_mark_dirty(dst, p->DstPoint.x, p->DstPoint.y,
+                       p->DstPoint.x + (p->SrcRect.right - p->SrcRect.left), p->DstPoint.y + (p->SrcRect.bottom - p->SrcRect.top));
     umd_unlock_alloc(d, src);
     umd_unlock_alloc(d, dst);
     return S_OK;

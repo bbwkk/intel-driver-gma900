@@ -63,6 +63,8 @@ typedef struct sw_rast_context {
     uint32_t stat_triangles;
     uint32_t stat_draws;
     uint32_t stat_fast;
+    /* preview.111: bounding box (half-open) of pixels written by the draw */
+    int bbox_x0, bbox_y0, bbox_x1, bbox_y1;
 } sw_rast_context;
 
 /*
