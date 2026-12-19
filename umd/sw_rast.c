@@ -588,25 +588,25 @@ static sw_color sw_texel(const sw_rast_tex *t, int x, int y)
     p = t->data + (size_t)y * (size_t)t->pitch;
     switch (t->format) {
     case 28: /* A8 */
-        c.r = c.g = c.b = (float)p[x] / 255.0f;
+        c.r = c.g = c.b = (float)p[x] * (1.0f / 255.0f);
         c.a = c.r;
         break;
     case 50: /* L8 */
-        c.r = c.g = c.b = (float)p[x] / 255.0f;
+        c.r = c.g = c.b = (float)p[x] * (1.0f / 255.0f);
         c.a = 1.0f;
         break;
     case 51: /* A8L8 */
         c.r = c.g = c.b = (float)p[x * 2] / 255.0f;
-        c.a = (float)p[x * 2 + 1] / 255.0f;
+        c.a = (float)p[x * 2 + 1] * (1.0f / 255.0f);
         break;
     case 22: /* X8R8G8B8 */
     case 21: /* A8R8G8B8 */
     default: {
         const uint8_t *q = p + (size_t)x * 4;
-        c.r = (float)q[2] / 255.0f;
-        c.g = (float)q[1] / 255.0f;
-        c.b = (float)q[0] / 255.0f;
-        c.a = (t->format == 22) ? 1.0f : ((float)q[3] / 255.0f);
+        c.r = (float)q[2] * (1.0f / 255.0f);
+        c.g = (float)q[1] * (1.0f / 255.0f);
+        c.b = (float)q[0] * (1.0f / 255.0f);
+        c.a = (t->format == 22) ? 1.0f : ((float)q[3] * (1.0f / 255.0f));
         break;
     }
     }
@@ -950,6 +950,33 @@ static void sw_vertex_out_to_tri(const sw_vertex_out *v, sw_tri_vertex *t)
     t->n_attr = 10;
 }
 
+static void sw_blur_vcol(const sw_rast_tex *tx, int col,
+                         const int32_t vs[8], const int w[8][3],
+                         int *rr, int *gg, int *bb)
+{
+    int tw = tx->width, th = tx->height;
+    int k, ar = 0, ag = 0, ab = 0;
+    if (col < 0) col = 0;
+    if (col >= tw) col = tw - 1;
+    for (k = 0; k < 8; k++) {
+        int sy = vs[k] >> 16;
+        uint32_t p;
+        if (sy < 0) sy = 0;
+        else if (sy >= th) sy = th - 1;
+        p = *(const uint32_t *)(tx->data + (size_t)sy * (size_t)tx->pitch +
+                                (size_t)col * 4u);
+        if (tx->format == 22) {
+            p |= 0xFF000000u;
+        }
+        ar += (int)((p >> 16) & 0xFFu) * w[k][0];
+        ag += (int)((p >> 8) & 0xFFu) * w[k][1];
+        ab += (int)(p & 0xFFu) * w[k][2];
+    }
+    *rr = ar >> 8;
+    *gg = ag >> 8;
+    *bb = ab >> 8;
+}
+
 typedef struct sw_blur_info {
     int active;          /* 0 none, 1 8-tap blur, 2 8-tap blur + glass tint */
     int w[8][3];         /* per-tap per-channel weights (scaled by 256) */
@@ -1081,6 +1108,91 @@ static void sw_raster_triangle(sw_rast_context *c, const sw_vertex_out *va,
                 dvdx[k] = (int32_t)(gvdx * (float)th * 65536.0f);
                 dudy[k] = (int32_t)(gudy * (float)tw * 65536.0f);
                 dvdy[k] = (int32_t)(gvdy * (float)th * 65536.0f);
+            }
+            if (bi->active == 2) {
+                /* preview.112: glass pass has vertical-only taps (all u equal):
+                 * cache two vertical 8-tap columns and interpolate linearly
+                 * between them along x (removes the 4-px point-sampling grid) */
+                int colmode = 1;
+                for (k = 1; k < 8; k++) {
+                    if (abs((int)(ufp[k] - ufp[0])) > 32768 ||
+                        abs((int)(dudx[k] - dudx[0])) > 64) {
+                        colmode = 0;
+                    }
+                }
+                if (colmode) {
+                    int cached = -0x40000000;
+                    int cr0 = 0, cg0 = 0, cb0 = 0, cr1 = 0, cg1 = 0, cb1 = 0;
+                    float w0 = w0m, w1 = w1m;
+                    int32_t urow = ufp[0];
+                    for (y = miny; y <= maxy; y++) {
+                        float w0r = w0, w1r = w1;
+                        int32_t vs[8];
+                        int32_t ux = urow;
+                        for (k = 0; k < 8; k++) vs[k] = vfp[k];
+                        for (x = minx; x <= maxx; x++, w0r += w0dx,
+                             w1r += w1dx, ux += dudx[0]) {
+                            int txn, fx, r, g, bl;
+                            uint32_t s;
+                            int32_t uu = ux - 32768;
+                            if (!(w0r >= 0.0f && w1r >= 0.0f &&
+                                  w0r + w1r <= 1.0f)) {
+                                continue;
+                            }
+                            txn = uu >> 16;
+                            fx = (uu >> 8) & 0xFF;
+                            if (txn != cached) {
+                                if (txn == cached + 1) {
+                                    cr0 = cr1; cg0 = cg1; cb0 = cb1;
+                                    sw_blur_vcol(tx, txn + 1, vs, bi->w,
+                                                 &cr1, &cg1, &cb1);
+                                } else {
+                                    sw_blur_vcol(tx, txn, vs, bi->w,
+                                                 &cr0, &cg0, &cb0);
+                                    sw_blur_vcol(tx, txn + 1, vs, bi->w,
+                                                 &cr1, &cg1, &cb1);
+                                }
+                                cached = txn;
+                            }
+                            r = cr0 + (((cr1 - cr0) * fx) >> 8);
+                            g = cg0 + (((cg1 - cg0) * fx) >> 8);
+                            bl = cb0 + (((cb1 - cb0) * fx) >> 8);
+                            {
+                                int luma = (54 * r + 183 * g + 19 * bl) >> 8;
+                                if (luma < 0) luma = 0;
+                                if (luma > 255) luma = 255;
+                                r = ((r * bi->k9r + luma * bi->k8r) >> 8) + bi->k10r;
+                                g = ((g * bi->k9g + luma * bi->k8g) >> 8) + bi->k10g;
+                                bl = ((bl * bi->k9b + luma * bi->k8b) >> 8) + bi->k10b;
+                            }
+                            if (r < 0) r = 0;
+                            if (r > 255) r = 255;
+                            if (g < 0) g = 0;
+                            if (g > 255) g = 255;
+                            if (bl < 0) bl = 0;
+                            if (bl > 255) bl = 255;
+                            s = 0xFF000000u | ((uint32_t)r << 16) |
+                                ((uint32_t)g << 8) | (uint32_t)bl;
+                            {
+                                uint32_t *dst = (uint32_t *)(c->rt +
+                                    (size_t)y * (size_t)c->rt_pitch) + x;
+                                if (c->blend_enable) {
+                                    *dst = sw_fast_blend(s, *dst, c);
+                                } else {
+                                    *dst = s;
+                                }
+                            }
+                            c->stat_pixels++;
+                            c->stat_fast++;
+                        }
+                        for (k = 0; k < 8; k++) vfp[k] += dvdy[k];
+                        urow += dudy[0];
+                        w0 += w0dy;
+                        w1 += w1dy;
+                    }
+                    free(ps);
+                    return;
+                }
             }
             {
                 float w0 = w0m, w1 = w1m;

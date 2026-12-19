@@ -182,6 +182,9 @@ typedef struct _UMD_DEVICE {
     RECT scissor;
     UINT draw_count;
     DWORD draw_ms_accum;
+    /* preview.112: per-frame profiling (reset in Present) */
+    DWORD frame_draw_ms, frame_blt_ms, frame_texblt_ms, frame_create_ms;
+    UINT frame_draw_cnt, frame_blt_cnt;
 } UMD_DEVICE;
 
 #define UMD_MAX_RESOURCES 1024
@@ -1007,6 +1010,8 @@ static HRESULT umd_draw_core(UMD_DEVICE *d, int ptype, int pcount,
     t0 = GetTickCount();
     sw_rast_draw(&ctx, ptype, pcount, idx, base_vertex);
     dt = GetTickCount() - t0;
+    d->frame_draw_ms += dt;
+    d->frame_draw_cnt++;
     if (ctx.bbox_x1 > ctx.bbox_x0 && ctx.bbox_y1 > ctx.bbox_y0) {
         umd_res_mark_dirty(rt, ctx.bbox_x0, ctx.bbox_y0, ctx.bbox_x1,
                            ctx.bbox_y1);
@@ -1228,7 +1233,13 @@ static HRESULT APIENTRY umd_CreateResource(HANDLE h, D3DDDIARG_CREATERESOURCE *p
     if (r->sys_mem == NULL && !(p->Flags.Value & 0x800u /* SharedResource */)) {
         size_t ssz = (size_t)r->Pitch * (size_t)r->Height;
         if (r->Pitch > 0 && r->Height > 0 && ssz <= 16u * 1024u * 1024u) {
-            r->shadow = calloc(1, ssz);
+            /* preview.112: non-primary GPU resources are overwritten by
+             * Blt/Clear/TexBlt before use - malloc instead of calloc */
+            if (p->Pool == 2u && !(p->Flags.Value & 0x8000u /* Primary */)) {
+                r->shadow = malloc(ssz);
+            } else {
+                r->shadow = calloc(1, ssz);
+            }
             if (r->shadow != NULL) {
                 r->dirty_valid = 1;
                 r->dirty_l = 0;
@@ -1266,7 +1277,13 @@ static HRESULT APIENTRY umd_CreateResource(HANDLE h, D3DDDIARG_CREATERESOURCE *p
         alloc.hResource = p->hResource;
         alloc.NumAllocations = 1;
         alloc.pAllocationInfo = &ai;
-        hr = d->cbs.pfnAllocateCb(d->hRTDevice, &alloc);
+        {
+            DWORD tc = GetTickCount();
+            hr = d->cbs.pfnAllocateCb(d->hRTDevice, &alloc);
+            if (d != NULL) {
+                d->frame_create_ms += GetTickCount() - tc;
+            }
+        }
     }
     if (FAILED(hr)) {
         umd_log("CreateResource FAILED hr=0x%lx flags=0x%x %ux%u fmt=%lu",
@@ -1462,11 +1479,20 @@ static HRESULT APIENTRY umd_Present(HANDLE h, CONST D3DDDIARG_PRESENT *p)
             DWORD tb = GetTickCount();
             HRESULT phr = d->cbs.pfnPresentCb(d->hRTDevice, &pres);
             cb_ms = GetTickCount() - tb;
-            umd_log("Present flags=0x%x flipInt=%u srcAlloc=%x dstAlloc=%x hr=0x%lx copy_ms=%lu cb_ms=%lu dirty=%dx%d",
+            umd_log("Present flags=0x%x flipInt=%u srcAlloc=%x dstAlloc=%x hr=0x%lx copy_ms=%lu cb_ms=%lu dirty=%dx%d frame(draw=%lu/%lu blt=%lu/%lu texblt=%lu create=%lu)",
                     (unsigned)p->Flags.Value, (unsigned)p->FlipInterval,
                     (unsigned)pres.hSrcAllocation, (unsigned)pres.hDstAllocation,
                     (unsigned long)phr, (unsigned long)copy_ms,
-                    (unsigned long)cb_ms, dw, dh);
+                    (unsigned long)cb_ms, dw, dh,
+                    (unsigned long)d->frame_draw_ms,
+                    (unsigned long)d->frame_draw_cnt,
+                    (unsigned long)d->frame_blt_ms,
+                    (unsigned long)d->frame_blt_cnt,
+                    (unsigned long)d->frame_texblt_ms,
+                    (unsigned long)d->frame_create_ms);
+            d->frame_draw_ms = 0; d->frame_blt_ms = 0;
+            d->frame_texblt_ms = 0; d->frame_create_ms = 0;
+            d->frame_draw_cnt = 0; d->frame_blt_cnt = 0;
             return phr;
         }
     }
@@ -1561,6 +1587,7 @@ static HRESULT APIENTRY umd_Blt(HANDLE h, CONST D3DDDIARG_BLT *p)
     UMD_RESOURCE *src, *dst;
     void *sd, *dd;
     int dx, dy;
+    DWORD t0;
 
     UMD_LOG_ONE("Blt");
     if (d == NULL || p == NULL) {
@@ -1582,36 +1609,84 @@ static HRESULT APIENTRY umd_Blt(HANDLE h, CONST D3DDDIARG_BLT *p)
         umd_log_fail("Blt", E_FAIL);
         return E_FAIL;
     }
+    t0 = GetTickCount();
     {
         int sw = p->SrcRect.right - p->SrcRect.left;
         int sh = p->SrcRect.bottom - p->SrcRect.top;
         int dw = p->DstRect.right - p->DstRect.left;
         int dh = p->DstRect.bottom - p->DstRect.top;
         if (sw > 0 && sh > 0 && dw > 0 && dh > 0) {
-            for (dy = 0; dy < dh; dy++) {
-                int y = p->DstRect.top + dy;
-                int sy = p->SrcRect.top + (dy * sh) / dh;
-                if (y < 0 || y >= (int)dst->Height || sy < 0 ||
-                    sy >= (int)src->Height) {
-                    continue;
+            if (sw == dw && sh == dh) {
+                /* preview.112: 1:1 Blt (>95% of DWM's calls during a window
+                 * drag) - one memmove per row instead of per-pixel idiv */
+                int y, step;
+                if (src == dst && p->SrcRect.top < p->DstRect.top) {
+                    y = dh - 1;
+                    step = -1;
+                } else {
+                    y = 0;
+                    step = 1;
                 }
-                for (dx = 0; dx < dw; dx++) {
-                    int x = p->DstRect.left + dx;
-                    int sx = p->SrcRect.left + (dx * sw) / dw;
-                    UINT *sp, *dp;
-                    if (x < 0 || x >= (int)dst->Width || sx < 0 ||
-                        sx >= (int)src->Width) {
+                while (y >= 0 && y < dh) {
+                    int ty = p->DstRect.top + y;
+                    int sy = p->SrcRect.top + y;
+                    if (ty >= 0 && ty < (int)dst->Height && sy >= 0 &&
+                        sy < (int)src->Height) {
+                        int tx0 = p->DstRect.left;
+                        int sx0 = p->SrcRect.left;
+                        int count = dw;
+                        if (tx0 < 0) { count += tx0; sx0 -= tx0; tx0 = 0; }
+                        if (sx0 < 0) { count += sx0; tx0 -= sx0; sx0 = 0; }
+                        if (tx0 + count > (int)dst->Width) {
+                            count = (int)dst->Width - tx0;
+                        }
+                        if (sx0 + count > (int)src->Width) {
+                            count = (int)src->Width - sx0;
+                        }
+                        if (count > 0) {
+                            memmove((uint8_t *)dd + (size_t)ty * dst->Pitch +
+                                        (size_t)tx0 * 4u,
+                                    (const uint8_t *)sd + (size_t)sy * src->Pitch +
+                                        (size_t)sx0 * 4u,
+                                    (size_t)count * 4u);
+                        }
+                    }
+                    y += step;
+                }
+            } else {
+                /* scaled Blt: 16.16 horizontal stepping, no idiv/imul in x
+                 * (32-bit arithmetic only: 64-bit division pulls
+                 * libgcc_s_dw2-1.dll which is not present on Windows) */
+                int du = (sw << 16) / dw;
+                for (dy = 0; dy < dh; dy++) {
+                    int y = p->DstRect.top + dy;
+                    int sy = p->SrcRect.top + (dy * sh) / dh;
+                    int x = p->DstRect.left;
+                    int sxfp = p->SrcRect.left * 65536;
+                    const uint8_t *srow;
+                    uint8_t *drow;
+                    if (y < 0 || y >= (int)dst->Height || sy < 0 ||
+                        sy >= (int)src->Height) {
                         continue;
                     }
-                    sp = (UINT *)((PUCHAR)sd + (UINT)sy * src->Pitch) + sx;
-                    dp = (UINT *)((PUCHAR)dd + (UINT)y * dst->Pitch) + x;
-                    *dp = *sp;
+                    srow = (const uint8_t *)sd + (size_t)sy * src->Pitch;
+                    drow = (uint8_t *)dd + (size_t)y * dst->Pitch;
+                    for (dx = 0; dx < dw; dx++, x++, sxfp += du) {
+                        int sx = (int)(sxfp >> 16);
+                        if (x < 0 || x >= (int)dst->Width || sx < 0 ||
+                            sx >= (int)src->Width) {
+                            continue;
+                        }
+                        ((UINT *)drow)[x] = ((const UINT *)srow)[sx];
+                    }
                 }
             }
         }
     }
     umd_res_mark_dirty(dst, p->DstRect.left, p->DstRect.top,
                        p->DstRect.right, p->DstRect.bottom);
+    d->frame_blt_ms += GetTickCount() - t0;
+    d->frame_blt_cnt++;
     umd_unlock_alloc(d, src);
     umd_unlock_alloc(d, dst);
     return S_OK;
@@ -1684,6 +1759,7 @@ static HRESULT APIENTRY umd_TexBlt(HANDLE h, CONST D3DDDIARG_TEXBLT *p)
     void *sd, *dd;
     UINT bpp;
     int sw, sh, y, x;
+    DWORD t0;
 
     UMD_LOG_ONE("TexBlt");
     if (d == NULL || p == NULL) {
@@ -1709,31 +1785,30 @@ static HRESULT APIENTRY umd_TexBlt(HANDLE h, CONST D3DDDIARG_TEXBLT *p)
     bpp = umd_bpp_of(dst->Format != 0 ? dst->Format : src->Format);
     sw = (int)(p->SrcRect.right - p->SrcRect.left);
     sh = (int)(p->SrcRect.bottom - p->SrcRect.top);
-    for (y = 0; y < sh; y++) {
-        int sy = (int)p->SrcRect.top + y;
-        int ty = (int)p->DstPoint.y + y;
-        if (sy < 0 || sy >= (int)src->Height || ty < 0 ||
-            ty >= (int)dst->Height) {
-            continue;
-        }
-        for (x = 0; x < sw; x++) {
-            int sx = (int)p->SrcRect.left + x;
-            int tx = (int)p->DstPoint.x + x;
-            PUCHAR sp, dp;
-            if (sx < 0 || sx >= (int)src->Width || tx < 0 ||
-                tx >= (int)dst->Width) {
-                continue;
-            }
-            sp = (PUCHAR)sd + (UINT)sy * src->Pitch + (UINT)sx * bpp;
-            dp = (PUCHAR)dd + (UINT)ty * dst->Pitch + (UINT)tx * bpp;
-            if (bpp == 4) {
-                *(UINT *)dp = *(UINT *)sp;
-            } else if (bpp == 2) {
-                *(USHORT *)dp = *(USHORT *)sp;
-            } else {
-                *dp = *sp;
+    {
+        /* preview.112: clip once, then memcpy whole rows */
+        int tx0 = (int)p->DstPoint.x, ty0 = (int)p->DstPoint.y;
+        int sx0 = (int)p->SrcRect.left, sy0 = (int)p->SrcRect.top;
+        int cw = sw, ch = sh;
+        t0 = GetTickCount();
+        if (tx0 < 0) { cw += tx0; sx0 -= tx0; tx0 = 0; }
+        if (ty0 < 0) { ch += ty0; sy0 -= ty0; ty0 = 0; }
+        if (tx0 + cw > (int)dst->Width) cw = (int)dst->Width - tx0;
+        if (ty0 + ch > (int)dst->Height) ch = (int)dst->Height - ty0;
+        if (sx0 < 0) { cw += sx0; tx0 -= sx0; sx0 = 0; }
+        if (sy0 < 0) { ch += sy0; ty0 -= sy0; sy0 = 0; }
+        if (sx0 + cw > (int)src->Width) cw = (int)src->Width - sx0;
+        if (sy0 + ch > (int)src->Height) ch = (int)src->Height - sy0;
+        if (cw > 0 && ch > 0) {
+            for (y = 0; y < ch; y++) {
+                memcpy((uint8_t *)dd + (size_t)(ty0 + y) * dst->Pitch +
+                           (size_t)tx0 * bpp,
+                       (const uint8_t *)sd + (size_t)(sy0 + y) * src->Pitch +
+                           (size_t)sx0 * bpp,
+                       (size_t)cw * bpp);
             }
         }
+        d->frame_texblt_ms += GetTickCount() - t0;
     }
     umd_res_mark_dirty(dst, p->DstPoint.x, p->DstPoint.y,
                        p->DstPoint.x + (p->SrcRect.right - p->SrcRect.left), p->DstPoint.y + (p->SrcRect.bottom - p->SrcRect.top));

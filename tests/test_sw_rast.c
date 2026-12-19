@@ -726,6 +726,95 @@ TEST_CASE(test_sw_rast_fast_112b_mul_wwww)
     (void)i;
 }
 
+
+/* vs_2_0: dcl_position v0; dcl_texcoord v1; mov oPos, v0; mov oT0..oT4, v1 */
+static const uint32_t g_vs_allt[] = {
+    I_DCL(2), 0x00000000u, P_INPUT(0),
+    I_DCL(2), 0x00000005u, P_INPUT(1),
+    I_MOV(2), P_RASTOUT(0) | 0x000F0000u, P_INPUT(0) | SWZ_ID,
+    I_MOV(2), P_TEXOUT(0) | 0x000F0000u, P_INPUT(1) | SWZ_ID,
+    I_MOV(2), P_TEXOUT(1) | 0x000F0000u, P_INPUT(1) | SWZ_ID,
+    I_MOV(2), P_TEXOUT(2) | 0x000F0000u, P_INPUT(1) | SWZ_ID,
+    I_MOV(2), P_TEXOUT(3) | 0x000F0000u, P_INPUT(1) | SWZ_ID,
+    I_MOV(2), P_TEXOUT(4) | 0x000F0000u, P_INPUT(1) | SWZ_ID,
+    I_END
+};
+
+TEST_CASE(test_sw_rast_blur8_glass_horizontal_smooth)
+{
+    enum { W = 16, H = 8 };
+    uint32_t rt[W * H];
+    uint32_t tex[4 * 8];
+    uint32_t ps[512];
+    struct tv { float x, y, z, w, u, v, u2, v2; };
+    struct tv vb[4];
+    sw_rast_element els[2];
+    sw_rast_context c;
+    int pslen = build_blur_ps(ps, 1);
+    int col, row, x, i;
+    unsigned long fast = 0;
+    for (col = 0; col < 4; col++) {
+        uint32_t v = (uint32_t)(col * 85);
+        for (row = 0; row < 8; row++) {
+            tex[row * 4 + col] = 0xFF000000u | (v << 16) | (v << 8) | v;
+        }
+    }
+    for (i = 0; i < 4; i++) { memset(&vb[i], 0, sizeof(vb[i])); vb[i].w = 1.0f; }
+    vb[0].x = -1.0f; vb[0].y = 1.0f;  vb[0].u = 0.0f; vb[0].v = 0.0f;
+    vb[1].x = 1.0f;  vb[1].y = 1.0f;  vb[1].u = 1.0f; vb[1].v = 0.0f;
+    vb[2].x = -1.0f; vb[2].y = -1.0f; vb[2].u = 0.0f; vb[2].v = 1.0f;
+    vb[3].x = 1.0f;  vb[3].y = -1.0f; vb[3].u = 1.0f; vb[3].v = 1.0f;
+    for (i = 0; i < 4; i++) { vb[i].u2 = vb[i].u; vb[i].v2 = vb[i].v; }
+    memset(els, 0, sizeof(els));
+    els[0].stream = 0; els[0].offset = 0; els[0].type = 3; els[0].usage = 0; els[0].usage_index = 0;
+    els[1].stream = 0; els[1].offset = 16; els[1].type = 2; els[1].usage = 5; els[1].usage_index = 0;
+    memset(&c, 0, sizeof(c));
+    c.rt = (uint8_t *)rt; c.rt_width = W; c.rt_height = H;
+    c.rt_pitch = W * 4; c.rt_format = 21;
+    c.vp_x = 0; c.vp_y = 0; c.vp_w = W; c.vp_h = H;
+    c.color_write_enable = 0xF;
+    c.vs_code = g_vs_allt; c.vs_len = (int)(sizeof(g_vs_allt) / 4);
+    c.ps_code = ps; c.ps_len = pslen;
+    c.streams[0].base = (const uint8_t *)vb;
+    c.streams[0].stride = (int)sizeof(vb[0]);
+    memcpy(c.elements, els, sizeof(els));
+    c.element_count = 2;
+    c.tex[0].data = (const uint8_t *)tex;
+    c.tex[0].width = 4; c.tex[0].height = 8; c.tex[0].pitch = 16; c.tex[0].format = 21;
+    c.tex[0].addr_u = 2; c.tex[0].addr_v = 2;
+    c.tex[0].min_filter = 1; c.tex[0].mag_filter = 1;
+    for (i = 0; i < 8; i++) {
+        c.ps_const[i][0] = 0.125f; c.ps_const[i][1] = 0.125f;
+        c.ps_const[i][2] = 0.125f; c.ps_const[i][3] = 0.125f;
+    }
+    c.ps_const[8][0] = 0.0f;  /* no luma add */
+    c.ps_const[9][0] = 1.0f;  /* identity */
+    c.ps_const[10][0] = 0.0f; c.ps_const[10][1] = 0.0f; c.ps_const[10][2] = 0.0f;
+    memset(rt, 0, sizeof(rt));
+    sw_rast_draw(&c, 5, 2, NULL, 0);
+    fast = c.stat_fast;
+    CHECK(fast > 0);
+    /* expected bilinear column mix: u = x/16, tx = floor(u*4 - 0.5), fx = frac*256 */
+    for (x = 0; x < W; x++) {
+        int uu = (int)(((float)x / 16.0f) * 4.0f * 65536.0f) - 32768;
+        int txn = uu >> 16;
+        int fx = (uu >> 8) & 0xFF;
+        int c0v = txn < 0 ? 0 : (txn > 3 ? 3 : txn);
+        int c1v = (txn + 1) < 0 ? 0 : ((txn + 1) > 3 ? 3 : (txn + 1));
+        int exp = c0v * 85 + (((c1v - c0v) * 85 * fx) >> 8);
+        int got = (int)((rt[x + 2 * W] >> 16) & 0xFFu);
+        int d = got - exp;
+        if (d < 0) d = -d;
+        CHECK(d <= 2);
+    }
+    /* smoothness: no run of 4 identical pixels along x */
+    for (x = 0; x + 3 < W; x++) {
+        uint32_t a = (rt[x] >> 16) & 0xFFu, b = (rt[x + 1] >> 16) & 0xFFu;
+        uint32_t e = (rt[x + 2] >> 16) & 0xFFu, f = (rt[x + 3] >> 16) & 0xFFu;
+        CHECK(!(a == b && b == e && e == f));
+    }
+}
+
 TEST_CASE(test_sw_rast_classify)
 {
     CHECK_EQ_U32((uint32_t)sw_rast_ps_classify(g_ps, (int)(sizeof(g_ps) / 4)),
