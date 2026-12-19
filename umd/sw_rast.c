@@ -2119,12 +2119,15 @@ static void sw_fast_quad(sw_rast_context *c, const sw_fast_ps *fp,
         return;
     }
 
-    /* ---- generic per-pixel float path (scaled textures, other formats) ---- */
+    /* ---- scaled / other-format per-pixel path ----
+     * preview.110: for an axis aligned quad dvdx == 0, so v (and the source
+     * row) is constant along the row - never step v inside the x loop!
+     * (stepping v by dvdy per pixel skewed every 9-slice element by 45 deg) */
     for (y = y0; y <= y1; y++) {
         uint32_t *dst = (uint32_t *)(c->rt + (size_t)y * (size_t)c->rt_pitch);
         float v = v0 + dvdy * ((float)y - ymin) + dvdx * ((float)x0 - xmin);
         float u = u0 + dudx * ((float)x0 - xmin) + dudy * ((float)y - ymin);
-        for (x = x0; x <= x1; x++, u += dudx, v += dvdy) {
+        for (x = x0; x <= x1; x++, u += dudx) {
             uint32_t s = sw_fast_texel(tex, u, v);
             if (is_mul) {
                 uint32_t sr = (s >> 16) & 0xFF, sg = (s >> 8) & 0xFF;
