@@ -47,9 +47,9 @@ if [ -f "$DIST/gma900.cat" ]; then
     [ -f "$DIST/gma900-test.crt" ] && cp "$DIST/gma900-test.crt" "$TMP/"
 fi
 
-python3 - "$TMP" "$OUT" "$DIST/SHA256SUMS" <<'PY'
+python3 - "$TMP" "$OUT" "$DIST/SHA256SUMS" "$VERSION" <<'PY'
 import hashlib, os, sys, zipfile
-src, out, sums = sys.argv[1], sys.argv[2], sys.argv[3]
+src, out, sums, version = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 
 def sha(path):
     h = hashlib.sha256()
@@ -65,7 +65,7 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
             z.write(path, name)
 
 with open(sums, 'w') as f:
-    f.write('# sha256 of the v0.1.0 release package files\n')
+    f.write('# sha256 of the v%s release package files\n' % version)
     for name in sorted(os.listdir(src)):
         path = os.path.join(src, name)
         if os.path.isfile(path):

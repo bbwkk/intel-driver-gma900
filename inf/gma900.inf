@@ -135,9 +135,9 @@ LoadOrderGroup = Video
 [Strings]
 ; Non-localised strings. A language specific [Strings.0409] section can be
 ; added without changing the install sections.
-ProviderString = "BBWK-GMA900"
+ProviderString = "bbwk"
 DiskName       = "Intel GMA 900 WDDM driver"
 Intel          = "Intel Corporation"
 ServiceName    = "Intel GMA 900 WDDM driver"
-GMA900.DeviceDesc = "Intel GMA 900 (915G/915GM/910GL/910GML/E7221) WDDM 1.1 display adapter"
+GMA900.DeviceDesc = "Intel(R) GMA 900 WDDM 1.1 (bbwk)"
 REG_MULTI_SZ = "0x00010000"

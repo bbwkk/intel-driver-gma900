@@ -1,5 +1,11 @@
 <div align="center">
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/bbwk-logo-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/bbwk-logo-light.svg">
+  <img src="assets/bbwk-logo-dark.svg" alt="bbwk" width="300">
+</picture>
+
 # gma900
 
 **Open-source WDDM 1.1 display driver for the Intel GMA 900 — Windows 7 x86**
@@ -38,6 +44,12 @@ The Aspire 1640 is only the reference test machine.
 
 The ID list lives in [core/pci.h](core/pci.h) and is the single source of
 truth for both the code and the INF (the INF linter cross-checks it).
+
+![Windows 7 Aero desktop driven by gma900 v0.2.0](assets/aero-v020.png)
+
+*Live Windows 7 Aero Glass desktop (DWM composition, 8-tap blur, shadows,
+transparent frame and taskbar) rendered by the gma900 software 2D pipeline on
+an Acer Aspire 1640 (Windows 7 x86).*
 
 ## What works in v0.2.0
 

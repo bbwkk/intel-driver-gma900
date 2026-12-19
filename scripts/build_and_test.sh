@@ -245,7 +245,8 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "CompanyName", "BBWK-GMA900"
+            VALUE "CompanyName", "bbwk"
+            VALUE "LegalCopyright", "Copyright (c) 2026 bbwk (Apache-2.0)"
             VALUE "FileDescription", "gma900 WDDM 1.1 display driver"
             VALUE "FileVersion", "$DRIVER_VERSION_NUM"
             VALUE "InternalName", "gma900.sys"
@@ -343,8 +344,47 @@ mkdir -p "$BUILD/tools"
 # shellcheck disable=SC2086
 "$MINGW32_CC" -std=c11 -Wall -Wextra -Werror -O2 -D_WIN32_WINNT=0x0601 \
     -c "$ROOT/tools/gma900_diag.c" -o "$BUILD/tools/gma900_diag.o"
+TOOL_VERSION="${VER_MAJOR}.${VER_MINOR}.${VER_PATCH}.0"
+TOOL_VERSION_COMMA="${VER_MAJOR},${VER_MINOR},${VER_PATCH},0"
+cat >"$BUILD/tools/diag.rc" <<EOF
+#define IDI_ICON1 101
+IDI_ICON1 ICON "$ROOT/assets/bbwk.ico"
+1 VERSIONINFO
+FILEVERSION $TOOL_VERSION_COMMA
+PRODUCTVERSION $TOOL_VERSION_COMMA
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "bbwk"
+            VALUE "LegalCopyright", "Copyright (c) 2026 bbwk (Apache-2.0)"
+            VALUE "FileDescription", "Intel GMA 900 WDDM 1.1 diagnostic tool"
+            VALUE "FileVersion", "$TOOL_VERSION"
+            VALUE "InternalName", "gma900-diag.exe"
+            VALUE "OriginalFilename", "gma900-diag.exe"
+            VALUE "ProductName", "Intel GMA 900 WDDM 1.1 Driver (bbwk)"
+            VALUE "ProductVersion", "$TOOL_VERSION"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
+EOF
+DIAG_WINDRES="$TOOLCHAIN/sysroot/usr/bin/i686-w64-mingw32-windres"
+[ -x "$DIAG_WINDRES" ] || DIAG_WINDRES="$(command -v i686-w64-mingw32-windres || true)"
+[ -n "$DIAG_WINDRES" ] && [ -x "$DIAG_WINDRES" ] || die "windres not found for gma900-diag"
+"$DIAG_WINDRES" -c 1252 -O coff "$BUILD/tools/diag.rc" \
+    -o "$BUILD/tools/gma900_diag_rc.o" || die "gma900-diag windres failed"
 "$MINGW32_CC" -o "$BUILD/tools/gma900-diag.exe" "$BUILD/tools/gma900_diag.o" \
-    -lsetupapi -ladvapi32 -luser32 -lgdi32
+    "$BUILD/tools/gma900_diag_rc.o" -lsetupapi -ladvapi32 -luser32 -lgdi32
 "$MINGW32_CC" -std=c11 -Wall -Wextra -Werror -O2 -D_WIN32_WINNT=0x0601 \
     -c "$ROOT/tools/gma900_bind.c" -o "$BUILD/tools/gma900_bind.o"
 "$MINGW32_CC" -o "$BUILD/tools/gma900-bind.exe" "$BUILD/tools/gma900_bind.o" \
@@ -390,7 +430,8 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "CompanyName", "BBWK-GMA900"
+            VALUE "CompanyName", "bbwk"
+            VALUE "LegalCopyright", "Copyright (c) 2026 bbwk (Apache-2.0)"
             VALUE "FileDescription", "GMA 900 D3D9Ex user-mode display driver"
             VALUE "FileVersion", "$DRIVER_VERSION_NUM"
             VALUE "InternalName", "gma900umd.dll"

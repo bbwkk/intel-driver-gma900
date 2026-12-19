@@ -1,3 +1,29 @@
+- **Брендинг bbwk (v0.2.0, после релиза)**: логотип из
+  general/bbwk-logo.svg → `assets/bbwk-logo-dark.svg` (копия) и
+  `assets/bbwk-logo-light.svg` (все `#FFFFFF` → `#0F172A`: текст + белые
+  стопы градиента).  `scripts/gen_assets.py` (чистый Python+Pillow,
+  собственный SVG-растеризатор: flatten bezier + scanline fill nonzero/
+  evenodd + радиальный градиент k) генерирует `assets/bbwk.ico`
+  (16/24/32/48/256, тёмная скруглённая плашка #0B1020, логотип 0.62),
+  `assets/social-preview.png` 1280×640, `assets/installer-sidebar.bmp`
+  164×314 24-bit, `assets/installer-header.bmp` 150×57 24-bit.  В
+  build_and_test.sh: `diag.rc` (IDI_ICON1=101 ICON assets/bbwk.ico +
+  VERSIONINFO CompanyName=bbwk, ProductName="Intel GMA 900 WDDM 1.1 Driver
+  (bbwk)", FileVersion="0.2.0.0") линкуется в gma900-diag.exe; KMD/UMD
+  VERSIONINFO: CompanyName="bbwk", LegalCopyright="Copyright (c) 2026 bbwk
+  (Apache-2.0)".  INF: ProviderString="bbwk", GMA900.DeviceDesc="Intel(R)
+  GMA 900 WDDM 1.1 (bbwk)".  NSIS: MUI_ICON/MUI_UNICON=assets/bbwk.ico,
+  MUI_HEADERIMAGE с installer-header.bmp, MUI_WELCOMEFINISHPAGE_BITMAP
+  installer-sidebar.bmp, DisplayIcon="$INSTDIR\uninstall.exe,0".
+  package_release.sh: шапка SHA256SUMS теперь `# sha256 of the v<VERSION>
+  release package files`.  README: `<picture>` логотип dark/light (300px),
+  скриншот assets/aero-v020.png.  Проверено: RT_ICON+RT_GROUP_ICON+RT_VERSION
+  в gma900-diag.exe, RT_VERSION в sys/umd, строки bbwk/Apache-2.0
+  встроены; PE import policy OK; новый zip
+  gma900-wddm-v0.2.0-win7-x86.zip 253 120 байт, SHA256
+  4679d17026da2707dab30f9a02ce53a437c453f1455a555848849039ee6405c0,
+  SHA256SUMS 12/12 сходится, шапка v0.2.0.  Тег v0.2.0 передвинут на новый
+  коммит, релиз GitHub обновлён (ассеты перезалиты).
 - **Релиз v0.2.0 (финальный)**: VERSION=0.2.0 (DriverVer 8.15.2.0 =
   12/19/2026,8.15.2.0; формула CC=MAJOR*100+MINOR=2, DDDD=PATCH*100=0).
   В `build_and_test.sh` добавлена проверка PE-импортов (`objdump -p`):

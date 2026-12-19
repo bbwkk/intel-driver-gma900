@@ -17,6 +17,13 @@ SetCompressor /SOLID lzma
 
 !include "MUI2.nsh"
 !include "nsDialogs.nsh"
+
+; bbwk branding: installer / uninstaller icon and MUI header + welcome bitmaps
+!define MUI_ICON "..\assets\bbwk.ico"
+!define MUI_UNICON "..\assets\bbwk.ico"
+!define MUI_HEADERIMAGE
+!define MUI_HEADERIMAGE_BITMAP "..\assets\installer-header.bmp"
+!define MUI_WELCOMEFINISHPAGE_BITMAP "..\assets\installer-sidebar.bmp"
 !include "LogicLib.nsh"
 !include "WinVer.nsh"
 !include "x64.nsh"
@@ -182,6 +189,7 @@ Section "Install"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\gma900" "DisplayName" "$(UNINSTALL_DISPLAY)"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\gma900" "DisplayVersion" "${PRODUCT_VERSION}"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\gma900" "Publisher" "bbwk"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\gma900" "DisplayIcon" "$INSTDIR\uninstall.exe,0"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\gma900" "InstallLocation" "$INSTDIR"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\gma900" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\gma900" "NoModify" 1
