@@ -40,6 +40,8 @@ cp "$DIST/gma900.sys" "$DIST/gma900umd.dll" "$TMP/"
 [ -f "$ROOT/LICENSE" ] && cp "$ROOT/LICENSE" "$TMP/LICENSE"
 [ -f "$ROOT/NOTICE" ] && cp "$ROOT/NOTICE" "$TMP/NOTICE"
 [ -f "$ROOT/docs/INSTALL.txt" ] && cp "$ROOT/docs/INSTALL.txt" "$TMP/INSTALL.txt"
+[ -f "$ROOT/tools/enable_aero.cmd" ] && cp "$ROOT/tools/enable_aero.cmd" "$TMP/enable_aero.cmd"
+[ -f "$ROOT/tools/disable_aero.cmd" ] && cp "$ROOT/tools/disable_aero.cmd" "$TMP/disable_aero.cmd"
 if [ -f "$DIST/gma900.cat" ]; then
     cp "$DIST/gma900.cat" "$TMP/"
     [ -f "$DIST/gma900-test.crt" ] && cp "$DIST/gma900-test.crt" "$TMP/"

@@ -9,6 +9,8 @@ Package contents
   gma900-diag.exe   diagnostic tool
   install.bat       helper: stage + bind the package (as Administrator)
   uninstall.bat     helper: remove the package
+  enable_aero.cmd   enable Windows Aero composition (DWM) on Windows 7
+  disable_aero.cmd  roll back to the Basic theme (stop DWM composition)
   LICENSE           Apache License 2.0
   NOTICE            Apache 2.0 NOTICE
   INSTALL.txt       this file
@@ -51,3 +53,14 @@ Uninstall
 ---------
   pnputil -d oem<N>.inf   (find N with: pnputil -e)
   or run uninstall.bat as Administrator, then reboot.
+
+Aero (DWM) composition
+----------------------
+After the driver is installed, run enable_aero.cmd (as the logged-on user /
+Administrator) to turn on Windows Aero composition:
+    Composition=1, CompositionPolicy=2, UseMachineCheck=0, Aero theme,
+    Animations=0, then uxsms (Desktop Window Manager) is restarted.
+Check with:  dwm_state.exe   (DwmIsCompositionEnabled = 1)
+Roll back to the Basic theme with disable_aero.cmd (Composition=0 + uxsms
+restart).  The 2D pipeline is a CPU software rasterizer, so Aero runs at
+roughly 30 FPS while dragging windows.

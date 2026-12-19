@@ -9,7 +9,7 @@
 [![Windows 7 x86](https://img.shields.io/badge/Windows%207-x86-0078d4?style=flat-square)](#supported-hardware)
 [![WDDM 1.1](https://img.shields.io/badge/WDDM-1.1-2b6cb0?style=flat-square)](#architecture)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue?style=flat-square)](LICENSE)
-[![Release](https://img.shields.io/badge/release-v0.1.0-informational?style=flat-square)](https://github.com/bbwkk/intel-driver-gma900/releases)
+[![Release](https://img.shields.io/badge/release-v0.2.0-informational?style=flat-square)](https://github.com/bbwkk/intel-driver-gma900/releases)
 
 </div>
 
@@ -39,7 +39,7 @@ The Aspire 1640 is only the reference test machine.
 The ID list lives in [core/pci.h](core/pci.h) and is the single source of
 truth for both the code and the INF (the INF linter cross-checks it).
 
-## What works in v0.1.0
+## What works in v0.2.0
 
 - **Native 1280×800 LVDS display** on the 915GM panel, 32 bpp, hardware
   cursor 64×64 ARGB, and scaled modes 1024×768 / 800×600 via the panel fitter
@@ -56,16 +56,32 @@ truth for both the code and the INF (the INF linter cross-checks it).
   callbacks. `Direct3DCreate9Ex → CreateDeviceEx → Clear → PresentEx` returns
   `S_OK` on the real hardware (`done 20 presents`).
 
-### Known limitations (v0.1.0)
+### Aero Glass / DWM (v0.2.0)
 
-- **No Windows Aero / DWM composition yet** — the desktop runs in the Basic
-  theme; the D3D9Ex device is created and presents, but the software
-  rasterizer for `DrawPrimitive*` (needed by milcore/DWM) is not implemented.
-- **No hardware 2D/3D engine use yet** — no Ring Buffer (`PRB0`), no
-  `XY_SRC_COPY_BLT` / `XY_COLOR_BLT`, no PS 2.0 pipeline; blits are CPU
-  `rep movsl` into the write-combined BAR2 aperture and there is no hardware
-  3D acceleration beyond the software fallback path.
-- **No S3/S4 sleep-resume**, no DPMS.
+- **Live Windows 7 Aero Glass desktop** through DWM/milcore:
+  `DwmIsCompositionEnabled = 1`, 8-tap Aero Glass blur (DWM 496B/604B shader
+  fast paths with horizontal bilinear interpolation), window shadows,
+  transparent taskbar and window frames, hover highlight.
+- D3D10Level9 (`d3d10level9.dll`) reaches **FEATURE_LEVEL_9_1**
+  (`D3D10CreateDevice1(HARDWARE, FL 9_1) = 0`), `d3d9_test` and
+  `d3d10l9_test` pass with composition active.
+- The software 2D pipeline is heavily optimised: RAM shadow buffers, dirty-rect
+  `Present` (0 ms when nothing changed), fast `Blt`/`TexBlt` (row `memmove` /
+  `memcpy`, 16.16 fixed-point scaling), fast-path `sw_rast` scanline loops for
+  the common DWM shaders (60B/68B/76B/88B/96B/112B/496B/604B/304B).
+  Full Aero frame ~48-70 ms; window drag `blt` ≈ 0 ms, draw ≈ 31 ms per
+  ~6 draws (~30 FPS while dragging).
+- Enable Aero: `tools/enable_aero.cmd` (sets `Composition=1`,
+  `CompositionPolicy=2`, `UseMachineCheck=0`, Aero theme, `Animations=0` and
+  restarts `uxsms`); rollback: `tools/disable_aero.cmd`.
+- The project is licensed under **Apache License 2.0** (see `LICENSE` and
+  `NOTICE`).
+
+### Known limitations (v0.2.0)
+
+- The 2D pipeline is a **CPU software rasterizer** — no hardware 2D/3D engine
+  (Ring Buffer `PRB0`, `XY_SRC_COPY_BLT`, PS pipeline) yet and no OpenGL.
+- No S3/S4 sleep-resume, no DPMS.
 - **External VGA output / EDID** are not driven (the VGA child is reported but
   not enabled); only the internal LVDS panel is active.
 See [ROADMAP.md](ROADMAP.md) for the plan up to v1.0.0 and
@@ -138,7 +154,7 @@ sudo apt-get install build-essential gcc-mingw-w64-i686 gcc-mingw-w64-x86-64 pyt
 # unit tests + x86/x64 cross builds + register check + INF lint + dist/
 ./scripts/build_and_test.sh      # -> BUILD AND TEST OK
 
-# public release archive: dist/gma900-wddm-v0.1.0-win7-x86.zip
+# public release archive: dist/gma900-wddm-v0.2.0-win7-x86.zip
 ./scripts/package_release.sh
 ```
 
@@ -151,7 +167,8 @@ skips `gma900umd.dll` with a warning.
 
 - [ROADMAP.md](ROADMAP.md) — stages up to v1.0.0
 - [CHANGELOG.md](CHANGELOG.md) — release history
-- [docs/RELEASE_v0.1.0.md](docs/RELEASE_v0.1.0.md) — release notes
+- [CHANGELOG.md](CHANGELOG.md) — v0.2.0 release notes
+- [docs/RELEASE_v0.1.0.md](docs/RELEASE_v0.1.0.md) — v0.1.0 release notes
 - [docs/INSTALL.txt](docs/INSTALL.txt) — installation details
 - [docs/WDDM_ABI.md](docs/WDDM_ABI.md) — WDDM 1.1 ABI notes
 - [docs/AGENT_MEMORY.md](docs/AGENT_MEMORY.md) — evidence-backed engineering log

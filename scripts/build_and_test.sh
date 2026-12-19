@@ -419,6 +419,37 @@ fi
 # ---------------------------------------------------------------------------
 # 3. register map cross-check (core/regs.h against the i915 excerpts)
 # ---------------------------------------------------------------------------
+step "PE import policy check"
+OBJDUMP32="$TOOLCHAIN/sysroot/usr/bin/i686-w64-mingw32-objdump"
+[ -x "$OBJDUMP32" ] || OBJDUMP32="$(command -v i686-w64-mingw32-objdump || true)"
+if [ -n "$OBJDUMP32" ] && [ -x "$OBJDUMP32" ]; then
+    check_pe_imports() {
+        local file="$1"; shift
+        local allowed=" $* " dll bad=0 dl
+        for dll in $("$OBJDUMP32" -p "$file" 2>/dev/null | sed -n 's/^[[:space:]]*DLL Name: //p'); do
+            dl="$(printf '%s' "$dll" | tr 'A-Z' 'a-z')"
+            case "$dl" in
+                libgcc*|libwinpthread*|libstdc*)
+                    error "forbidden runtime import '$dll' in $(basename "$file")"; bad=1 ;;
+            esac
+            case "$allowed" in
+                *" $dl "*) ;;
+                *) error "unexpected import '$dll' in $(basename "$file")"; bad=1 ;;
+            esac
+        done
+        [ "$bad" = 0 ] || die "PE import policy violated ($(basename "$file"))"
+    }
+    if [ -f "$BUILD/umd/gma900umd.dll" ]; then
+        check_pe_imports "$BUILD/umd/gma900umd.dll" kernel32.dll msvcrt.dll
+    fi
+    if [ -f "$BUILD/sys_x86/gma900.sys" ]; then
+        check_pe_imports "$BUILD/sys_x86/gma900.sys" ntoskrnl.exe hal.dll dxgkrnl.sys
+    fi
+    info "PE imports OK (UMD: KERNEL32/msvcrt, KMD: ntoskrnl/hal/dxgkrnl)"
+else
+    warn "i686-w64-mingw32-objdump not found - PE import policy check skipped"
+fi
+
 step "register map cross-check"
 python3 "$ROOT/docs/reference/verify_regs.py" || die "register map drifted from i915 reference"
 
