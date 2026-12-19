@@ -8,7 +8,7 @@
 
 [![Windows 7 x86](https://img.shields.io/badge/Windows%207-x86-0078d4?style=flat-square)](#supported-hardware)
 [![WDDM 1.1](https://img.shields.io/badge/WDDM-1.1-2b6cb0?style=flat-square)](#architecture)
-[![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue?style=flat-square)](LICENSE)
 [![Release](https://img.shields.io/badge/release-v0.1.0-informational?style=flat-square)](https://github.com/bbwkk/intel-driver-gma900/releases)
 
 </div>
@@ -156,3 +156,7 @@ skips `gma900umd.dll` with a warning.
 - [docs/WDDM_ABI.md](docs/WDDM_ABI.md) — WDDM 1.1 ABI notes
 - [docs/AGENT_MEMORY.md](docs/AGENT_MEMORY.md) — evidence-backed engineering log
 - [docs/reference/](docs/reference/) — i915 / datasheet excerpts used as reference
+
+## License
+
+Licensed under the Apache License, Version 2.0 (see [LICENSE](LICENSE) and [NOTICE](NOTICE)).

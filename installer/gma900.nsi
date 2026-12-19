@@ -47,7 +47,7 @@ VIAddVersionKey "CompanyName" "bbwk"
 VIAddVersionKey "FileDescription" "gma900 driver installer"
 VIAddVersionKey "FileVersion" "${PRODUCT_VERSION}"
 VIAddVersionKey "ProductVersion" "${PRODUCT_VERSION}"
-VIAddVersionKey "LegalCopyright" "MIT; Microsoft WDK libraries are not included"
+VIAddVersionKey "LegalCopyright" "Apache-2.0; Microsoft WDK libraries are not included"
 
 ; ---------------------------------------------------------------- strings --
 LangString INSTALLER_TITLE   1033 "gma900 WDDM 1.1 driver for Intel GMA 900"

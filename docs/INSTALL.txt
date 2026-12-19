@@ -9,7 +9,8 @@ Package contents
   gma900-diag.exe   diagnostic tool
   install.bat       helper: stage + bind the package (as Administrator)
   uninstall.bat     helper: remove the package
-  LICENSE           MIT license
+  LICENSE           Apache License 2.0
+  NOTICE            Apache 2.0 NOTICE
   INSTALL.txt       this file
   (gma900.cat + gma900-test.crt only in a signed test build)
 

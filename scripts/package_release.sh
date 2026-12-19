@@ -38,6 +38,7 @@ cp "$DIST/gma900.sys" "$DIST/gma900umd.dll" "$TMP/"
 [ -f "$DIST/install.bat" ] && cp "$DIST/install.bat" "$TMP/"
 [ -f "$DIST/uninstall.bat" ] && cp "$DIST/uninstall.bat" "$TMP/"
 [ -f "$ROOT/LICENSE" ] && cp "$ROOT/LICENSE" "$TMP/LICENSE"
+[ -f "$ROOT/NOTICE" ] && cp "$ROOT/NOTICE" "$TMP/NOTICE"
 [ -f "$ROOT/docs/INSTALL.txt" ] && cp "$ROOT/docs/INSTALL.txt" "$TMP/INSTALL.txt"
 if [ -f "$DIST/gma900.cat" ]; then
     cp "$DIST/gma900.cat" "$TMP/"
