@@ -1,3 +1,35 @@
+- **preview.114 (Stage 4, step 2 — 2D BLT XY_COLOR_BLT / XY_SRC_COPY_BLT)**:
+  добавлен `docs/reference/i915_reg_dma_blt.h` (verbatim выдержка
+  i915_reg.h v3.11: MI_*, XY_*_BLT, IIR-биты, PRB0/HWS).  Кодирование
+  сверено: XY_COLOR_BLT DW0=0x54300004, BR13=(3<<24)|(0xF0<<16)|pitch
+  (PATCOPY), DW2=(y1<<16)|x1, DW3=(y2<<16)|x2, DW4=dst_gtt, DW5=color;
+  XY_SRC_COPY_BLT DW0=0x54F00006, BR13=(3<<24)|(0xCC<<16)|pitch (GXCOPY),
+  DW2/DW3 dst, DW4 dst_gtt, DW5 src xy, DW6 src pitch, DW7 src_gtt;
+  MI_FLUSH перед STORE_DATA_INDEX+MI_USER_INTERRUPT.  KSPIN_LOCK вокруг
+  ring_begin..write_tail (KfAcquireSpinLock/KfReleaseSpinLock из hal.dll,
+  KeInitializeSpinLock), ожидание seqno вне спинлока по QPC
+  (KeQueryPerformanceCounter тоже из hal.dll — в ntoskrnl его нет →
+  STATUS_PROCEDURE_NOT_FOUND 0xc000007a при загрузке!).  Scratch 2×256 КБ
+  (256×256×32bpp, pitch 1024) в GTT 0x0FF7C000/0x0FFBC000 (MmWriteCombined,
+  mfence), WDDM-апертура уменьшена на GMA900_RING_RESERVE=528 КБ.
+  **Найдена и исправлена ошибка wrap: многодвойные команды (STORE, BLT)
+  нельзя разрывать границей 0x4000 — Gen3-парсер встаёт (IPEHR=0x10800001,
+  head замирает у 0x3FE0); gma900_ring_pad_for_packet() добивает хвост
+  MI_NOOP до границы, тест test_ring_no_split_at_wrap.**
+  На железе (--test-blt, escape op 2): t1 XY_COLOR_BLT fill+rect 0/65536,
+  t2 XY_SRC_COPY_BLT pattern 0/65536, t3 overlap dst->dst right-down 0,
+  left-up 0, t4 1000 BLT-команд (wrap, итог 0/65536 после контрольной
+  перезаливки) — ВСЕ 0 несовпадений.  **НЕ решено:** после нескольких
+  оборотов кольца/батча BLT (бенчмарк 200 копий, chunked 25) кольцо
+  встаёт (seqno/hws расходятся, head замирает, IPEHR=0x0ff7c000);
+  `--test-ring 1000` до фикса: 917/1000, обрыв на ipehr=0x10800001
+  (тот самый split — после фикса не перепроверен); бенчмарк (HW batch/
+  single/CPU) не получен.  Следующий шаг: добить wrap/батч (вероятно
+  семантика PRB0_TAIL/HEAD при wrap или ещё один split-случай),
+  затем бенчмарк и перевод Clear/ColorFill/Blt на BLT-движок.
+  Файлы: general/l114/{blttest.txt, ringtest_wrap.txt, aero_114.png,
+  d3d9_test_114.txt, d3d10l9_test_114.txt}.  VERSION=0.3.0-preview.114,
+  INF 12/19/2026,8.15.3.114.
 - **preview.113 (Stage 4, step 1 — PRB0 ring + HWS + MI_USER_INTERRUPT)**:
   новый модуль `sys/gma900_ring.c/h` (ядро компилируется и на Linux под
   `-DGMA900_RING_HOST`; тесты `tests/test_ring.c`, +115 проверок).  В

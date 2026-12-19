@@ -139,10 +139,11 @@ static ULONG gma900_aperture_size(GMA900_DEVICE *device)
 {
     unsigned long long bar2 = 0;
     ULONG stolen = gma900_aperture_stolen(device);
-    /* preview.113: the last 4 GTT pages (16 KiB) are reserved for the KMD
-     * PRB0 ring (gma900_ring_gtt_addr) - the WDDM segment stops short of
-     * them so a WDDM allocation can never alias the ring pages. */
-    ULONG reserve = GMA900_RING_SIZE;
+    /* preview.113/114: the top of the GTT is reserved for the KMD ring
+     * (16 KiB at 0x0FFFC000) and the two BLT scratch surfaces (2 x 256 KiB
+     * at 0x0FF7C000 / 0x0FFBC000); the WDDM segment stops short of them so
+     * a WDDM allocation can never alias those pages. */
+    ULONG reserve = GMA900_RING_RESERVE;
 
     if (device != NULL) {
         bar2 = device->bars.bar[2].size;

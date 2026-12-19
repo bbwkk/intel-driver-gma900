@@ -21,6 +21,7 @@ MmMapLockedPagesSpecifyCache@24
 MmFreeContiguousMemory@4
 MmAllocateContiguousMemory@12
 MmAllocateContiguousMemorySpecifyCache@32
+KeInitializeSpinLock@4
 ObReferenceObjectByHandle@24
 PsCreateSystemThread@28
 PsTerminateSystemThread@4

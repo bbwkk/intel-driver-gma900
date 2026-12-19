@@ -70,12 +70,14 @@
 #define GMA900_BLT_WRITE_RGB (1u << 20)
 #define GMA900_BLT_WRITE_ALPHA (1u << 21)
 #define GMA900_BLT_DEPTH_32BPP (3u << 24)
-#define GMA900_BLT_ROP_COPY 0xCCu
+#define GMA900_BLT_ROP_COPY 0xCCu      /* GXCOPY (XY_SRC_COPY_BLT) */
+#define GMA900_BLT_ROP_PATCOPY 0xF0u   /* PATCOPY (XY_COLOR_BLT) */
 
 /* ---- escape protocol shared with tools/gma900_diag.c ----------------
  * D3DKMTEscape(D3DKMT_ESCAPE_DRIVERPRIVATE) -> DxgkDdiEscape with this
  * structure as pPrivateDriverData. */
 #define GMA900_RING_ESCAPE_OP_TEST 1u
+#define GMA900_RING_ESCAPE_OP_BLT_TEST 2u
 #define GMA900_RING_ESCAPE_STATUS_OK 0u
 #define GMA900_RING_ESCAPE_STATUS_NOT_READY 1u
 #define GMA900_RING_ESCAPE_STATUS_TIMEOUT 2u
@@ -103,6 +105,45 @@ typedef struct gma900_ring_escape {
     uint32_t isr_user;
 } gma900_ring_escape;
 
+/* ---- 2D BLT test surfaces (preview.114) ----------------------------
+ * GTT layout at the top of the 256 MiB GPU address space (the WDDM aperture
+ * is reduced by GMA900_RING_RESERVE so no WDDM allocation can alias them):
+ *   0x0FF7C000 .. 0x0FFBBFFF   src  64 pages (256 KiB, 256x256x32bpp)
+ *   0x0FFBC000 .. 0x0FFFBFFF   dst  64 pages (256 KiB)
+ *   0x0FFFC000 .. 0x0FFFFFFF   PRB0 4 pages (16 KiB) */
+#define GMA900_BLT_TEST_W 256u
+#define GMA900_BLT_TEST_H 256u
+#define GMA900_BLT_TEST_PITCH (GMA900_BLT_TEST_W * 4u)
+#define GMA900_BLT_TEST_SIZE (GMA900_BLT_TEST_PITCH * GMA900_BLT_TEST_H)
+#define GMA900_BLT_TEST_PAGES (GMA900_BLT_TEST_SIZE / 4096u)
+#define GMA900_SCRATCH_SRC_GTT 0x0FF7C000u
+#define GMA900_SCRATCH_DST_GTT 0x0FFBC000u
+#define GMA900_RING_RESERVE (GMA900_RING_SIZE + 2u * GMA900_BLT_TEST_SIZE)
+
+typedef struct gma900_blt_escape {
+    uint32_t size;       /* in: sizeof(gma900_blt_escape) */
+    uint32_t op;         /* in: GMA900_RING_ESCAPE_OP_BLT_TEST */
+    uint32_t status;     /* out: 0 = all checks passed */
+    /* 1: XY_COLOR_BLT fill + sub-rectangle */
+    uint32_t t1_mismatch, t1_pixels;
+    /* 2: XY_SRC_COPY_BLT pattern copy */
+    uint32_t t2_mismatch, t2_pixels;
+    /* 3: overlapping dst -> dst copy, both directions */
+    uint32_t t3_down_mismatch, t3_up_mismatch, t3_pixels;
+    /* 4: ring wrap-around, 1000 x 32-byte BLT commands */
+    uint32_t t4_commands, t4_mismatch, t4_pixels, t4_wraps;
+    /* 5: benchmark (200 x 256x256x4 = 50 MiB) */
+    uint32_t bench_frames;
+    uint32_t bench_bytes;
+    uint32_t bench_hw_batch_us, bench_hw_single_us, bench_cpu_us;
+    /* final ring state */
+    uint32_t head, tail, ctl, start;
+    uint32_t seqno, hws, irq, ready;
+    uint32_t eir, esr, ipehr, ipeir, instdone, acthd;
+    uint32_t max_latency_us;
+    uint32_t wraps_total;
+} gma900_blt_escape;
+
 typedef struct gma900_ring {
     volatile uint32_t *mmio; /* BAR0 MMIO window */
     uint8_t *ring;           /* CPU view of the PRB0 buffer */
@@ -123,6 +164,17 @@ typedef struct gma900_ring {
     uint32_t last_status;    /* GMA900_RING_ESCAPE_STATUS_* */
     uint32_t last_latency_us;
     uint32_t snap_head, snap_tail, snap_ctl, snap_start, snap_hws;
+    uint32_t wrap_count;     /* times the shadow tail wrapped around */
+    uint32_t lock_count, unlock_count; /* spinlock pairing (host: counters) */
+    /* preview.114: scratch surfaces for the hardware BLT self-test
+     * (2 x 256 KiB, 256x256x32bpp, pitch 1024) */
+    uint8_t *src_buf;
+    uint8_t *dst_buf;
+    uint32_t src_phys, dst_phys;
+    uint32_t src_gtt, dst_gtt;
+#if !defined(GMA900_RING_HOST)
+    KSPIN_LOCK spinlock;     /* protects ring_begin..write_tail (PRB0) */
+#endif
 } gma900_ring;
 
 /* ---- portable core (compiled on Linux as well) ---------------------- */
@@ -136,19 +188,21 @@ void gma900_ring_emit(gma900_ring *r, uint32_t dw);
 void gma900_ring_put(gma900_ring *r, uint32_t dw);
 uint32_t gma900_ring_align_qword(gma900_ring *r);
 void gma900_ring_write_tail(gma900_ring *r);
+void gma900_ring_pad_for_packet(gma900_ring *r, uint32_t dwords);
 void gma900_ring_emit_mi_flush(gma900_ring *r);
 void gma900_ring_emit_mi_user_interrupt(gma900_ring *r);
 int gma900_ring_emit_mi_store_data_index(gma900_ring *r, uint32_t hws_offset,
                                          uint32_t value);
 void gma900_ring_emit_xy_color_blt(gma900_ring *r, uint32_t dst_pitch,
                                    int32_t x1, int32_t y1, int32_t x2,
-                                   int32_t y2, uint32_t dst_base,
+                                   int32_t y2, uint32_t dst_addr,
                                    uint32_t color);
 void gma900_ring_emit_xy_src_copy_blt(gma900_ring *r, uint32_t dst_pitch,
-                                      int32_t dst_x, int32_t dst_y, int32_t w,
-                                      int32_t h, uint32_t dst_base,
-                                      int32_t src_x, int32_t src_y,
-                                      uint32_t src_base, uint32_t src_pitch);
+                                      int32_t dst_x1, int32_t dst_y1,
+                                      int32_t dst_x2, int32_t dst_y2,
+                                      uint32_t dst_addr, int32_t src_x1,
+                                      int32_t src_y1, uint32_t src_pitch,
+                                      uint32_t src_addr);
 void gma900_ring_start(gma900_ring *r);
 void gma900_ring_stop(gma900_ring *r, uint32_t timeout_us);
 uint32_t gma900_ring_selftest(gma900_ring *r);
@@ -156,6 +210,9 @@ uint32_t gma900_ring_isr(gma900_ring *r, uint32_t iir);
 void gma900_ring_snapshot(gma900_ring *r);
 uint32_t gma900_ring_selftest_latency_us(const gma900_ring *r);
 uint32_t gma900_ring_build_ctl(void);
+
+uint32_t gma900_ring_lock(gma900_ring *r);
+void gma900_ring_unlock(gma900_ring *r, uint32_t irql);
 
 #if defined(GMA900_RING_HOST)
 /* Provided by the host test: simulates the GPU consuming the ring. */
@@ -172,6 +229,8 @@ NTSTATUS gma900_ring_init_device(GMA900_DEVICE *device);
 void gma900_ring_free_device(GMA900_DEVICE *device);
 NTSTATUS gma900_ring_escape_io(GMA900_DEVICE *device, PVOID private_data,
                                ULONG size);
+NTSTATUS gma900_ring_blt_test_io(GMA900_DEVICE *device, PVOID private_data,
+                                 ULONG size);
 #endif /* !GMA900_RING_HOST */
 
 #endif /* GMA900_SYS_GMA900_RING_H */

@@ -97,6 +97,7 @@ void gma900_ring_put(gma900_ring *r, uint32_t dw)
     t += 4u;
     if (t >= r->size) {
         t = 0;
+        r->wrap_count++;
     }
     r->tail = t;
 }
@@ -135,6 +136,24 @@ void gma900_ring_write_tail(gma900_ring *r)
     (void)r->mmio[GMA900_PRB0_TAIL >> 2];
 }
 
+/* The Gen3 ring instruction parser does not accept a command split across
+ * the ring wrap: before a multi-DWORD packet that would straddle the end of
+ * the buffer, pad the remainder with MI_NOOP up to the boundary. */
+void gma900_ring_pad_for_packet(gma900_ring *r, uint32_t dwords)
+{
+    uint32_t need;
+
+    if (r == NULL || r->size == 0) {
+        return;
+    }
+    need = dwords * 4u;
+    if (r->tail != 0 && r->size - r->tail < need) {
+        while (r->tail != 0) {
+            gma900_ring_put(r, GMA900_MI_NOOP);
+        }
+    }
+}
+
 void gma900_ring_emit_mi_flush(gma900_ring *r)
 {
     gma900_ring_put(r, GMA900_MI_FLUSH);
@@ -152,62 +171,116 @@ int gma900_ring_emit_mi_store_data_index(gma900_ring *r, uint32_t hws_offset,
     if (r == NULL) {
         return 0;
     }
+    gma900_ring_pad_for_packet(r, 3);
     gma900_ring_put(r, GMA900_MI_STORE_DATA_INDEX);
     gma900_ring_put(r, hws_offset & ~3u);
     gma900_ring_put(r, value);
     return 3;
 }
 
-/* XY_COLOR_BLT: 6 DWORDs - header, br13 (pitch/depth/ROP), x1y1, x2y2,
- * destination base, colour. */
+/* XY_COLOR_BLT (6 DWORDs, even):
+ *   DW0 = XY_COLOR_BLT_CMD | WRITE_ALPHA | WRITE_RGB      (0x54300004)
+ *   DW1 = BR13: 32bpp (3<<24) | ROP PATCOPY (0xF0<<16) | pitch
+ *   DW2 = (y1 << 16) | x1   (top-left, inclusive)
+ *   DW3 = (y2 << 16) | x2   (bottom-right, exclusive)
+ *   DW4 = destination GTT address
+ *   DW5 = colour (0xAARRGGBB)                                   */
 void gma900_ring_emit_xy_color_blt(gma900_ring *r, uint32_t dst_pitch,
                                    int32_t x1, int32_t y1, int32_t x2,
-                                   int32_t y2, uint32_t dst_base,
+                                   int32_t y2, uint32_t dst_addr,
                                    uint32_t color)
 {
     if (r == NULL) {
         return;
     }
+    gma900_ring_pad_for_packet(r, 6);
     gma900_ring_put(r, GMA900_XY_COLOR_BLT_CMD | GMA900_BLT_WRITE_ALPHA |
                            GMA900_BLT_WRITE_RGB);
     gma900_ring_put(r, GMA900_BLT_DEPTH_32BPP |
-                           ((uint32_t)GMA900_BLT_ROP_COPY << 16) |
+                           ((uint32_t)GMA900_BLT_ROP_PATCOPY << 16) |
                            (dst_pitch & 0xFFFFu));
     gma900_ring_put(r, ((uint32_t)(y1 & 0xFFFF) << 16) |
                            (uint32_t)(x1 & 0xFFFF));
     gma900_ring_put(r, ((uint32_t)(y2 & 0xFFFF) << 16) |
                            (uint32_t)(x2 & 0xFFFF));
-    gma900_ring_put(r, dst_base);
+    gma900_ring_put(r, dst_addr);
     gma900_ring_put(r, color);
 }
 
-/* XY_SRC_COPY_BLT: 8 DWORDs - header, dst br13, dst x/y, w/h, dst base,
- * src br13, src x/y, src base. */
+/* XY_SRC_COPY_BLT (8 DWORDs, even):
+ *   DW0 = XY_SRC_COPY_BLT_CMD | WRITE_ALPHA | WRITE_RGB    (0x54F00006)
+ *   DW1 = BR13: 32bpp (3<<24) | ROP GXCOPY (0xCC<<16) | dst pitch
+ *   DW2 = (dst_y1 << 16) | dst_x1   (inclusive)
+ *   DW3 = (dst_y2 << 16) | dst_x2   (exclusive)
+ *   DW4 = destination GTT address
+ *   DW5 = (src_y1 << 16) | src_x1
+ *   DW6 = source pitch (bytes)
+ *   DW7 = source GTT address                                    */
 void gma900_ring_emit_xy_src_copy_blt(gma900_ring *r, uint32_t dst_pitch,
-                                      int32_t dst_x, int32_t dst_y, int32_t w,
-                                      int32_t h, uint32_t dst_base,
-                                      int32_t src_x, int32_t src_y,
-                                      uint32_t src_base, uint32_t src_pitch)
+                                      int32_t dst_x1, int32_t dst_y1,
+                                      int32_t dst_x2, int32_t dst_y2,
+                                      uint32_t dst_addr, int32_t src_x1,
+                                      int32_t src_y1, uint32_t src_pitch,
+                                      uint32_t src_addr)
 {
     if (r == NULL) {
         return;
     }
+    gma900_ring_pad_for_packet(r, 8);
     gma900_ring_put(r, GMA900_XY_SRC_COPY_BLT_CMD | GMA900_BLT_WRITE_ALPHA |
                            GMA900_BLT_WRITE_RGB);
     gma900_ring_put(r, GMA900_BLT_DEPTH_32BPP |
                            ((uint32_t)GMA900_BLT_ROP_COPY << 16) |
                            (dst_pitch & 0xFFFFu));
-    gma900_ring_put(r, ((uint32_t)(dst_y & 0xFFFF) << 16) |
-                           (uint32_t)(dst_x & 0xFFFF));
-    gma900_ring_put(r, ((uint32_t)(h & 0xFFFF) << 16) |
-                           (uint32_t)(w & 0xFFFF));
-    gma900_ring_put(r, dst_base);
-    gma900_ring_put(r, GMA900_BLT_DEPTH_32BPP |
-                           ((uint32_t)GMA900_BLT_ROP_COPY << 16) |
-                           (src_pitch & 0xFFFFu));
-    gma900_ring_put(r, ((uint32_t)(src_y & 0xFFFF) << 16) |
-                           (uint32_t)(src_x & 0xFFFF));
-    gma900_ring_put(r, src_base);
+    gma900_ring_put(r, ((uint32_t)(dst_y1 & 0xFFFF) << 16) |
+                           (uint32_t)(dst_x1 & 0xFFFF));
+    gma900_ring_put(r, ((uint32_t)(dst_y2 & 0xFFFF) << 16) |
+                           (uint32_t)(dst_x2 & 0xFFFF));
+    gma900_ring_put(r, dst_addr);
+    gma900_ring_put(r, ((uint32_t)(src_y1 & 0xFFFF) << 16) |
+                           (uint32_t)(src_x1 & 0xFFFF));
+    gma900_ring_put(r, src_pitch & 0xFFFFu);
+    gma900_ring_put(r, src_addr);
+}
+
+/* ------------------------------------------------------------------ */
+/* Ring lock: serialises ring_begin..write_tail in the kernel.          */
+/* Polling for the seqno happens OUTSIDE the lock.  In the host build   */
+/* the lock is a pair of counters (the tests assert pairing).           */
+/* ------------------------------------------------------------------ */
+uint32_t gma900_ring_lock(gma900_ring *r)
+{
+#if defined(GMA900_RING_HOST)
+    if (r != NULL) {
+        r->lock_count++;
+    }
+    return 0;
+#else
+    KIRQL irql = PASSIVE_LEVEL;
+
+    if (r == NULL) {
+        return 0;
+    }
+    KeAcquireSpinLock(&r->spinlock, &irql);
+    r->lock_count++;
+    return (uint32_t)irql;
+#endif
+}
+
+void gma900_ring_unlock(gma900_ring *r, uint32_t irql)
+{
+#if defined(GMA900_RING_HOST)
+    (void)irql;
+    if (r != NULL) {
+        r->unlock_count++;
+    }
+#else
+    if (r == NULL) {
+        return;
+    }
+    r->unlock_count++;
+    KeReleaseSpinLock(&r->spinlock, (KIRQL)irql);
+#endif
 }
 
 /* ------------------------------------------------------------------ */
@@ -303,15 +376,20 @@ uint32_t gma900_ring_selftest(gma900_ring *r)
         r->last_status = GMA900_RING_ESCAPE_STATUS_NOT_READY;
         return r->last_status;
     }
-    if (!gma900_ring_begin(r, 8)) {
-        r->last_status = GMA900_RING_ESCAPE_STATUS_NO_SPACE;
-        return r->last_status;
+    {
+        uint32_t irql = gma900_ring_lock(r);
+        if (!gma900_ring_begin(r, 8)) {
+            gma900_ring_unlock(r, irql);
+            r->last_status = GMA900_RING_ESCAPE_STATUS_NO_SPACE;
+            return r->last_status;
+        }
+        seqno = ++r->seqno;
+        gma900_ring_emit_mi_flush(r);
+        gma900_ring_emit_mi_store_data_index(r, GMA900_HWS_SEQNO_OFFSET, seqno);
+        gma900_ring_emit_mi_user_interrupt(r);
+        gma900_ring_write_tail(r);
+        gma900_ring_unlock(r, irql);
     }
-    seqno = ++r->seqno;
-    gma900_ring_emit_mi_flush(r);
-    gma900_ring_emit_mi_store_data_index(r, GMA900_HWS_SEQNO_OFFSET, seqno);
-    gma900_ring_emit_mi_user_interrupt(r);
-    gma900_ring_write_tail(r);
 
     for (spins = 0; spins < 100000u; spins++) {
         uint32_t head = r->mmio[GMA900_PRB0_HEAD >> 2] & GMA900_RING_HEAD_MASK;
@@ -466,6 +544,7 @@ NTSTATUS gma900_ring_init_device(GMA900_DEVICE *device)
         r->hws_phys = keep_hws_phys;
         r->gtt_addr = keep_gtt;
     }
+    KeInitializeSpinLock(&r->spinlock);
     r->enabled = 1;
     r->size = GMA900_RING_SIZE;
     r->tail = 0;
@@ -474,6 +553,48 @@ NTSTATUS gma900_ring_init_device(GMA900_DEVICE *device)
     r->user_irq_count = 0;
     r->started = 0;
     r->ready = 0;
+
+    /* preview.114: two 256 KiB scratch surfaces (256x256x32bpp, pitch 1024)
+     * for the hardware BLT self-test, mapped into the GTT right below the
+     * ring (0x0FF7C000 src / 0x0FFBC000 dst).  Write-combined. */
+    if ((uint64_t)(device->GttSize >> 2) * 4096u < 0x10000000ull) {
+        DbgPrint("gma900: ring: GTT too small for the BLT scratch (%lu)\n",
+                 (unsigned long)device->GttSize);
+        status = STATUS_INSUFFICIENT_RESOURCES;
+        goto fail;
+    }
+    r->src_buf = (uint8_t *)MmAllocateContiguousMemorySpecifyCache(
+        GMA900_BLT_TEST_SIZE, lowest, highest, boundary, MmWriteCombined);
+    r->dst_buf = (uint8_t *)MmAllocateContiguousMemorySpecifyCache(
+        GMA900_BLT_TEST_SIZE, lowest, highest, boundary, MmWriteCombined);
+    if (r->src_buf == NULL || r->dst_buf == NULL) {
+        DbgPrint("gma900: ring: BLT scratch allocation failed\n");
+        status = STATUS_INSUFFICIENT_RESOURCES;
+        goto fail;
+    }
+    RtlZeroMemory(r->src_buf, GMA900_BLT_TEST_SIZE);
+    RtlZeroMemory(r->dst_buf, GMA900_BLT_TEST_SIZE);
+    r->src_phys = (uint32_t)MmGetPhysicalAddress(r->src_buf).QuadPart;
+    r->dst_phys = (uint32_t)MmGetPhysicalAddress(r->dst_buf).QuadPart;
+    r->src_gtt = GMA900_SCRATCH_SRC_GTT;
+    r->dst_gtt = GMA900_SCRATCH_DST_GTT;
+    {
+        uint32_t p;
+        for (p = 0; p < GMA900_BLT_TEST_PAGES; p++) {
+            ((volatile ULONG *)device->GttBase)[(r->src_gtt >> 12) + p] =
+                ((r->src_phys + p * 4096u) & 0xFFFFF000u) | 0x1u;
+            ((volatile ULONG *)device->GttBase)[(r->dst_gtt >> 12) + p] =
+                ((r->dst_phys + p * 4096u) & 0xFFFFF000u) | 0x1u;
+        }
+        /* posting read-back: the GTT writes must land before any BLT */
+        (void)((volatile ULONG *)device->GttBase)[(r->dst_gtt >> 12) +
+                                                  GMA900_BLT_TEST_PAGES - 1];
+    }
+    DbgPrint("gma900: blt scratch: src=%08lx dst=%08lx (gtt %08lx/%08lx)\n",
+             (unsigned long)r->src_phys, (unsigned long)r->dst_phys,
+             (unsigned long)r->src_gtt, (unsigned long)r->dst_gtt);
+    gma900_mark_value("Gma900BltSrcGtt", r->src_gtt);
+    gma900_mark_value("Gma900BltDstGtt", r->dst_gtt);
 
     /* HWS_PGA: physical, page aligned address of the status page */
     ((volatile ULONG *)device->MmioBase)[GMA900_HWS_PGA >> 2] =
@@ -489,6 +610,14 @@ NTSTATUS gma900_ring_init_device(GMA900_DEVICE *device)
     return STATUS_SUCCESS;
 
 fail:
+    if (r->src_buf != NULL) {
+        MmFreeContiguousMemory(r->src_buf);
+        r->src_buf = NULL;
+    }
+    if (r->dst_buf != NULL) {
+        MmFreeContiguousMemory(r->dst_buf);
+        r->dst_buf = NULL;
+    }
     if (r->hws != NULL) {
         MmFreeContiguousMemory(r->hws);
         r->hws = NULL;
@@ -520,6 +649,21 @@ void gma900_ring_free_device(GMA900_DEVICE *device)
             ((volatile ULONG *)device->GttBase)[gtt_page + i] = 0;
         }
     }
+    if (device->GttBase != NULL && r->src_gtt != 0u) {
+        uint32_t p;
+        for (p = 0; p < GMA900_BLT_TEST_PAGES; p++) {
+            ((volatile ULONG *)device->GttBase)[(r->src_gtt >> 12) + p] = 0;
+            ((volatile ULONG *)device->GttBase)[(r->dst_gtt >> 12) + p] = 0;
+        }
+    }
+    if (r->src_buf != NULL) {
+        MmFreeContiguousMemory(r->src_buf);
+        r->src_buf = NULL;
+    }
+    if (r->dst_buf != NULL) {
+        MmFreeContiguousMemory(r->dst_buf);
+        r->dst_buf = NULL;
+    }
     if (r->hws != NULL) {
         MmFreeContiguousMemory(r->hws);
         r->hws = NULL;
@@ -542,8 +686,14 @@ NTSTATUS gma900_ring_escape_io(GMA900_DEVICE *device, PVOID private_data,
     volatile uint32_t *mmio;
     uint32_t before_status;
 
-    if (device == NULL || private_data == NULL ||
-        size < sizeof(gma900_ring_escape)) {
+    if (device == NULL || private_data == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (size >= sizeof(gma900_blt_escape) &&
+        ((uint32_t *)private_data)[1] == GMA900_RING_ESCAPE_OP_BLT_TEST) {
+        return gma900_ring_blt_test_io(device, private_data, size);
+    }
+    if (size < sizeof(gma900_ring_escape)) {
         return STATUS_INVALID_PARAMETER;
     }
     io = (gma900_ring_escape *)private_data;
@@ -627,6 +777,526 @@ NTSTATUS gma900_ring_escape_io(GMA900_DEVICE *device, PVOID private_data,
     io->vsync_count = device->VsyncCount;
     io->isr_calls = r->isr_calls;
     io->isr_user = r->isr_user;
+    return STATUS_SUCCESS;
+}
+
+
+/* ------------------------------------------------------------------ */
+/* preview.114: hardware 2D BLT self-test (XY_COLOR_BLT / XY_SRC_     */
+/* COPY_BLT) + ring wrap-around + throughput benchmark.               */
+/* ------------------------------------------------------------------ */
+
+static void blt_barrier(void)
+{
+    /* mfence: compile- and runtime barrier for both x86 and x64 builds
+     * (the WDK KeMemoryBarrier inline is not available on the x64 ddk
+     * headers used by this project). */
+    __asm__ __volatile__("mfence" ::: "memory");
+}
+
+static uint64_t blt_qpc(void)
+{
+    LARGE_INTEGER freq;
+
+    return (uint64_t)KeQueryPerformanceCounter(&freq).QuadPart;
+}
+
+static uint64_t blt_qpc_freq(void)
+{
+    LARGE_INTEGER freq;
+
+    (void)KeQueryPerformanceCounter(&freq);
+    return (uint64_t)freq.QuadPart;
+}
+
+/* 64-bit / 64-bit division without libgcc (the KMD does not link it):
+ * binary long division, 64 iterations.  Only used for the benchmark. */
+static uint32_t blt_div64(uint64_t num, uint64_t den)
+{
+    uint64_t q = 0, r = 0;
+    int i;
+
+    if (den == 0) {
+        return 0;
+    }
+    for (i = 63; i >= 0; i--) {
+        r = (r << 1) | ((num >> i) & 1u);
+        if (r >= den) {
+            r -= den;
+            q |= (1ull << i);
+        }
+    }
+    return (uint32_t)q;
+}
+
+static uint32_t blt_us(uint64_t counts, uint64_t freq)
+{
+    if (freq == 0) {
+        return 0;
+    }
+    return blt_div64(counts * 1000000ull, freq);
+}
+
+/* wait for the seqno at HWS and HEAD == shadow tail, bounded by wall time
+ * (QPC), not by an unbounded spin count.  Returns 0 on success. */
+static uint32_t blt_wait_seqno(gma900_ring *r, uint32_t seqno, uint32_t timeout_ms,
+                               uint32_t *latency_us)
+{
+    uint32_t freq32 = (uint32_t)blt_qpc_freq();
+    uint64_t t0 = blt_qpc();
+    uint64_t limit = (uint64_t)(freq32 / 1000u) * (uint64_t)timeout_ms;
+    uint32_t spins = 0;
+
+    for (;;) {
+        uint32_t head = r->mmio[GMA900_PRB0_HEAD >> 2] & GMA900_RING_HEAD_MASK;
+        uint32_t hws = *(volatile uint32_t *)(r->hws + GMA900_HWS_SEQNO_OFFSET);
+        if (head == r->tail && hws == seqno) {
+            break;
+        }
+        if ((uint64_t)(blt_qpc() - t0) >= limit) {
+            if (latency_us != NULL) {
+                *latency_us = spins;
+            }
+            return 1u;
+        }
+        KeStallExecutionProcessor(1);
+        spins++;
+    }
+    if (latency_us != NULL) {
+        *latency_us = spins;
+    }
+    return 0u;
+}
+
+/* reserve ring space under the spinlock; returns 1 with the lock held */
+static int blt_ring_reserve(GMA900_DEVICE *device, uint32_t dwords,
+                            uint32_t *irql)
+{
+    gma900_ring *r = &device->ring;
+    uint32_t tries;
+
+    for (tries = 0; tries < 2000000u; tries++) {
+        *irql = gma900_ring_lock(r);
+        if (gma900_ring_begin(r, dwords)) {
+            return 1;
+        }
+        gma900_ring_unlock(r, *irql);
+        KeStallExecutionProcessor(1);
+    }
+    return 0;
+}
+
+/* emit MI_FLUSH + STORE_DATA_INDEX(seqno) + MI_USER_INTERRUPT, publish the
+ * tail, release the lock, then wait (outside the lock) for the seqno. */
+static uint32_t blt_commit(GMA900_DEVICE *device, uint32_t irql,
+                           uint32_t *latency)
+{
+    gma900_ring *r = &device->ring;
+    uint32_t seqno = ++r->seqno;
+    uint32_t spins = 0;
+
+    gma900_ring_emit_mi_flush(r);
+    gma900_ring_emit_mi_store_data_index(r, GMA900_HWS_SEQNO_OFFSET, seqno);
+    gma900_ring_emit_mi_user_interrupt(r);
+    gma900_ring_write_tail(r);
+    gma900_ring_unlock(r, irql);
+
+    (void)spins;
+    return blt_wait_seqno(r, seqno, 10000u, latency);
+}
+
+static uint32_t blt_color(GMA900_DEVICE *device, int32_t x1, int32_t y1,
+                          int32_t x2, int32_t y2, uint32_t color)
+{
+    gma900_ring *r = &device->ring;
+    uint32_t irql, latency = 0;
+    uint32_t rc;
+
+    if (!blt_ring_reserve(device, 12, &irql)) {
+        return 1;
+    }
+    gma900_ring_emit_xy_color_blt(r, GMA900_BLT_TEST_PITCH, x1, y1, x2, y2,
+                                  r->dst_gtt, color);
+    rc = blt_commit(device, irql, &latency);
+    return rc;
+}
+
+static uint32_t blt_copy(GMA900_DEVICE *device, uint32_t dst_addr, int32_t dx1,
+                         int32_t dy1, int32_t dx2, int32_t dy2,
+                         uint32_t src_addr, int32_t sx1, int32_t sy1)
+{
+    gma900_ring *r = &device->ring;
+    uint32_t irql, latency = 0;
+    uint32_t rc;
+
+    if (!blt_ring_reserve(device, 16, &irql)) {
+        return 1;
+    }
+    gma900_ring_emit_xy_src_copy_blt(r, GMA900_BLT_TEST_PITCH, dx1, dy1, dx2,
+                                     dy2, dst_addr, sx1, sy1,
+                                     GMA900_BLT_TEST_PITCH, src_addr);
+    rc = blt_commit(device, irql, &latency);
+    return rc;
+}
+
+/* the 256x256 unique pattern of test 2 */
+static uint32_t blt_pattern(uint32_t x, uint32_t y)
+{
+    return 0xFF000000u | ((y & 0xFFu) << 8) | (x & 0xFFu) |
+           (((x ^ y) & 0xFFu) << 16);
+}
+
+NTSTATUS gma900_ring_blt_test_io(GMA900_DEVICE *device, PVOID private_data,
+                                 ULONG size)
+{
+    gma900_blt_escape *io = (gma900_blt_escape *)private_data;
+    gma900_ring *r = &device->ring;
+    volatile uint32_t *mmio = (volatile uint32_t *)device->MmioBase;
+    uint32_t *dst;
+    uint32_t *src;
+    uint32_t *exp = NULL;
+    uint32_t *tmp = NULL;
+    uint32_t *cpu_a = NULL;
+    uint32_t *cpu_b = NULL;
+    uint32_t x, y, i, mism, latency = 0, maxlat = 0;
+    uint64_t freq, t0, t1;
+    uint32_t rc = 0;
+    uint32_t wraps_start;
+
+    if (device == NULL || io == NULL || size < sizeof(gma900_blt_escape) ||
+        io->size != sizeof(gma900_blt_escape)) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    RtlZeroMemory(io, sizeof(*io));
+    io->size = (uint32_t)sizeof(*io);
+    io->op = GMA900_RING_ESCAPE_OP_BLT_TEST;
+    io->status = GMA900_RING_ESCAPE_STATUS_NOT_READY;
+    io->bench_frames = 200u;
+    io->bench_bytes = GMA900_BLT_TEST_SIZE;
+
+    if (device->MmioBase != NULL) {
+        io->head = mmio[GMA900_PRB0_HEAD >> 2];
+        io->tail = mmio[GMA900_PRB0_TAIL >> 2];
+        io->ctl = mmio[GMA900_PRB0_CTL >> 2];
+        io->start = mmio[GMA900_PRB0_START >> 2];
+        io->ipehr = mmio[GMA900_IPEHR >> 2];
+        io->ipeir = mmio[GMA900_IPEIR >> 2];
+        io->instdone = mmio[GMA900_INSTDONE >> 2];
+        io->acthd = mmio[GMA900_ACTHD >> 2];
+        io->esr = mmio[GMA900_ESR >> 2];
+        io->eir = mmio[GMA900_EIR >> 2];
+    }
+    if (r->enabled == 0u || r->started == 0u || r->src_buf == NULL ||
+        r->dst_buf == NULL || r->hws == NULL || r->ring == NULL) {
+        return STATUS_SUCCESS;
+    }
+
+    dst = (uint32_t *)r->dst_buf;
+    src = (uint32_t *)r->src_buf;
+    exp = (uint32_t *)ExAllocatePoolWithTag(NonPagedPool, GMA900_BLT_TEST_SIZE,
+                                            GMA900_POOL_TAG);
+    tmp = (uint32_t *)ExAllocatePoolWithTag(NonPagedPool, 100u * 80u * 4u,
+                                            GMA900_POOL_TAG);
+    cpu_a = (uint32_t *)ExAllocatePoolWithTag(NonPagedPool,
+                                              GMA900_BLT_TEST_SIZE,
+                                              GMA900_POOL_TAG);
+    cpu_b = (uint32_t *)ExAllocatePoolWithTag(NonPagedPool,
+                                              GMA900_BLT_TEST_SIZE,
+                                              GMA900_POOL_TAG);
+    if (exp == NULL || tmp == NULL || cpu_a == NULL || cpu_b == NULL) {
+        rc = 1;
+        goto out;
+    }
+
+    /* ---- test 1: XY_COLOR_BLT fill + sub-rectangle ---- */
+    rc = blt_color(device, 0, 0, (int32_t)GMA900_BLT_TEST_W,
+                   (int32_t)GMA900_BLT_TEST_H, 0x11223344u);
+    if (rc == 0) {
+        rc = blt_color(device, 37, 23, 189, 141, 0xAABBCCDDu);
+    }
+    if (rc != 0) {
+        goto out;
+    }
+    blt_barrier();
+    mism = 0;
+    for (y = 0; y < GMA900_BLT_TEST_H; y++) {
+        for (x = 0; x < GMA900_BLT_TEST_W; x++) {
+            uint32_t v = dst[y * GMA900_BLT_TEST_W + x];
+            uint32_t in = (x >= 37u && x < 189u && y >= 23u && y < 141u);
+            uint32_t want = in ? 0xAABBCCDDu : 0x11223344u;
+            if (v != want) {
+                mism++;
+            }
+        }
+    }
+    io->t1_mismatch = mism;
+    io->t1_pixels = GMA900_BLT_TEST_W * GMA900_BLT_TEST_H;
+
+    /* ---- test 2: XY_SRC_COPY_BLT with a unique pattern ---- */
+    for (y = 0; y < GMA900_BLT_TEST_H; y++) {
+        for (x = 0; x < GMA900_BLT_TEST_W; x++) {
+            src[y * GMA900_BLT_TEST_W + x] = blt_pattern(x, y);
+        }
+    }
+    blt_barrier(); /* flush WC writes before the GPU reads src */
+    rc = blt_copy(device, r->dst_gtt, 63, 41, 183, 131, r->src_gtt, 17, 29);
+    if (rc != 0) {
+        goto out;
+    }
+    blt_barrier();
+    RtlCopyMemory(exp, dst, GMA900_BLT_TEST_SIZE);
+    for (y = 41; y < 131u; y++) {
+        for (x = 63; x < 183u; x++) {
+            exp[y * GMA900_BLT_TEST_W + x] =
+                blt_pattern(x - 63u + 17u, y - 41u + 29u);
+        }
+    }
+    mism = 0;
+    for (i = 0; i < GMA900_BLT_TEST_W * GMA900_BLT_TEST_H; i++) {
+        if (dst[i] != exp[i]) {
+            mism++;
+        }
+    }
+    io->t2_mismatch = mism;
+    io->t2_pixels = GMA900_BLT_TEST_W * GMA900_BLT_TEST_H;
+
+    /* ---- test 3: overlapping dst -> dst copies, both directions ---- */
+    /* right-down: (0,0) 100x80 -> (13,7) */
+    rc = blt_copy(device, r->dst_gtt, 13, 7, 113, 87, r->dst_gtt, 0, 0);
+    if (rc != 0) {
+        goto out;
+    }
+    blt_barrier();
+    {
+        uint32_t ty, tx;
+        for (ty = 0; ty < 80u; ty++) {
+            for (tx = 0; tx < 100u; tx++) {
+                tmp[ty * 100u + tx] = exp[ty * GMA900_BLT_TEST_W + tx];
+            }
+        }
+        for (ty = 0; ty < 80u; ty++) {
+            for (tx = 0; tx < 100u; tx++) {
+                exp[(ty + 7u) * GMA900_BLT_TEST_W + (tx + 13u)] =
+                    tmp[ty * 100u + tx];
+            }
+        }
+    }
+    mism = 0;
+    for (i = 0; i < GMA900_BLT_TEST_W * GMA900_BLT_TEST_H; i++) {
+        if (dst[i] != exp[i]) {
+            mism++;
+        }
+    }
+    io->t3_down_mismatch = mism;
+
+    /* left-up: (20,20) 100x80 -> (5,9) */
+    rc = blt_copy(device, r->dst_gtt, 5, 9, 105, 89, r->dst_gtt, 20, 20);
+    if (rc != 0) {
+        goto out;
+    }
+    blt_barrier();
+    {
+        uint32_t ty, tx;
+        for (ty = 0; ty < 80u; ty++) {
+            for (tx = 0; tx < 100u; tx++) {
+                tmp[ty * 100u + tx] =
+                    exp[(ty + 20u) * GMA900_BLT_TEST_W + (tx + 20u)];
+            }
+        }
+        for (ty = 0; ty < 80u; ty++) {
+            for (tx = 0; tx < 100u; tx++) {
+                exp[(ty + 9u) * GMA900_BLT_TEST_W + (tx + 5u)] =
+                    tmp[ty * 100u + tx];
+            }
+        }
+    }
+    mism = 0;
+    for (i = 0; i < GMA900_BLT_TEST_W * GMA900_BLT_TEST_H; i++) {
+        if (dst[i] != exp[i]) {
+            mism++;
+        }
+    }
+    io->t3_up_mismatch = mism;
+    io->t3_pixels = GMA900_BLT_TEST_W * GMA900_BLT_TEST_H;
+
+    /* ---- test 4: 1000 sequential BLT commands -> ring wrap-around ---- */
+    wraps_start = r->wrap_count;
+    io->t4_commands = 1000u;
+    for (i = 0; i < 1000u; i++) {
+        uint32_t irql;
+        if (!blt_ring_reserve(device, 16, &irql)) {
+            io->t4_commands = i;
+            rc = 1;
+            goto out;
+        }
+        /* small 4x4 dst <- src copy (32 bytes per command, 1000 commands =
+         * 32000 bytes -> two ring revolutions through the 0x4000 boundary) */
+        gma900_ring_emit_xy_src_copy_blt(r, GMA900_BLT_TEST_PITCH,
+                                         (int32_t)(i & 0x3Fu),
+                                         (int32_t)((i >> 6) & 0x3Fu),
+                                         (int32_t)((i & 0x3Fu) + 4u),
+                                         (int32_t)(((i >> 6) & 0x3Fu) + 4u),
+                                         r->dst_gtt, (int32_t)(i & 0x3Fu),
+                                         (int32_t)((i >> 6) & 0x3Fu),
+                                         GMA900_BLT_TEST_PITCH, r->src_gtt);
+        gma900_ring_write_tail(r);
+        gma900_ring_unlock(r, irql);
+    }
+    io->t4_wraps = r->wrap_count - wraps_start;
+    {
+        uint32_t irql;
+        if (!blt_ring_reserve(device, 12, &irql)) {
+            rc = 1;
+            goto out;
+        }
+        gma900_ring_emit_mi_flush(r);
+        gma900_ring_emit_mi_store_data_index(r, GMA900_HWS_SEQNO_OFFSET,
+                                             ++r->seqno);
+        gma900_ring_emit_mi_user_interrupt(r);
+        gma900_ring_write_tail(r);
+        /* wait outside the lock */
+        {
+            uint32_t seqno = r->seqno;
+            gma900_ring_unlock(r, irql);
+            if (blt_wait_seqno(r, seqno, 10000u, &latency) != 0u) {
+                rc = 1;
+                goto out;
+            }
+        }
+    }
+    /* final control BLT: repaint the whole surface and verify it pixel by
+     * pixel (the BLT engine must still be alive after the wrap-around) */
+    rc = blt_color(device, 0, 0, (int32_t)GMA900_BLT_TEST_W,
+                   (int32_t)GMA900_BLT_TEST_H, 0x55AA55AAu);
+    if (rc == 0) {
+        rc = blt_color(device, 10, 20, 100, 120, 0xDEADBEEFu);
+    }
+    if (rc != 0) {
+        goto out;
+    }
+    blt_barrier();
+    mism = 0;
+    for (y = 0; y < GMA900_BLT_TEST_H; y++) {
+        for (x = 0; x < GMA900_BLT_TEST_W; x++) {
+            uint32_t want = 0x55AA55AAu;
+            if (x >= 10u && x < 100u && y >= 20u && y < 120u) {
+                want = 0xDEADBEEFu;
+            }
+            if (dst[y * GMA900_BLT_TEST_W + x] != want) {
+                mism++;
+            }
+        }
+    }
+    io->t4_mismatch = mism;
+    io->t4_pixels = GMA900_BLT_TEST_W * GMA900_BLT_TEST_H;
+
+    /* ---- test 5: benchmark (200 x 256x256x4 = 50 MiB) ---- */
+    freq = blt_qpc_freq();
+    io->bench_frames = 200u;
+    io->bench_bytes = GMA900_BLT_TEST_SIZE;
+
+    /* HW pipelined batch: 200 copies, flush + seqno every 25 copies (a single
+     * 200-command batch with one flush at the end proved unreliable on the
+     * Gen3 2D engine in preview.114 - see docs/AGENT_MEMORY.md) */
+    t0 = blt_qpc();
+    for (i = 0; i < 200u; i++) {
+        uint32_t irql;
+        if (!blt_ring_reserve(device, 16, &irql)) {
+            rc = 1;
+            goto out;
+        }
+        gma900_ring_emit_xy_src_copy_blt(r, GMA900_BLT_TEST_PITCH, 0, 0,
+                                         (int32_t)GMA900_BLT_TEST_W,
+                                         (int32_t)GMA900_BLT_TEST_H, r->dst_gtt,
+                                         0, 0, GMA900_BLT_TEST_PITCH,
+                                         r->src_gtt);
+        if ((i % 25u) == 24u) {
+            uint32_t seqno = ++r->seqno;
+            gma900_ring_emit_mi_flush(r);
+            gma900_ring_emit_mi_store_data_index(r, GMA900_HWS_SEQNO_OFFSET,
+                                                 seqno);
+            gma900_ring_emit_mi_user_interrupt(r);
+            gma900_ring_write_tail(r);
+            gma900_ring_unlock(r, irql);
+            if (blt_wait_seqno(r, seqno, 10000u, &latency) != 0u) {
+                rc = 1;
+                goto out;
+            }
+        } else {
+            gma900_ring_write_tail(r);
+            gma900_ring_unlock(r, irql);
+        }
+    }
+    t1 = blt_qpc();
+    io->bench_hw_batch_us = blt_us(t1 - t0, freq);
+
+    /* HW single: 200 copies, each with its own flush + seqno + wait */
+    t0 = blt_qpc();
+    for (i = 0; i < 200u; i++) {
+        uint32_t irql;
+        if (!blt_ring_reserve(device, 16, &irql)) {
+            rc = 1;
+            goto out;
+        }
+        gma900_ring_emit_xy_src_copy_blt(r, GMA900_BLT_TEST_PITCH, 0, 0,
+                                         (int32_t)GMA900_BLT_TEST_W,
+                                         (int32_t)GMA900_BLT_TEST_H, r->dst_gtt,
+                                         0, 0, GMA900_BLT_TEST_PITCH,
+                                         r->src_gtt);
+        rc = blt_commit(device, irql, &latency);
+        if (rc != 0) {
+            goto out;
+        }
+        if (latency > maxlat) {
+            maxlat = latency;
+        }
+    }
+    t1 = blt_qpc();
+    io->bench_hw_single_us = blt_us(t1 - t0, freq);
+
+    /* CPU memcpy of the same volume (write-back pool memory) */
+    t0 = blt_qpc();
+    for (i = 0; i < 200u; i++) {
+        RtlCopyMemory(cpu_b, cpu_a, GMA900_BLT_TEST_SIZE);
+    }
+    t1 = blt_qpc();
+    io->bench_cpu_us = blt_us(t1 - t0, freq);
+    io->max_latency_us = maxlat;
+
+out:
+    if (exp != NULL) {
+        ExFreePoolWithTag(exp, GMA900_POOL_TAG);
+    }
+    if (tmp != NULL) {
+        ExFreePoolWithTag(tmp, GMA900_POOL_TAG);
+    }
+    if (cpu_a != NULL) {
+        ExFreePoolWithTag(cpu_a, GMA900_POOL_TAG);
+    }
+    if (cpu_b != NULL) {
+        ExFreePoolWithTag(cpu_b, GMA900_POOL_TAG);
+    }
+
+    if (device->MmioBase != NULL) {
+        io->head = mmio[GMA900_PRB0_HEAD >> 2];
+        io->tail = mmio[GMA900_PRB0_TAIL >> 2];
+        io->ctl = mmio[GMA900_PRB0_CTL >> 2];
+        io->start = mmio[GMA900_PRB0_START >> 2];
+        io->ipehr = mmio[GMA900_IPEHR >> 2];
+        io->ipeir = mmio[GMA900_IPEIR >> 2];
+        io->instdone = mmio[GMA900_INSTDONE >> 2];
+        io->acthd = mmio[GMA900_ACTHD >> 2];
+        io->esr = mmio[GMA900_ESR >> 2];
+        io->eir = mmio[GMA900_EIR >> 2];
+    }
+    io->seqno = r->seqno;
+    io->hws = r->hws != NULL
+                  ? *(volatile uint32_t *)(r->hws + GMA900_HWS_SEQNO_OFFSET)
+                  : 0;
+    io->irq = r->user_irq_count;
+    io->ready = r->ready;
+    io->wraps_total = r->wrap_count;
+    io->status = rc;
     return STATUS_SUCCESS;
 }
 

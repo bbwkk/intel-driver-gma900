@@ -652,6 +652,127 @@ static int run_ring_test(int iterations)
     return failed == 0 ? 0 : 1;
 }
 
+/* --test-blt: hardware 2D BLT self-test (XY_COLOR_BLT / XY_SRC_COPY_BLT),
+ * ring wrap-around (1000 BLT commands) and HW BLT vs CPU memcpy benchmark. */
+static int run_blt_test(void)
+{
+    HMODULE gdi;
+    GMA900_FN_OPENFROMHDC fn_open;
+    GMA900_FN_ESCAPE fn_escape;
+    GMA900_FN_CLOSEADAPTER fn_close;
+    GMA900_D3DKMT_OPENADAPTERFROMHDC oa;
+    HDC hdc = GetDC(NULL);
+    LONG nt;
+    gma900_blt_escape io;
+    GMA900_D3DKMT_ESCAPE esc;
+    int bad = 0;
+    unsigned long long total_bytes;
+    uint32_t hw_batch_us, hw_single_us, cpu_us;
+
+    printf("\n[BLT self-test via D3DKMTEscape]\n");
+    gdi = GetModuleHandleA("gdi32.dll");
+    fn_open = gdi ? (GMA900_FN_OPENFROMHDC)GetProcAddress(
+                        gdi, "D3DKMTOpenAdapterFromHdc")
+                  : NULL;
+    fn_escape = gdi ? (GMA900_FN_ESCAPE)GetProcAddress(gdi, "D3DKMTEscape")
+                    : NULL;
+    fn_close = gdi ? (GMA900_FN_CLOSEADAPTER)GetProcAddress(
+                         gdi, "D3DKMTCloseAdapter")
+                   : NULL;
+    if (fn_open == NULL || fn_escape == NULL || hdc == NULL) {
+        printf("  error: gdi32 entry points unavailable\n");
+        return 1;
+    }
+    memset(&oa, 0, sizeof(oa));
+    oa.hDc = hdc;
+    nt = fn_open(&oa);
+    printf("  D3DKMTOpenAdapterFromHdc nt=0x%08lx hAdapter=%x src=%u\n",
+           (unsigned long)nt, (unsigned)oa.hAdapter,
+           (unsigned)oa.VidPnSourceId);
+    if (nt != 0 || oa.hAdapter == 0) {
+        printf("  error: cannot open the display adapter\n");
+        ReleaseDC(NULL, hdc);
+        return 1;
+    }
+    memset(&io, 0, sizeof(io));
+    io.size = (uint32_t)sizeof(io);
+    io.op = GMA900_RING_ESCAPE_OP_BLT_TEST;
+    memset(&esc, 0, sizeof(esc));
+    esc.hAdapter = oa.hAdapter;
+    esc.pPrivateDriverData = &io;
+    esc.PrivateDriverDataSize = (UINT)sizeof(io);
+    nt = fn_escape(&esc);
+    printf("  escape nt=0x%08lx status=%u ready=%u\n", (unsigned long)nt,
+           (unsigned)io.status, (unsigned)io.ready);
+    if (nt != 0) {
+        printf("  error: D3DKMTEscape failed\n");
+        if (fn_close != NULL) {
+            GMA900_D3DKMT_CLOSEADAPTER ca;
+            memset(&ca, 0, sizeof(ca));
+            ca.hAdapter = oa.hAdapter;
+            fn_close(&ca);
+        }
+        ReleaseDC(NULL, hdc);
+        return 1;
+    }
+    printf("  t1 XY_COLOR_BLT fill+rect     : mismatches %u / %u\n",
+           (unsigned)io.t1_mismatch, (unsigned)io.t1_pixels);
+    printf("  t2 XY_SRC_COPY_BLT pattern    : mismatches %u / %u\n",
+           (unsigned)io.t2_mismatch, (unsigned)io.t2_pixels);
+    printf("  t3 overlap dst->dst right-down: mismatches %u, left-up: %u "
+           "(of %u)\n", (unsigned)io.t3_down_mismatch,
+           (unsigned)io.t3_up_mismatch, (unsigned)io.t3_pixels);
+    printf("  t4 wrap-around (%u BLT cmds) : mismatches %u / %u, wraps %u "
+           "(total %u)\n", (unsigned)io.t4_commands,
+           (unsigned)io.t4_mismatch, (unsigned)io.t4_pixels,
+           (unsigned)io.t4_wraps, (unsigned)io.wraps_total);
+    printf("  t4 ring: HEAD=0x%08x TAIL=0x%08x ctl=0x%08x start=0x%08x "
+           "seqno=%u hws=%u irq=%u\n", (unsigned)io.head,
+           (unsigned)io.tail, (unsigned)io.ctl, (unsigned)io.start,
+           (unsigned)io.seqno, (unsigned)io.hws, (unsigned)io.irq);
+    printf("  t4 diag: IPEHR=0x%08x IPEIR=0x%08x INSTDONE=0x%08x "
+           "ACTHD=0x%08x ESR=0x%08x EIR=0x%08x\n", (unsigned)io.ipehr,
+           (unsigned)io.ipeir, (unsigned)io.instdone, (unsigned)io.acthd,
+           (unsigned)io.esr, (unsigned)io.eir);
+    total_bytes = (unsigned long long)io.bench_bytes *
+                  (unsigned long long)io.bench_frames;
+    hw_batch_us = io.bench_hw_batch_us;
+    hw_single_us = io.bench_hw_single_us;
+    cpu_us = io.bench_cpu_us;
+    printf("  bench: %u frames x %u bytes = %llu bytes (%.1f MiB)\n",
+           (unsigned)io.bench_frames, (unsigned)io.bench_bytes,
+           total_bytes, (double)total_bytes / (1024.0 * 1024.0));
+    printf("  bench HW BLT batch : %u us total, %.2f us/frame, %.1f MB/s\n",
+           (unsigned)hw_batch_us,
+           io.bench_frames ? (double)hw_batch_us / io.bench_frames : 0.0,
+           hw_batch_us ? (double)total_bytes / hw_batch_us : 0.0);
+    printf("  bench HW BLT single: %u us total, %.2f us/frame, %.1f MB/s\n",
+           (unsigned)hw_single_us,
+           io.bench_frames ? (double)hw_single_us / io.bench_frames : 0.0,
+           hw_single_us ? (double)total_bytes / hw_single_us : 0.0);
+    printf("  bench CPU memcpy   : %u us total, %.2f us/frame, %.1f MB/s\n",
+           (unsigned)cpu_us,
+           io.bench_frames ? (double)cpu_us / io.bench_frames : 0.0,
+           cpu_us ? (double)total_bytes / cpu_us : 0.0);
+    printf("  max commit latency : %u us\n", (unsigned)io.max_latency_us);
+    printf("  result: %s\n",
+           io.status == 0u ? "PASS" : "FAIL (escape timeout/status)");
+    if (io.t1_mismatch != 0u || io.t2_mismatch != 0u ||
+        io.t3_down_mismatch != 0u || io.t3_up_mismatch != 0u ||
+        io.t4_mismatch != 0u || io.eir != 0u || io.esr != 0u ||
+        io.ipehr != 0u || io.head != io.tail || io.status != 0u) {
+        bad = 1;
+    }
+    if (fn_close != NULL) {
+        GMA900_D3DKMT_CLOSEADAPTER ca;
+        memset(&ca, 0, sizeof(ca));
+        ca.hAdapter = oa.hAdapter;
+        fn_close(&ca);
+    }
+    ReleaseDC(NULL, hdc);
+    return bad ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
     HDEVINFO devices;
@@ -664,6 +785,14 @@ int main(int argc, char **argv)
     {
         int argi;
         for (argi = 1; argi < argc; argi++) {
+            if (strcmp(argv[argi], "--test-blt") == 0) {
+                int rc = run_blt_test();
+                if (g_diag_log != NULL) {
+                    fclose(g_diag_log);
+                    g_diag_log = NULL;
+                }
+                return rc;
+            }
             if (strcmp(argv[argi], "--test-ring") == 0) {
                 int count = 1;
                 if (argi + 1 < argc) {

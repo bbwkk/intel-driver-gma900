@@ -217,17 +217,35 @@ TEST_CASE(test_ring_xy_color_blt)
     gma900_ring *r = test_ring_setup();
     uint32_t *ring32 = (uint32_t *)g_ring;
 
-    gma900_ring_emit_xy_color_blt(r, 1280u, 1, 2, 11, 12, 0x00100000u,
-                                  0x00FF00FFu);
+    gma900_ring_emit_xy_color_blt(r, 1024u, 37, 23, 189, 141, 0x0FFBC000u,
+                                  0xAABBCCDDu);
     CHECK_EQ_U32(r->tail, 24u); /* 6 DWORDs */
-    CHECK_EQ_U32(ring32[0], GMA900_XY_COLOR_BLT_CMD | GMA900_BLT_WRITE_ALPHA |
+    /* DW0: XY_COLOR_BLT_CMD | WRITE_ALPHA | WRITE_RGB (0x54300004) */
+    CHECK_EQ_U32(ring32[0], 0x54300004u);
+    CHECK_EQ_U32(ring32[0], GMA900_XY_COLOR_BLT_CMD |
+                                GMA900_BLT_WRITE_ALPHA |
                                 GMA900_BLT_WRITE_RGB);
+    /* DW1 (BR13): 32bpp | ROP PATCOPY (0xF0) | pitch in bytes */
+    CHECK_EQ_U32(ring32[1], 0x03F00400u);
     CHECK_EQ_U32(ring32[1], GMA900_BLT_DEPTH_32BPP |
-                                (GMA900_BLT_ROP_COPY << 16) | 1280u);
-    CHECK_EQ_U32(ring32[2], (2u << 16) | 1u);  /* Y1, X1 */
-    CHECK_EQ_U32(ring32[3], (12u << 16) | 11u); /* Y2, X2 */
-    CHECK_EQ_U32(ring32[4], 0x00100000u);      /* dst base */
-    CHECK_EQ_U32(ring32[5], 0x00FF00FFu);      /* colour */
+                                (GMA900_BLT_ROP_PATCOPY << 16) | 1024u);
+    /* DW2: (y1 << 16) | x1, top-left inclusive */
+    CHECK_EQ_U32(ring32[2], (23u << 16) | 37u);
+    /* DW3: (y2 << 16) | x2, bottom-right exclusive */
+    CHECK_EQ_U32(ring32[3], (141u << 16) | 189u);
+    /* DW4: destination GTT address, DW5: colour */
+    CHECK_EQ_U32(ring32[4], 0x0FFBC000u);
+    CHECK_EQ_U32(ring32[5], 0xAABBCCDDu);
+
+    /* pitch is truncated to 16 bits, coordinates to 16-bit fields */
+    r->tail = 0;
+    gma900_ring_emit_xy_color_blt(r, 0x12345u, -1, -1, 0x10001, 0x20002,
+                                  0x12345678u, 0xFFFFFFFFu);
+    CHECK_EQ_U32(ring32[1] & 0xFFFFu, 0x2345u);
+    CHECK_EQ_U32(ring32[2], 0xFFFFFFFFu);
+    CHECK_EQ_U32(ring32[3], 0x00020001u);
+    CHECK_EQ_U32(ring32[4], 0x12345678u);
+    CHECK_EQ_U32(ring32[5], 0xFFFFFFFFu);
 }
 
 TEST_CASE(test_ring_xy_src_copy_blt)
@@ -235,20 +253,101 @@ TEST_CASE(test_ring_xy_src_copy_blt)
     gma900_ring *r = test_ring_setup();
     uint32_t *ring32 = (uint32_t *)g_ring;
 
-    gma900_ring_emit_xy_src_copy_blt(r, 1280u, 3, 4, 64, 32, 0x00200000u, 5,
-                                     6, 0x00300000u, 640u);
+    gma900_ring_emit_xy_src_copy_blt(r, 1024u, 63, 41, 183, 131,
+                                     0x0FFBC000u, 17, 29, 1024u, 0x0FF7C000u);
     CHECK_EQ_U32(r->tail, 32u); /* 8 DWORDs */
-    CHECK_EQ_U32(ring32[0], GMA900_XY_SRC_COPY_BLT_CMD |
-                                GMA900_BLT_WRITE_ALPHA | GMA900_BLT_WRITE_RGB);
-    CHECK_EQ_U32(ring32[1], GMA900_BLT_DEPTH_32BPP |
-                                (GMA900_BLT_ROP_COPY << 16) | 1280u);
-    CHECK_EQ_U32(ring32[2], (4u << 16) | 3u);
-    CHECK_EQ_U32(ring32[3], (32u << 16) | 64u);
-    CHECK_EQ_U32(ring32[4], 0x00200000u);
-    CHECK_EQ_U32(ring32[5], GMA900_BLT_DEPTH_32BPP |
-                                (GMA900_BLT_ROP_COPY << 16) | 640u);
-    CHECK_EQ_U32(ring32[6], (6u << 16) | 5u);
-    CHECK_EQ_U32(ring32[7], 0x00300000u);
+    /* DW0: XY_SRC_COPY_BLT_CMD | WRITE_ALPHA | WRITE_RGB (0x54F00006) */
+    CHECK_EQ_U32(ring32[0], 0x54F00006u);
+    /* DW1 (BR13): 32bpp | ROP GXCOPY (0xCC) | dst pitch */
+    CHECK_EQ_U32(ring32[1], 0x03CC0400u);
+    /* DW2/DW3: destination rectangle (inclusive/exclusive) */
+    CHECK_EQ_U32(ring32[2], (41u << 16) | 63u);
+    CHECK_EQ_U32(ring32[3], (131u << 16) | 183u);
+    /* DW4: destination GTT address */
+    CHECK_EQ_U32(ring32[4], 0x0FFBC000u);
+    /* DW5: source top-left, DW6: source pitch, DW7: source GTT address */
+    CHECK_EQ_U32(ring32[5], (29u << 16) | 17u);
+    CHECK_EQ_U32(ring32[6], 1024u);
+    CHECK_EQ_U32(ring32[7], 0x0FF7C000u);
+
+    /* dst->dst overlap: source address equals destination address */
+    r->tail = 0;
+    gma900_ring_emit_xy_src_copy_blt(r, 1024u, 13, 7, 113, 87, 0x0FFBC000u,
+                                     0, 0, 1024u, 0x0FFBC000u);
+    CHECK_EQ_U32(ring32[4], 0x0FFBC000u);
+    CHECK_EQ_U32(ring32[7], 0x0FFBC000u);
+}
+
+/* Lock pairing + wrap counter (the host lock is a pair of counters) */
+TEST_CASE(test_ring_lock_and_wrap_count)
+{
+    gma900_ring *r = test_ring_setup();
+    uint32_t irql;
+
+    g_hook_mode = 1;
+    gma900_ring_start(r);
+    CHECK_EQ_U32(gma900_ring_selftest(r), GMA900_RING_ESCAPE_STATUS_OK);
+    CHECK_EQ_U32(r->lock_count, 1u);
+    CHECK_EQ_U32(r->unlock_count, 1u);
+
+    /* manual lock/unlock balance */
+    irql = gma900_ring_lock(r);
+    CHECK_EQ_U32(r->lock_count, 2u);
+    gma900_ring_unlock(r, irql);
+    CHECK_EQ_U32(r->unlock_count, 2u);
+
+    /* the tail crossed the ring end once in test_ring_emit_and_wrap's
+     * wrapped burst; fresh ring: count wraps over 2 full turns */
+    r->wrap_count = 0;
+    g_mmio[GMA900_PRB0_HEAD >> 2] = 0;
+    r->tail = 0;
+    {
+        uint32_t i;
+        uint32_t total = 2u * GMA900_RING_SIZE / 4u + 10u; /* > 2 turns */
+        for (i = 0; i < total; i++) {
+            gma900_ring_emit(r, i);
+        }
+        CHECK_EQ_U32(r->wrap_count, 2u);
+        CHECK_EQ_U32(r->tail, (10u * 4u));
+    }
+}
+
+/* A multi-DWORD packet must never straddle the ring wrap: the remainder is
+ * padded with MI_NOOP and the packet starts at offset 0. */
+TEST_CASE(test_ring_no_split_at_wrap)
+{
+    gma900_ring *r = test_ring_setup();
+    uint32_t *ring32 = (uint32_t *)g_ring;
+    uint32_t i;
+
+    /* color blt is 6 DWORDs (24 bytes): start it 16 bytes before the end */
+    r->tail = GMA900_RING_SIZE - 16u;
+    gma900_ring_emit_xy_color_blt(r, 1024u, 1, 2, 3, 4, 0x1000u, 0xFF00FF00u);
+    /* the 4 leftover DWORDs were padded with MI_NOOP, the packet is at 0 */
+    for (i = 0; i < 4u; i++) {
+        CHECK_EQ_U32(ring32[(GMA900_RING_SIZE / 4u) - 4u + i], GMA900_MI_NOOP);
+    }
+    CHECK_EQ_U32(ring32[0], 0x54300004u);
+    CHECK_EQ_U32(r->tail, 24u);
+    CHECK_EQ_U32(r->wrap_count, 1u);
+
+    /* the 3-DWORD STORE_DATA_INDEX packet is padded the same way */
+    r->tail = GMA900_RING_SIZE - 8u;
+    gma900_ring_emit_mi_store_data_index(r, 0x80u, 7u);
+    CHECK_EQ_U32(ring32[(GMA900_RING_SIZE / 4u) - 2u], GMA900_MI_NOOP);
+    CHECK_EQ_U32(ring32[(GMA900_RING_SIZE / 4u) - 1u], GMA900_MI_NOOP);
+    CHECK_EQ_U32(ring32[0], GMA900_MI_STORE_DATA_INDEX);
+    CHECK_EQ_U32(ring32[1], 0x80u);
+    CHECK_EQ_U32(ring32[2], 7u);
+    CHECK_EQ_U32(r->tail, 12u);
+
+    /* a packet that fits before the wrap is NOT moved */
+    r->tail = GMA900_RING_SIZE - 32u;
+    gma900_ring_emit_xy_src_copy_blt(r, 1024u, 0, 0, 4, 4, 0x1000u, 0, 0,
+                                     1024u, 0x2000u);
+    CHECK_EQ_U32(((uint32_t *)g_ring)[(GMA900_RING_SIZE / 4u) - 8u],
+                 0x54F00006u);
+    CHECK_EQ_U32(r->tail, 0u);
 }
 
 TEST_CASE(test_ring_start_stop)

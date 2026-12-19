@@ -5,5 +5,7 @@
 LIBRARY hal.dll
 EXPORTS
 KeStallExecutionProcessor@4
+@KfAcquireSpinLock@4
+@KfReleaseSpinLock@8
 KeGetCurrentIrql@0
 KeQueryPerformanceCounter@4

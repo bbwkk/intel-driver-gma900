@@ -15,6 +15,9 @@ MmMapLockedPagesSpecifyCache
 MmFreeContiguousMemory
 MmAllocateContiguousMemory
 MmAllocateContiguousMemorySpecifyCache
+KeQueryPerformanceCounter
+KeAcquireSpinLockRaiseToDpc
+KeReleaseSpinLock
 
 ObReferenceObjectByHandle
 ObfDereferenceObject
