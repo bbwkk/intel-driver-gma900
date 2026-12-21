@@ -57,13 +57,23 @@ Debug logging
                                       both ways, 1000-command wrap-around,
                                       200 x 256x256 (50 MiB) HW vs CPU
                                       (expect ~1.3 GB/s HW, ~185 MB/s CPU)
+    gma900-diag.exe --test-batch      MI_BATCH_BUFFER_START self-test: a
+                                      3-command batch (B1) + 200 batches /
+                                      3200 BLT commands (B2, ~1.35-1.39 GB/s)
     gma900-diag.exe --blt-stats       HW BLT counters, WDDM fence state,
+                                      UMD DMA + batch/paging counters,
                                       HEAD/TAIL, EIR/ESR
+    d3d9_dma_test.exe (v0.4.0)        Direct3D 9 end-to-end DMA test: ColorFill,
+                                      StretchRect, 64-op batch, 10 frames and
+                                      pixel verification of surfA, surfB and the
+                                      backbuffer (0/65536 mismatches, PASS)
 - Service-key kill-switches under HKLM\SYSTEM\CurrentControlSet\Services\gma900
   (all DWORD, default 1; set 0 to disable the layer, reboot required):
-    Gma900EnableRing   = 0  do not touch PRB0/HWS/interrupt registers
-    Gma900EnableHwBlt  = 0  use the classic CPU 2D path (no HW BLT)
-    Gma900AsyncFence   = 0  synchronous WDDM fences (no async HWS[0x84] path)
+    Gma900EnableRing     = 0  do not touch PRB0/HWS/interrupt registers
+    Gma900EnableHwBlt    = 0  use the classic CPU 2D path (no HW BLT)
+    Gma900AsyncFence     = 0  synchronous WDDM fences (no async HWS[0x84] path)
+    Gma900EnableUmdDma   = 0  ignore UMD 'G9CM' DMA command buffers
+    Gma900UseBatchBuffer = 0  inline PRB0 emission instead of MI_BATCH_BUFFER_START
   Gma900DebugTrace = 1 (default 0) enables the kernel trace markers.
 
 Uninstall

@@ -3,6 +3,81 @@
 All notable changes to this project are documented here.
 Versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-21
+
+Stage 5 complete: the **end-to-end WDDM UMD → KMD DMA pipeline** is live —
+the D3D9Ex user-mode driver builds validated Gen3 command buffers, the
+miniport pre-patches them in `DxgkDdiRender` / `DxgkDdiPatch` and submits
+them through a **hardware `MI_BATCH_BUFFER_START` GGTT pool** and the PRB0
+ring with asynchronous WDDM fences.  Hardware 2D BLT, the `PRB0` command
+processor and Windows 7 Aero Glass continue to work; 1000 host unit-test
+assertions pass under ASan/UBSan.
+
+### Added
+- **End-to-End WDDM UMD→KMD DMA Pipeline** (`core/gma900_cmd.c`,
+  `umd/umd_cmd.c`, `sys/ddi_stubs.c`):
+  - shared validated command-buffer protocol: 16-byte `'G9CM'` header,
+    28-byte `'G9DM'` DMA record (`cmd_offset`, `cmd_bytes`, `total_len`,
+    `dma_va`, `flags` with `HAS_BLT` / `READY`), strict Gen3 opcode whitelist
+    (`MI_NOOP` / `MI_FLUSH` / `XY_COLOR_BLT` / `XY_SRC_COPY_BLT` only) and
+    `PatchOffset` validation (only the GTT-address DWORDs may be patched);
+  - chain `gma900umd.dll (pfnRenderCb)` → `DxgkDdiRender` (validation,
+    pre-patching of the GTT addresses, `STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER`
+    when the DMA buffer / private data / patch list cannot take the Render)
+    → `DxgkDdiPatch` → `DxgkDdiSubmitCommand` → `PRB0` → `HWS[0x84]` IRQ;
+  - multiple Render records share one DMA buffer: the private-data pointer
+    advances by one `'G9DM'` record per Render, Patch/Submit walk the
+    submission slice (falling back to the whole private buffer and to the
+    `'G9CM'` header inside the DMA buffer).
+- **Hardware `MI_BATCH_BUFFER_START` GGTT Pool** (`sys/gma900_ring.c`):
+  256 KiB `MmNonCached` pool in the GGTT (`0x0FF3C000`, 8 slots × 32 KiB),
+  `GMA900_RING_RESERVE = 0xC4000`, constants from i915_reg.h v3.11
+  (`MI_BATCH_BUFFER_START = 0x18800000`, `MI_BATCH_GTT = 0x80`,
+  `MI_BATCH_BUFFER_END = 0x05000000`); the slots are split into independent
+  WDDM (`0..5`) and Escape (`6..7`) sub-pools guarded by `batch_lock` with
+  bounded waits (5 ms / 20 ms) — no TDR under parallel stress; throughput up
+  to **~1.35–1.39 GB/s**; kill-switch `Gma900UseBatchBuffer`.
+- **UMD Hardware `ColorFill` & 1:1 `Blt`**: GPU acceleration for
+  `D3DDDIPOOL_VIDEOMEMORY` (`pool = 2`) and `D3DDDIPOOL_LOCALVIDMEM`
+  (`pool = 3`) 32-bpp surfaces with `gpu_dirty` / `shadow` coherence and
+  zero CPU copy on `Present` for GPU-rendered frames.
+- **Hardware Paging Fill** (`DxgkDdiBuildPagingBuffer`): `DXGK_OPERATION_FILL`
+  is executed with `XY_COLOR_BLT` stripes (1024-px wide, pitch 4096, up to
+  4096 rows per command) and closed through the `HWS[0x84]` fence;
+  `paging_hw_fills` / `paging_fill_bytes` counters.
+- **Diagnostics & Tests**: `gma900-diag.exe --test-batch` (3-command batch +
+  200 batches / 3200 BLT commands through the pool), extended
+  `--blt-stats` (`umd_dma_*`, `batch_*`, `paging_*`, `patch_*`,
+  `submit_priv_no_va`), native Direct3D 9 test `d3d9_dma_test.exe`
+  (ColorFill / StretchRect / 64-op batch / 10 frames, pixel verification of
+  `surfA`, `surfB` and the backbuffer: 0 / 65536 mismatches);
+  **1000 host unit-test assertions** under ASan/UBSan.
+- **Registry Kill-Switches** (service key `gma900`, all default `1`, `0`
+  rolls back the layer): `Gma900EnableRing`, `Gma900EnableHwBlt`,
+  `Gma900AsyncFence`, `Gma900EnableUmdDma`, `Gma900UseBatchBuffer`;
+  `Gma900DebugTrace` (default `0`).
+
+### Verified on hardware (Acer Aspire 1640, Windows 7 x86)
+- `--test-batch`: `B1 0/65536`, `B2 200 batches / 3200 BLT cmds 0/65536`,
+  ~1.39 GB/s, `result: PASS`;
+- `--test-blt`: `result: PASS` (`t1..t4` 0/65536, ~1.33 GB/s HW BLT);
+- `d3d9_dma_test.exe`: `A 0/65536`, `B 0/65536`, `D(backbuffer) 0/65536`,
+  A–E `RESULT: PASS`; `umd_dma_rendered == umd_dma_submitted` (490/490),
+  `umd_dma_cmds` grows by >= +142 per run, `submit_priv_no_va = 0`;
+- parallel stress (2× `--test-batch` + `--test-blt` + 5× `d3d9_dma_test` +
+  window drag): 0 `BugCheck 1001`, 0 Display TDR `4101`,
+  `ring_reset_count = 0`, `EIR = ESR = 0`;
+- Aero Glass (`DwmIsCompositionEnabled = 1`), `d3d9_test` (`done 10
+  presents`), `d3d10l9_test` (`FeatureLevel=0x9100`).
+
+### Known limitations
+- 3D rendering / shaders and the Aero Glass blur still run on the CPU
+  rasterizer in `gma900umd.dll`; the Gen3 hardware 3D pipeline is planned for
+  `v0.5.0` (Stage 6), S3 Sleep + external VGA/EDID for `v0.6.0` (Stage 7).
+- `Clear` / `TexBlt` / scaled blits inside the UMD remain software; the
+  hardware path covers `ColorFill` / 1:1 `Blt` presents and the WDDM
+  `Paging Fill`.
+
 ## [0.3.0] - 2026-12-21
 
 Stage 4 complete: the **hardware command processor** (PRB0 ring + Hardware

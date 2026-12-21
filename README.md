@@ -15,7 +15,7 @@
 [![Windows 7 x86](https://img.shields.io/badge/Windows%207-x86-0078d4?style=flat-square)](#supported-hardware)
 [![WDDM 1.1](https://img.shields.io/badge/WDDM-1.1-2b6cb0?style=flat-square)](#architecture)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue?style=flat-square)](LICENSE)
-[![Release](https://img.shields.io/badge/release-v0.3.0-informational?style=flat-square)](https://github.com/bbwkk/intel-driver-gma900/releases/tag/v0.3.0)
+[![Release](https://img.shields.io/badge/release-v0.4.0-informational?style=flat-square)](https://github.com/bbwkk/intel-driver-gma900/releases/tag/v0.4.0)
 
 </div>
 
@@ -51,8 +51,21 @@ truth for both the code and the INF (the INF linter cross-checks it).
 transparent frame and taskbar) rendered by the gma900 software 2D pipeline on
 an Acer Aspire 1640 (Windows 7 x86).*
 
-## What works in v0.3.0
+## What works in v0.4.0
 
+- **End-to-end WDDM DMA pipeline (UMD → KMD)** — the D3D9Ex UMD builds
+  validated Gen3 command buffers (`'G9CM'` header, strict opcode whitelist)
+  that the miniport pre-patches in `DxgkDdiRender` and submits through the
+  `PRB0` ring with asynchronous `HWS[0x84]` fences; hardware `ColorFill` and
+  1:1 `Blt` for `D3DPOOL_DEFAULT` / local video-memory surfaces with zero
+  CPU copy for GPU frames; native `d3d9_dma_test.exe` verifies the pipeline
+  pixel-exactly (0 / 65536 mismatches on `surfA`, `surfB` and the backbuffer).
+- **Hardware `MI_BATCH_BUFFER_START` GGTT pool** — 256 KiB `MmNonCached`
+  pool at `0x0FF3C000` (8 × 32 KiB slots, WDDM 0..5 / escape 6..7 sub-pools
+  with a spinlock, bounded waits): 200 batches / 3200 BLT commands at
+  **~1.35–1.39 GB/s**, 0 TDR under parallel stress.
+- **Hardware paging fill** — `DXGK_OPERATION_FILL` executed as
+  `XY_COLOR_BLT` stripes and closed via the WDDM fence.
 - **Hardware command processor** — 16 KiB `PRB0` command ring (MmNonCached)
   and Hardware Status Page, `MI_USER_INTERRUPT` interrupts, ring wrap-around
   protection, TDR reset recovery. Verified on hardware: 1000/1000 self-test

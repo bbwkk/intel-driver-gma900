@@ -1,3 +1,41 @@
+- **v0.4.0 (релиз, 2026-12-21): Stage 5 завершён — WDDM UMD→KMD DMA-конвейер,
+  MI_BATCH_BUFFER_START GGTT-пул, аппаратный Paging Fill.**  VERSION=0.4.0,
+  INF `DriverVer = 12/21/2026,8.15.4.0`, VERSIONINFO KMD/UMD 8.15.4.0,
+  diag 0.4.0.0 (иконка bbwk.ico: RT_ICON+RT_GROUP_ICON).  `build_and_test.sh`:
+  **1000 assertions (ASan/UBSan), 0 failures**, PE import policy OK, INF lint
+  OK.  `package_release.sh`: `dist/gma900-wddm-v0.4.0-win7-x86.zip`
+  (278 131 Б, SHA256 `d38501710cb8bf389e430cc1cb236925ed2c8796ee9d082ecda2a974b3f4dcf8`),
+  `dist/SHA256SUMS` (первая строка `# sha256 of the v0.4.0 release package
+  files`); состав 11 файлов: gma900.sys, gma900umd.dll, gma900.inf,
+  gma900-diag.exe, install.bat, uninstall.bat, enable_aero.cmd,
+  disable_aero.cmd, INSTALL.txt, LICENSE, NOTICE.  Документация: CHANGELOG
+  `## [0.4.0] - 2026-12-21`, README v0.4.0 (What works / Stage 5 done),
+  ROADMAP Stage 5 все шаги [x] (Stage 6 — следующий активный этап),
+  docs/INSTALL.txt (--test-batch, d3d9_dma_test.exe, Gma900EnableUmdDma,
+  Gma900UseBatchBuffer).  **Контрольный прогон финальных бинарников из zip
+  (Acer Aspire 1640, Win7 x86, Aero):** `--test-blt`: PASS, t1..t4 0/65536,
+  HW BLT batch 1126.9 МБ/с; `--test-batch`: PASS, B1/B2 0/65536, 1069 МБ/с;
+  `d3d9_dma_test`: PASS, verify A 0/65536, B 0/65536, D(backbuffer) 0/65536;
+  `--blt-stats`: ring_ready=1, umd_dma_rendered=227 == umd_dma_submitted=227,
+  umd_dma_cmds=227, submit_priv_no_va=0, batch_fallbacks=0, batch_submitted=227,
+  EIR=ESR=0 (в одном из промежуточных прогонов ring_reset_count=1 — см. ниже);
+  d3d9_test done 10 presents, d3d10l9 FeatureLevel=0x9100; aero_v040.png PNG;
+  eventlog_system_v040.txt: 0 BugCheck 1001; **1 Display TDR 4101** — от
+  синхронного `--test-ring 100` при активном DWM: таймауты diag'а
+  останавливают кольцо (ready=0), DWM-презенты встают → TDR → ResetFromTimeout
+  (ring_reset_count=1) восстанавливает.  Это артефакт диагностического
+  `--test-ring` (в preview.115 при простаивающем DWM 1000/1000 failed=0), а не
+  регрессия: `--test-ring 100` в Aero дал seqno +100, head==tail=yes, EIR=ESR=0,
+  latency 1 мкс, `failed=20` — только из-за того, что счётчик `user_irq_count`
+  инкрементируется и WDDM-фенс-IRQ от DWM (`irq +120` на 100 итераций).
+  В конце сессии ноутбук после перезагрузки перестал отвечать по exec-каналу
+  (control-socket 8766 отвечает) — финальное состояние (Aero enabled=1,
+  Gma900DebugTrace=0, gma900umd.debug отсутствует) подтверждено до последних
+  перезагрузок.  Артефакты: general/v0.4.0/{ringtest_v040.txt,
+  ringtest_v040_basic.txt, blttest_v040.txt, batchtest_v040.txt,
+  d3d9_dma_v040.txt, d3d9_v040.txt, d3d10l9_v040.txt, blt_stats_v040.txt,
+  aero_v040.png, eventlog_system_v040.txt,
+  gma900-wddm-v0.4.0-win7-x86.zip, SHA256SUMS, pkg/}.
 - **preview.121 (Stage 5, step 3 fix — закрытие хвостов preview.120)**:
   1) **Предпатч в `DxgkDdiRender`**: `GMA900_DMA_FLAG_HAS_BLT` (0x1) и
   `GMA900_DMA_FLAG_READY` (0x2) в `gma900_dma_priv.flags` (размер priv 28 Б

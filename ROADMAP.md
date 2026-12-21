@@ -70,7 +70,7 @@ has been confirmed on the machine, not just compiled.
 - [ ] Hardware 3D pipeline and PS 2.0 (reference: Mesa `i915`, Linux i915)
 - [ ] Replace software quads with GPU commands (3D render path)
 
-## Stage 5 — WDDM UMD->KMD DMA pipeline (`v0.4.0`)
+## Stage 5 — WDDM UMD->KMD DMA pipeline (`v0.4.0`, done)
 - [x] **Step 1 (preview.118): end-to-end DMA command-buffer pipeline** —
   `core/gma900_cmd.c` whitelist validator ('G9CM' header, MI_NOOP / MI_FLUSH /
   XY_COLOR_BLT / XY_SRC_COPY_BLT only, patch-offset validation), `'G9DM'`
@@ -79,10 +79,22 @@ has been confirmed on the machine, not just compiled.
   `umd/umd_cmd.c` + `pfnRenderCb`, HW ColorFill/Blt with shadow coherence
   (`gpu_dirty`/`cpu_used`, CLFLUSH-free GPU frames), `d3d9_dma_test.exe`
   (0/65536 mismatches), kill-switch `Gma900EnableUmdDma`
-- [ ] `MI_BATCH_BUFFER_START` inside PRB0 batches (nested user batches)
-- [ ] Paging BLT (hardware copy for paging operations)
-- [ ] Route the remaining software path (`Clear`/`TexBlt`, scaled blits) to
-      the BLT engine
+- [x] **Step 2 (v0.4.0): `MI_BATCH_BUFFER_START` GGTT pool + hardware paging
+      fill** — 256 KiB pool (`0x0FF3C000`, 8 x 32 KiB slots, WDDM 0..5 /
+      escape 6..7 sub-pools, `batch_lock`, bounded waits), `--test-batch`
+      (B1 3 commands, B2 200 batches / 3200 BLT cmds, 0/65536, ~1.39 GB/s),
+      `DXGK_OPERATION_FILL` via `XY_COLOR_BLT` stripes, kill-switch
+      `Gma900UseBatchBuffer`
+- [x] **Step 3 (v0.4.0): Render pre-patch + direct Submit** — `DxgkDdiRender`
+      patches the GTT addresses and stores `dma_va` + `READY`, so
+      `DxgkDdiSubmitCommand` executes without `DxgkDdiPatch` when WDDM 1.1
+      skips it; `STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER` contract,
+      `umd_dma_submitted == umd_dma_rendered`, `submit_priv_no_va = 0`,
+      `d3d9_dma_test` Test D backbuffer verification; 0 TDR under doubled
+      parallel stress
+- [x] **UMD hardware 2D path** — `ColorFill` / 1:1 `Blt` for pool 2/3 with
+      `gpu_dirty`/`shadow` coherence; `Clear` / `TexBlt` / scaled blits remain
+      CPU inside the UMD (targeted for Stage 6 alongside the 3D pipeline)
 
 ## Stage 6 — Hardware 3D pipeline, Gen3 (`v0.5.0`)
 - [ ] `3DSTATE_*` state packets (pipeline, viewpoint, depth/stencil, buffer)
