@@ -726,7 +726,13 @@ NTSTATUS gma900_ring_reset(GMA900_DEVICE *device)
         device->ring.hws == NULL) {
         return STATUS_SUCCESS;
     }
-    device->wddm_hw_in_flight = 0;
+    /* preview.117: after the reset there is no HW fence in flight -
+     * last_hw_fence = last_notified_fence and HWS[0x84] is resynchronised */
+    device->wddm_last_hw_fence = device->wddm_last_notified_fence;
+    if (device->ring.hws != NULL) {
+        *(volatile uint32_t *)(device->ring.hws + GMA900_HWS_WDDM_FENCE_OFF) =
+            (uint32_t)device->wddm_last_notified_fence;
+    }
     (void)gma900_ring_recover(&device->ring);
     gma900_mark_value("Gma900RingResetCount", device->ring.reset_count);
     gma900_mark_value("Gma900RingReady", device->ring.ready ? 1u : 0u);
@@ -774,7 +780,9 @@ NTSTATUS gma900_ring_escape_io(GMA900_DEVICE *device, PVOID private_data,
         st->wddm_last_submitted_fence = device->wddm_last_submitted_fence;
         st->wddm_last_notified_fence = device->wddm_last_notified_fence;
         st->wddm_last_hw_fence = device->wddm_last_hw_fence;
-        st->wddm_hw_in_flight = device->wddm_hw_in_flight;
+        st->wddm_hw_in_flight =
+            gma900_fence_gt(device->wddm_last_hw_fence,
+                            device->wddm_last_notified_fence) ? 1u : 0u;
         st->hws_wddm_fence = rg->hws != NULL
                                  ? *(volatile uint32_t *)(rg->hws +
                                                           GMA900_HWS_WDDM_FENCE_OFF)

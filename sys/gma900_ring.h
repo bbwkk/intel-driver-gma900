@@ -65,6 +65,47 @@
 #define GMA900_HWS_SEQNO_OFF 0x80u
 #define GMA900_HWS_WDDM_FENCE_OFF 0x84u
 
+/* preview.117: wrap-safe monotone fence comparisons.  The WDDM
+ * SubmissionFenceId is a 32-bit counter that may wrap; (int32_t)(a - b)
+ * gives the signed distance so 0xFFFFFFFF vs 0 compares correctly. */
+static __inline int gma900_fence_gt(uint32_t a, uint32_t b)
+{
+    return (int32_t)(a - b) > 0;
+}
+
+static __inline int gma900_fence_ge(uint32_t a, uint32_t b)
+{
+    return (int32_t)(a - b) >= 0;
+}
+
+/* Pure ISR fence decision (host-testable): may the value read from HWS[0x84]
+ * be reported to dxgkrnl as DMA_COMPLETED?
+ *  - done_fence == 0: nothing was ever written;
+ *  - no HW fence in flight (last_hw <= last_notified): nothing to report;
+ *  - done_fence must be strictly newer than the last notified fence - a stale
+ *    HWS[0x84] left over from a fence that was completed synchronously must
+ *    never be re-reported (the preview.116 0x119 bug: 0x241 <= 0x243);
+ *  - done_fence must not be newer than the fence actually written to the
+ *    ring (no "fence from the future"). */
+static __inline int gma900_wddm_fence_can_notify(uint32_t done_fence,
+                                                 uint32_t last_notified,
+                                                 uint32_t last_hw)
+{
+    if (done_fence == 0u) {
+        return 0;
+    }
+    if (!gma900_fence_gt(last_hw, last_notified)) {
+        return 0;
+    }
+    if (!gma900_fence_gt(done_fence, last_notified)) {
+        return 0;
+    }
+    if (!gma900_fence_ge(last_hw, done_fence)) {
+        return 0;
+    }
+    return 1;
+}
+
 /* ---- MI commands ---------------------------------------------------- */
 #define GMA900_MI_NOOP 0x00000000u
 #define GMA900_MI_USER_INTERRUPT 0x01000000u

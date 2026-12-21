@@ -267,21 +267,21 @@ BOOLEAN NTAPI DxgkDdiInterruptRoutine(PVOID hAdapter, ULONG MessageNumber)
          * Ack it (IIR W1C), latch the HWS seqno and let the DPC run. */
         if ((iir & GMA900_I915_USER_INTERRUPT) != 0u) {
             gma900_ring_isr(&device->ring, iir);
-            /* preview.116: WDDM DMA fence completed (HWS[0x84]) - only when
-             * a WDDM fence is actually in flight (a ring self-test / BLT
-             * test IRQ must not confuse dxgkrnl) */
-            if (device->wddm_hw_in_flight != 0u && device->ring.hws != NULL) {
-                ULONG done = *(volatile ULONG *)((PUCHAR)device->ring.hws +
-                                                 GMA900_HWS_WDDM_FENCE_OFF);
-                if (done != 0u && done != device->wddm_last_notified_fence) {
-                    device->wddm_last_notified_fence = done;
-                    if (done == device->wddm_last_hw_fence) {
-                        device->wddm_hw_in_flight = 0u;
-                    }
+            /* preview.117 (DIRQL): report the WDDM fence from HWS[0x84] only
+             * when it is genuinely newer than the last notified fence and
+             * not newer than the fence written to the ring */
+            if (device->ring.hws != NULL) {
+                ULONG done_fence = *(volatile ULONG *)((PUCHAR)device->ring.hws +
+                                                       GMA900_HWS_WDDM_FENCE_OFF);
+                ULONG last_notified = device->wddm_last_notified_fence;
+                ULONG last_hw = device->wddm_last_hw_fence;
+                if (gma900_wddm_fence_can_notify(done_fence, last_notified,
+                                                 last_hw)) {
+                    device->wddm_last_notified_fence = done_fence;
                     device->wddm_async_completed_irq++;
                     RtlZeroMemory(&notify, sizeof(notify));
                     notify.InterruptType = 1; /* DXGK_INTERRUPT_DMA_COMPLETED */
-                    notify.u.DmaCompleted.SubmissionFenceId = done;
+                    notify.u.DmaCompleted.SubmissionFenceId = done_fence;
                     notify.u.DmaCompleted.NodeOrdinal = 0;
                     notify.u.DmaCompleted.EngineOrdinal = 0;
                     if (device->Interface.DxgkCbNotifyInterrupt != NULL) {
@@ -289,11 +289,11 @@ BOOLEAN NTAPI DxgkDdiInterruptRoutine(PVOID hAdapter, ULONG MessageNumber)
                              device->Interface.DxgkCbNotifyInterrupt)(
                             device->DxgkDeviceHandle, &notify);
                     }
+                    if (device->Interface.DxgkCbQueueDpc != NULL) {
+                        ((VOID (NTAPI *)(HANDLE))device->Interface.DxgkCbQueueDpc)(
+                            device->DxgkDeviceHandle);
+                    }
                 }
-            }
-            if (device->Interface.DxgkCbQueueDpc != NULL) {
-                ((VOID (NTAPI *)(HANDLE))device->Interface.DxgkCbQueueDpc)(
-                    device->DxgkDeviceHandle);
             }
             if ((iir & event_bit) == 0u) {
                 return TRUE; /* user interrupt only */
@@ -2047,12 +2047,87 @@ static void gma900_notify_device(GMA900_DEVICE *device,
     }
 }
 
+/* preview.117: synchronous fence completion that runs entirely on DIRQL
+ * (inside DxgkCbSynchronizeExecution), so the ISR cannot interleave. */
+typedef struct {
+    GMA900_DEVICE *dev;
+    ULONG fence_id;
+    int force_sync;
+    int completed;
+} GMA900_SYNC_FENCE_ARG;
+
+static BOOLEAN NTAPI gma900_sync_fence_dirql_cb(PVOID ctx)
+{
+    GMA900_SYNC_FENCE_ARG *arg = (GMA900_SYNC_FENCE_ARG *)ctx;
+    GMA900_DEVICE *dev = arg->dev;
+    GMA900_ABI_NOTIFY_DATA notify;
+
+    arg->completed = 0;
+    /* a previous HW fence is still in flight: the caller must queue this
+     * fence into PRB0 instead of completing it out of order */
+    if (!arg->force_sync &&
+        gma900_fence_gt(dev->wddm_last_hw_fence,
+                        dev->wddm_last_notified_fence)) {
+        return TRUE;
+    }
+    if (gma900_fence_gt(arg->fence_id, dev->wddm_last_notified_fence)) {
+        dev->wddm_last_notified_fence = arg->fence_id;
+        if (arg->force_sync &&
+            !gma900_fence_gt(dev->wddm_last_hw_fence, arg->fence_id)) {
+            /* keep in-flight = 0 after the forced synchronous completion */
+            dev->wddm_last_hw_fence = arg->fence_id;
+        }
+        RtlZeroMemory(&notify, sizeof(notify));
+        notify.InterruptType = 1; /* DXGK_INTERRUPT_DMA_COMPLETED */
+        notify.u.DmaCompleted.SubmissionFenceId = arg->fence_id;
+        notify.u.DmaCompleted.NodeOrdinal = 0;
+        notify.u.DmaCompleted.EngineOrdinal = 0;
+        if (dev->Interface.DxgkCbNotifyInterrupt != NULL) {
+            ((VOID (NTAPI *)(HANDLE, PVOID))dev->Interface.DxgkCbNotifyInterrupt)(
+                dev->DxgkDeviceHandle, &notify);
+        }
+        if (dev->Interface.DxgkCbQueueDpc != NULL) {
+            ((VOID (NTAPI *)(HANDLE))dev->Interface.DxgkCbQueueDpc)(
+                dev->DxgkDeviceHandle);
+        }
+        dev->wddm_sync_completed++;
+    }
+    arg->completed = 1;
+    return TRUE;
+}
+
+static int gma900_try_sync_complete_fence(GMA900_DEVICE *dev, ULONG fence_id,
+                                          int force_sync)
+{
+    GMA900_SYNC_FENCE_ARG arg;
+    BOOLEAN retv = FALSE;
+
+    if (dev == NULL) {
+        return 0;
+    }
+    arg.dev = dev;
+    arg.fence_id = fence_id;
+    arg.force_sync = force_sync;
+    arg.completed = 0;
+    if (dev->Interface.DxgkCbSynchronizeExecution != NULL) {
+        if (NT_SUCCESS(((GMA900_CB_SYNC_EXEC)
+                dev->Interface.DxgkCbSynchronizeExecution)(
+                dev->DxgkDeviceHandle, gma900_sync_fence_dirql_cb, &arg, 0,
+                &retv)) && retv) {
+            return arg.completed;
+        }
+    }
+    /* no interrupt object: run the DIRQL callback directly */
+    (void)gma900_sync_fence_dirql_cb(&arg);
+    return arg.completed;
+}
+
 NTSTATUS NTAPI DxgkDdiSubmitCommand(PVOID hAdapter, PVOID pArg)
 {
     gma900_milestone(GMA900_MS_SUBMIT);
     GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
     ULONG *a = (ULONG *)pArg;
-    ULONG fence;
+    ULONG fence_id;
     GMA900_ABI_NOTIFY_DATA notify;
 
     if (a == NULL) {
@@ -2062,27 +2137,27 @@ NTSTATUS NTAPI DxgkDdiSubmitCommand(PVOID hAdapter, PVOID pArg)
     /* DXGKARG_SUBMITCOMMAND x86: hDevice/hContext(0), DmaBufferSegmentId(4),
      * DmaBufferPhysicalAddress(8), DmaBufferSize(0x10), ...,
      * SubmissionFenceId(0x2C).  IRQL = DISPATCH_LEVEL. */
-    fence = a[0x2C / 4];
-    gma900_last_fence = fence;
-    gma900_trace_push(1, "submitCommand", fence);
+    fence_id = a[0x2C / 4];
+    gma900_last_fence = fence_id;
+    gma900_trace_push(1, "submitCommand", fence_id);
 
     if (device == NULL) {
         RtlZeroMemory(&notify, sizeof(notify));
         notify.InterruptType = 1;
-        notify.u.DmaCompleted.SubmissionFenceId = fence;
+        notify.u.DmaCompleted.SubmissionFenceId = fence_id;
         gma900_notify_device(device, &notify);
         gma900_sticky("submit-ret", STATUS_SUCCESS);
         return STATUS_SUCCESS;
     }
 
-    device->wddm_last_submitted_fence = fence;
-    /* preview.116: run the pending PRES packets (HW BLT when possible) */
+    device->wddm_last_submitted_fence = fence_id;
+    /* preview.116/117: run the pending PRES packets (HW BLT when possible) */
     {
         int hw_emitted = gma900_run_pending(device);
 
         if (gma900_async_fence == 0u) {
-            /* synchronous mode (kill-switch): wait for the seqno, then tell
-             * dxgkrnl that the fence is complete right here */
+            /* synchronous kill-switch mode: wait for the seqno, then complete
+             * the fence on DIRQL */
             if (hw_emitted) {
                 uint32_t irql, seqno, spins;
                 if (gma900_ring_reserve_dpc(device, 16u, &irql)) {
@@ -2105,49 +2180,91 @@ NTSTATUS NTAPI DxgkDdiSubmitCommand(PVOID hAdapter, PVOID pArg)
                     }
                 }
             }
-            RtlZeroMemory(&notify, sizeof(notify));
-            notify.InterruptType = 1;
-            notify.u.DmaCompleted.SubmissionFenceId = fence;
-            notify.u.DmaCompleted.NodeOrdinal = 0;
-            notify.u.DmaCompleted.EngineOrdinal = 0;
-            gma900_notify_device(device, &notify);
-            device->wddm_last_notified_fence = fence;
-            device->wddm_sync_completed++;
+            (void)gma900_try_sync_complete_fence(device, fence_id, 1);
+            gma900_sticky("submit-ret", STATUS_SUCCESS);
             return STATUS_SUCCESS;
         }
 
-        /* asynchronous mode (default): strict fence ordering */
-        if (hw_emitted || device->wddm_hw_in_flight != 0u) {
+        /* asynchronous mode (default) */
+        if (!hw_emitted) {
+            /* try to complete synchronously on DIRQL - but only when no
+             * previous HW fence is still in flight */
+            if (gma900_try_sync_complete_fence(device, fence_id, 0)) {
+                gma900_sticky("submit-ret", STATUS_SUCCESS);
+                return STATUS_SUCCESS;
+            }
+            /* completed == 0: a HW fence is still in flight, queue this one */
+        }
+        {
             uint32_t irql;
             if (gma900_ring_reserve_dpc(device, 16u, &irql)) {
                 gma900_ring_emit_mi_flush(&device->ring);
                 gma900_ring_emit_mi_store_data_index(
-                    &device->ring, GMA900_HWS_WDDM_FENCE_OFF, fence);
+                    &device->ring, GMA900_HWS_WDDM_FENCE_OFF, fence_id);
                 gma900_ring_emit_mi_user_interrupt(&device->ring);
-                device->wddm_last_hw_fence = fence;
-                device->wddm_hw_in_flight = 1u;
+                device->wddm_last_hw_fence = fence_id;
                 device->wddm_async_submitted++;
+                __asm__ __volatile__("mfence" ::: "memory");
                 gma900_ring_write_tail(&device->ring);
                 gma900_ring_unlock(&device->ring, irql);
                 gma900_sticky("submit-ret", STATUS_SUCCESS);
                 return STATUS_SUCCESS; /* completed from the ISR */
             }
-            /* ring reserve failed (ring wedged): complete synchronously */
+            /* ring reserve failed: drain the ring and complete synchronously */
+            {
+                uint32_t tries;
+                for (tries = 0; tries < 5000u; tries++) {
+                    uint32_t h = device->ring.mmio[GMA900_PRB0_HEAD >> 2] &
+                                 GMA900_RING_HEAD_MASK;
+                    if (h == device->ring.tail) {
+                        break;
+                    }
+                    KeStallExecutionProcessor(10);
+                }
+            }
+            (void)gma900_try_sync_complete_fence(device, fence_id, 1);
+        }
+        gma900_sticky("submit-ret", STATUS_SUCCESS);
+        return STATUS_SUCCESS;
+    }
+}
+
+typedef struct {
+    GMA900_DEVICE *dev;
+    ULONG preempt_fence;
+    ULONG node;
+    ULONG engine;
+} GMA900_PREEMPT_ARG;
+
+static BOOLEAN NTAPI gma900_preempt_dirql_cb(PVOID ctx)
+{
+    GMA900_PREEMPT_ARG *arg = (GMA900_PREEMPT_ARG *)ctx;
+    GMA900_DEVICE *dev = arg->dev;
+    GMA900_ABI_NOTIFY_DATA notify;
+
+    if (dev->ring.hws != NULL) {
+        ULONG hws = *(volatile ULONG *)((PUCHAR)dev->ring.hws +
+                                        GMA900_HWS_WDDM_FENCE_OFF);
+        if (gma900_wddm_fence_can_notify(hws, dev->wddm_last_notified_fence,
+                                         dev->wddm_last_hw_fence)) {
+            dev->wddm_last_notified_fence = hws;
         }
     }
-
-    /* nothing is in the ring (pure Flip / MapApertureSegment) or the ring is
-     * dead: complete the fence synchronously */
     RtlZeroMemory(&notify, sizeof(notify));
-    notify.InterruptType = 1; /* DXGK_INTERRUPT_DMA_COMPLETED */
-    notify.u.DmaCompleted.SubmissionFenceId = fence; /* +0x08, not +0x04! */
-    notify.u.DmaCompleted.NodeOrdinal = 0;           /* +0x0C */
-    notify.u.DmaCompleted.EngineOrdinal = 0;         /* +0x10 */
-    gma900_notify_device(device, &notify);
-    device->wddm_last_notified_fence = fence;
-    device->wddm_sync_completed++;
-    gma900_sticky("submit-ret", STATUS_SUCCESS);
-    return STATUS_SUCCESS;
+    notify.InterruptType = 2; /* DXGK_INTERRUPT_DMA_PREEMPTED */
+    notify.u.DmaPreempted.PreemptionFenceId = arg->preempt_fence;
+    notify.u.DmaPreempted.LastCompletedFenceId = dev->wddm_last_notified_fence;
+    notify.u.DmaPreempted.NodeOrdinal = arg->node;
+    notify.u.DmaPreempted.EngineOrdinal = arg->engine;
+    if (dev->Interface.DxgkCbNotifyInterrupt != NULL) {
+        ((VOID (NTAPI *)(HANDLE, PVOID))dev->Interface.DxgkCbNotifyInterrupt)(
+            dev->DxgkDeviceHandle, &notify);
+    }
+    if (dev->Interface.DxgkCbQueueDpc != NULL) {
+        ((VOID (NTAPI *)(HANDLE))dev->Interface.DxgkCbQueueDpc)(
+            dev->DxgkDeviceHandle);
+    }
+    return TRUE;
 }
 
 NTSTATUS NTAPI DxgkDdiPreemptCommand(PVOID hAdapter, PVOID pArg)
@@ -2165,31 +2282,42 @@ NTSTATUS NTAPI DxgkDdiPreemptCommand(PVOID hAdapter, PVOID pArg)
      * DXGK_INTERRUPT_DMA_PREEMPTED (audit; returning NOT_SUPPORTED gives
      * 0x119 VIDEO_SCHEDULER_INTERNAL_ERROR). */
     gma900_trace_push(1, "preemptCommand", a[0]);
-    if (device != NULL && device->wddm_hw_in_flight != 0u &&
-        device->ring.hws != NULL && device->ring.mmio != NULL) {
+    if (device == NULL) {
+        RtlZeroMemory(&notify, sizeof(notify));
+        notify.InterruptType = 2;
+        notify.u.DmaPreempted.PreemptionFenceId = a[0];
+        notify.u.DmaPreempted.LastCompletedFenceId = gma900_last_fence;
+        notify.u.DmaPreempted.NodeOrdinal = a[1];
+        notify.u.DmaPreempted.EngineOrdinal = a[2];
+        gma900_notify_device(device, &notify);
+        return STATUS_SUCCESS;
+    }
+    {
         uint32_t tries;
+        GMA900_PREEMPT_ARG arg;
+        BOOLEAN retv = FALSE;
         for (tries = 0; tries < 5000u; tries++) { /* up to 50 ms */
-            ULONG done = *(volatile ULONG *)((PUCHAR)device->ring.hws +
-                                             GMA900_HWS_WDDM_FENCE_OFF);
-            uint32_t h = device->ring.mmio[GMA900_PRB0_HEAD >> 2] &
-                         GMA900_RING_HEAD_MASK;
-            if (done == device->wddm_last_hw_fence ||
-                h == device->ring.tail) {
+            if (!gma900_fence_gt(device->wddm_last_hw_fence,
+                                 device->wddm_last_notified_fence)) {
                 break;
             }
             KeStallExecutionProcessor(10);
         }
+        arg.dev = device;
+        arg.preempt_fence = a[0];
+        arg.node = a[1];
+        arg.engine = a[2];
+        if (device->Interface.DxgkCbSynchronizeExecution != NULL) {
+            if (!NT_SUCCESS(((GMA900_CB_SYNC_EXEC)
+                    device->Interface.DxgkCbSynchronizeExecution)(
+                    device->DxgkDeviceHandle, gma900_preempt_dirql_cb, &arg, 0,
+                    &retv)) || !retv) {
+                (void)gma900_preempt_dirql_cb(&arg);
+            }
+        } else {
+            (void)gma900_preempt_dirql_cb(&arg);
+        }
     }
-    RtlZeroMemory(&notify, sizeof(notify));
-    notify.InterruptType = 2; /* DXGK_INTERRUPT_DMA_PREEMPTED */
-    notify.u.DmaPreempted.PreemptionFenceId = a[0];     /* +0x08 */
-    notify.u.DmaPreempted.LastCompletedFenceId =
-        (device != NULL && device->wddm_last_notified_fence != 0u)
-            ? device->wddm_last_notified_fence
-            : gma900_last_fence; /* +0x0C */
-    notify.u.DmaPreempted.NodeOrdinal = a[1];           /* +0x10 */
-    notify.u.DmaPreempted.EngineOrdinal = a[2];         /* +0x14 */
-    gma900_notify_device(device, &notify);
     return STATUS_SUCCESS;
 }
 static void gma900_paging_map(GMA900_DEVICE *device, ULONG *a, ULONG op)
@@ -2925,18 +3053,22 @@ NTSTATUS NTAPI DxgkDdiQueryCurrentFence(PVOID hAdapter, PVOID pArg)
         return STATUS_INVALID_PARAMETER;
     }
     /* DXGKARG_QUERYCURRENTFENCE: UINT CurrentFence at offset 0.
-     * preview.116: the last fence notified to dxgkrnl; while a HW fence is
-     * still in flight also peek at HWS[0x84] for the actually completed one */
+     * preview.117: the last fence notified to dxgkrnl; while a HW fence is
+     * in flight peek at HWS[0x84] with the wrap-safe monotone decision (no
+     * "!=" comparison - a stale HWS value must not be reported). */
     if (device != NULL) {
-        ULONG cur = device->wddm_last_notified_fence;
-        if (device->wddm_hw_in_flight != 0u && device->ring.hws != NULL) {
-            ULONG done = *(volatile ULONG *)((PUCHAR)device->ring.hws +
-                                             GMA900_HWS_WDDM_FENCE_OFF);
-            if (done != 0u && done != cur) {
-                cur = done;
-            }
+        ULONG notified = device->wddm_last_notified_fence;
+        ULONG last_hw = device->wddm_last_hw_fence;
+        ULONG hws = 0;
+        if (device->ring.hws != NULL) {
+            hws = *(volatile ULONG *)((PUCHAR)device->ring.hws +
+                                      GMA900_HWS_WDDM_FENCE_OFF);
         }
-        a[0] = (cur != 0u) ? cur : gma900_last_fence;
+        if (gma900_wddm_fence_can_notify(hws, notified, last_hw)) {
+            a[0] = hws;
+        } else {
+            a[0] = (notified != 0u) ? notified : gma900_last_fence;
+        }
     } else {
         a[0] = gma900_last_fence;
     }

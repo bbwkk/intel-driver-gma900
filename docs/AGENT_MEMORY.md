@@ -1,3 +1,44 @@
+- **preview.117 (Stage 4, step 3 fix — причина 0x119):** найдено, что в preview.116
+  ISR сравнивал `done_fence != wddm_last_notified_fence`: после async-фенса
+  0x241 фенсы 0x242/0x243 закрылись синхронно (last_notified=0x243), HWS[0x84]
+  остался 0x241; при входе 0x244 (in_flight=1) IRQ до записи 0x244 в HWS давал
+  0x241 != 0x243 → DMA_COMPLETED(0x241) → **0x119 (0x1, reported 0x241,
+  submitted 0x244, completed 0x243)**.  Исправлено: wrap-safe монотонные
+  `gma900_fence_gt/ge` и pure `gma900_wddm_fence_can_notify(done, last_notified,
+  last_hw)` в ring.h (done!=0, last_hw>last_notified, done>last_notified,
+  last_hw>=done); изменяемый флаг `wddm_hw_in_flight` УДАЛЁН — in_flight
+  вычисляется как `gma900_fence_gt(last_hw, last_notified)` (в `--blt-stats`
+  отдаётся как раньше); `wddm_last_hw_fence` пишут только SubmitCommand и
+  ring_reset, `wddm_last_notified_fence` — только DIRQL (ISR или
+  DxgkCbSynchronizeExecution-callback).  ISR (DIRQL): done=HWS[0x84] →
+  can_notify → last_notified=done, async_completed_irq++, NotifyInterrupt+
+  QueueDpc.  Синхронное закрытие строго на DIRQL: `gma900_try_sync_complete_fence`
+  (callback `gma900_sync_fence_dirql_cb`: force_sync=0 и last_hw>last_notified →
+  completed=0, caller ставит fence в PRB0; иначе fence>last_notified →
+  last_notified=fence, force_sync && !(last_hw>fence) → last_hw=fence,
+  DMA_COMPLETED+QueueDpc, sync_completed++, completed=1).  SubmitCommand (async=1):
+  !hw_emitted → try_sync(force=0); completed=1 → return; иначе (или hw_emitted)
+  reserve 16 DW под спинлоком → MI_FLUSH+STORE(0x84,fence)+UI →
+  last_hw_fence=fence, async_submitted++, `mfence`, write_tail, unlock, return;
+  reserve fail → ждать HEAD==TAIL до 50 мс → try_sync(force=1).  QueryCurrentFence:
+  can_notify(hws, notified, last_hw) ? hws : notified.  Preempt: ждать пока
+  fence_gt(last_hw,last_notified) до 50 мс → DIRQL-callback (can_notify(hws)
+  → last_notified=hws) → DMA_PREEMPTED(LastCompletedFenceId=last_notified)+QueueDpc.
+  ring_reset: last_hw_fence=last_notified, HWS[0x84]=last_notified, recover.
+  Тест `test_wddm_fence_monotonic_no_0x119` (вектор 0x241/0x243/0x244/0x245,
+  wrap 0xFFFFFFFF→1): 822 assertions.  **Стресс на железе (Basic: одновременно
+  `--test-ring 1000`+`--test-blt` и 30×MoveWindow+d3d9×3): 0 BSOD/TDR,
+  ring failed=40 только из-за +IRQ от второго потока (irq +1034),
+  head==tail, EIR=ESR=0, reset_count=0, hw_blt_copy_rects=655, clflush=655,
+  fallbacks=0, async_submitted=594 == async_completed_irq=594, sync=30;
+  Aero: copy=719, clflush=719, async 650/650, sync=41, blttest PASS
+  (1298 МБ/с), d3d9 done 20, d3d10l9 FL 0x9100, 0x119 не воспроизводился.
+  VERSION=0.3.0-preview.117, INF 12/21/2026,8.15.3.117.  Артефакты:
+  general/l117/{blt_stats_basic_117.txt, blt_stats_aero_117.txt,
+  blttest_aero_117.txt, stress_ring_basic_117.txt, stress_blt_basic_117.txt,
+  stress_d3d9_basic_117.txt, aero_d3d9_117.txt, aero_d3d10l9_117.txt,
+  basic_117.png, aero_117.png, eventlog_system_117.txt, stress_*.ps1/bat,
+  gma900.sys, gma900-diag.exe}.
 - **preview.116 (Stage 4, step 3 — HW 2D BLT в WDDM-конвейере + асинхронные фенсы)**:
   `gma900_ring_recover()` (host-тестируемый: PRB0_CTL=0, wipe кольца, HEAD/TAIL=0,
   tail=0, IIR=user int, ring_start, reset_count++, selftest) + `gma900_ring_reset(dev)`

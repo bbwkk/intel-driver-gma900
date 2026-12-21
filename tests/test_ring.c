@@ -569,6 +569,43 @@ TEST_CASE(test_ring_reset_recovery)
     CHECK_EQ_U32(g_mmio[GMA900_IMR >> 2] & 0x2u, 0u);
 }
 
+/* preview.117: wrap-safe monotone fence decision - reproduces the exact
+ * preview.116 BugCheck 0x119 (0x1, reported=0x241, submitted=0x244,
+ * completed=0x243) sequence. */
+TEST_CASE(test_wddm_fence_monotonic_no_0x119)
+{
+    /* stale HWS[0x84] (0x241) after fences 0x242/0x243 were completed
+     * synchronously: must NOT be reported */
+    CHECK_EQ_U32(gma900_wddm_fence_can_notify(0x241u, 0x243u, 0x244u), 0u);
+    /* equal to the last notified fence: must NOT be re-reported */
+    CHECK_EQ_U32(gma900_wddm_fence_can_notify(0x243u, 0x243u, 0x244u), 0u);
+    /* newer than the fence written to the ring ("from the future"): no */
+    CHECK_EQ_U32(gma900_wddm_fence_can_notify(0x245u, 0x243u, 0x244u), 0u);
+    /* the genuinely completed fence: yes */
+    CHECK_EQ_U32(gma900_wddm_fence_can_notify(0x244u, 0x243u, 0x244u), 1u);
+    /* after last_notified = 0x244 a repeated 0x244 must NOT be re-reported */
+    CHECK_EQ_U32(gma900_wddm_fence_can_notify(0x244u, 0x244u, 0x244u), 0u);
+    /* nothing in flight (last_hw <= last_notified): never notify */
+    CHECK_EQ_U32(gma900_wddm_fence_can_notify(0x250u, 0x250u, 0x250u), 0u);
+    CHECK_EQ_U32(gma900_wddm_fence_can_notify(0x260u, 0x250u, 0x250u), 0u);
+    /* done_fence == 0: nothing was written */
+    CHECK_EQ_U32(gma900_wddm_fence_can_notify(0u, 0x243u, 0x244u), 0u);
+
+    /* 32-bit wrap-around 0xFFFFFFFF -> 0x00000001 */
+    CHECK_EQ_U32(gma900_wddm_fence_can_notify(0xFFFFFFFEu, 0xFFFFFFFFu, 2u), 0u);
+    CHECK_EQ_U32(gma900_wddm_fence_can_notify(0xFFFFFFFFu, 0xFFFFFFFFu, 2u), 0u);
+    CHECK_EQ_U32(gma900_wddm_fence_can_notify(1u, 0xFFFFFFFFu, 2u), 1u);
+    CHECK_EQ_U32(gma900_wddm_fence_can_notify(2u, 0xFFFFFFFFu, 2u), 1u);
+    CHECK_EQ_U32(gma900_wddm_fence_can_notify(3u, 0xFFFFFFFFu, 2u), 0u);
+    /* wrap-safe comparisons */
+    CHECK(!gma900_fence_gt(0x241u, 0x243u));
+    CHECK(gma900_fence_gt(0x243u, 0x241u));
+    CHECK(gma900_fence_gt(0xFFFFFFFFu, 0xFFFFFFFEu));
+    CHECK(gma900_fence_gt(0x00000001u, 0xFFFFFFFFu));
+    CHECK(gma900_fence_ge(5u, 5u));
+    CHECK(!gma900_fence_ge(4u, 5u));
+}
+
 TEST_CASE(test_ring_start_stop)
 {
     gma900_ring *r = test_ring_setup();

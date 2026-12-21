@@ -97,7 +97,9 @@ typedef struct _GMA900_DEVICE {
     volatile ULONG wddm_last_submitted_fence;
     volatile ULONG wddm_last_hw_fence;
     volatile ULONG wddm_last_notified_fence;
-    volatile ULONG wddm_hw_in_flight;
+    /* preview.117: the in-flight state is NOT stored - it is derived as
+     * gma900_fence_gt(wddm_last_hw_fence, wddm_last_notified_fence), so
+     * DISPATCH_LEVEL and DIRQL never race on a shared flag. */
     ULONG PrimaryOffset;   /* segment offset passed to SetVidPnSourceAddress */
     ULONG IrqCount;        /* interrupt resources found in the translated list */
     ULONG CtrlIrqOn;       /* DxgkDdiControlInterrupt(CRTC_VSYNC, TRUE) calls */
