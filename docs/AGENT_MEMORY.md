@@ -1,3 +1,62 @@
+- **preview.118 (Stage 5, step 1 — WDDM UMD->KMD DMA-конвейер)**: новый общий
+  модуль `core/gma900_cmd.h/.c` (заголовок `'G9CM'` 16 Б, `'G9DM'` в
+  pDmaBufferPrivateData; белый список опкодов MI_NOOP/MI_FLUSH/XY_COLOR_BLT/
+  XY_SRC_COPY_BLT, валидация pitch>0 & (pitch&3)==0 & x2>x1 & y2>y1,
+  `gma900_cmd_validate_patch_offset` — только DW4 (+16) для ColorBlit и
+  DW4/DW7 (+16/+28) для SrcCopy).  KMD (`sys/ddi_stubs.c`): `DxgkDdiRender`
+  для `'G9CM'` — версия/длины/валидация → копия в pDmaBuffer → проверка
+  patch-списка → запись `'G9DM'` priv (cmd_offset=16, cmd_bytes, flags) →
+  `umd_dma_rendered++`; иначе passthrough + priv->magic=0.  `DxgkDdiPatch`:
+  как раньше `gma900_run_pending` для PRES + для `'G9DM'` считает GTT-адреса
+  через отслеживаемый `GMA900_ALLOC` (`gma900_as_alloc(al[0])` →
+  `StolenSize + OffsetInPages<<12 + AllocationOffset`, фолбэк —
+  `StolenSize + al->PhysicalAddress.LowPart + off`), фильтр segment==1,
+  границы `StolenSize..bar2-GMA900_RING_RESERVE`, пишет адреса в DMA-буфер,
+  `priv->dma_va`, `umd_dma_patched++`.  `DxgkDdiSubmitCommand`: после
+  run_pending — если `Gma900EnableUmdDma` (default 1) & ring.ready & priv
+  `'G9DM'` с dma_va: команды группами до 24 команд / 192 DW, reserve
+  `group_dw+16` через reserve_dpc, `pad_for_packet` перед многодвойными,
+  `gma900_ring_put`, `MI_FLUSH` в конце последнего чанка, write_tail;
+  priv->magic=0 (повторное исполнение исключено), `umd_dma_submitted++`,
+  `umd_dma_cmds += executed`, hw_emitted=1 → дальше логика фенсов preview.117
+  без изменений.  `DxgkDdiPresent` обнуляет priv->magic (буферы Present не
+  G9DM).  `DxgkDdiCreateContext` хранит ctx->Device (hDevice), в Render
+  фолбэк на глобальный `gma900_device`.  UMD (`umd/umd_cmd.c/.h`,
+  `umd/gma900umd.c`): `umd_cmd_state` в UMD_DEVICE, `umd_cmd_flush` (заголовок
+  'G9CM' + вызов `pfnRenderCb` через `umd_cmd_do_flush`, обновление
+  cmd/alloc/patch буферов из D3DDDICB_RENDER), `umd_cmd_add_alloc` (дедуп +
+  WriteOperation), `umd_cmd_emit_color_blt`/`emit_src_copy_blt` (авто-flush при
+  переполнении), DDI Flush; HW ColorFill/Blt для pool==2, fmt 21/22,
+  pitch<=0xFFFF & (pitch&3)==0, !cpu_used; `gpu_dirty`/`cpu_used` флаги
+  ресурсов; `umd_res_sync_gpu_to_shadow` (flush + LockCb — ждёт GPU-фенс —
+  копия в shadow) и `umd_res_sync_shadow_to_gpu` (dirty rect в BAR2);
+  Lock/CPU Blt/Clear/ColorFill/TexBlt/draw_core синхронят gpu_dirty;
+  Present: flush команд перед pfnPresentCb и НЕ копирует shadow поверх
+  gpu_dirty-кадра (0 мс CPU-копирования).  **Важно (найдено на железе):**
+  `DXGK_ALLOCATIONLIST.PhysicalAddress.LowPart` в патч-списке давал
+  неверный/нулевой адрес (пиксели — мусор 0x006b00c4, 65536/65536) —
+  исправлено переходом на `GMA900_ALLOC.OffsetInPages`; а readback
+  (`GetRenderTargetData`) идёт через DDI Blt RT→sysmem, поэтому CPU-путь
+  Blt/Clear обязан синхронизировать gpu_dirty→shadow (без этого — мусор).
+  Тесты: `tests/test_cmd.c` (4 теста: валидация, запрещённые опкоды, patch
+  offsets, mock-builder/flush/дедуп/авто-flush) — **904 assertions**;
+  `tools/d3d9_dma_test.c` → `d3d9_dma_test.exe` (A ColorFill full+subrect,
+  B StretchRect 1:1, C readback 65536 пикселей обеих поверхностей,
+  D 10 кадров ColorFill+PresentEx).  **Железо (Aero, Win7 x86):**
+  `d3d9_dma_test_118.txt`: verify A 0/65536, verify B 0/65536, D failures 0,
+  **RESULT: PASS**; `blt_stats_after_118.txt`: ring_ready=1,
+  hw_blt_copy_rects=423, fallbacks=0, async_submitted 421 == async_completed_irq
+  421, ring_reset_count=0, EIR=ESR=0, HEAD==TAIL; umd_dma_rendered=152,
+  umd_dma_patched=3, umd_dma_submitted=3, umd_dma_cmds=6; d3d9_test done 10
+  presents, d3d10l9 FeatureLevel=0x9100, --test-blt PASS; Aero enabled=1,
+  Gma900DebugTrace=0, gma900umd.debug отсутствует.  VERSION=0.4.0-preview.118,
+  INF 12/21/2026,8.15.4.118; ROADMAP переписан под v0.4.0/v0.5.0/v0.6.0
+  (Stage 5 DMA-конвейер, Stage 6 Gen3 3D, Stage 7 S3/VGA/EDID).  Артефакты:
+  general/l118/{d3d9_dma_test_118.txt, blt_stats_before_118.txt,
+  blt_stats_after_118.txt, d3d9_test_118.txt, d3d10l9_test_118.txt,
+  blttest_118.txt, aero_118.png, eventlog_system_118.txt,
+  umd_debug_118.log, gma900.sys, gma900umd.dll, gma900-diag.exe,
+  d3d9_dma_test.exe}.
 - **v0.3.0 (релиз, 2026-12-21): Stage 4 завершён — Hardware PRB0 ring + 2D BLT
   engine + Async WDDM Fences.**  VERSION=0.3.0, INF `DriverVer =
   12/21/2026,8.15.3.0`, VERSIONINFO KMD/UMD 8.15.3.0, diag 0.3.0.0 (иконка

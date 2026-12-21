@@ -177,7 +177,7 @@ if [ "${SKIP_TESTS:-0}" != "1" ]; then
         -I"$ROOT/core" -I"$ROOT/tests" -I"$ROOT/umd" -I"$ROOT/sys" \
         -DGMA900_RING_HOST \
         "$ROOT"/core/*.c "$ROOT"/tests/*.c "$ROOT/umd/sw_rast.c" \
-        "$ROOT/sys/gma900_ring.c" \
+        "$ROOT/umd/umd_cmd.c" "$ROOT/sys/gma900_ring.c" \
         -o "$TEST_BIN" -lm
 
     TEST_LOG="$BUILD/unit_tests.log"
@@ -451,13 +451,26 @@ EOF
     "$TOOLCHAIN/sysroot/usr/bin/i686-w64-mingw32-windres" -c 1252 -O coff \
         "$BUILD/umd/version.rc" -o "$BUILD/umd/version_rc.o" || die "gma900umd windres failed"
     "$MINGW32_CC" -O2 -s -shared -o "$BUILD/umd/gma900umd.dll" \
-        "$ROOT/umd/gma900umd.c" "$ROOT/umd/sw_rast.c" "$ROOT/umd/gma900umd.def" \
+        "$ROOT/umd/gma900umd.c" "$ROOT/umd/sw_rast.c" "$ROOT/umd/umd_cmd.c" \
+        "$ROOT/core/gma900_cmd.c" "$ROOT/umd/gma900umd.def" \
         "$BUILD/umd/version_rc.o" -idirafter "$ROOT/.toolchain/umdinc" \
         || die "gma900umd build failed"
     info "build/umd/gma900umd.dll ($(stat -c '%s' "$BUILD/umd/gma900umd.dll") bytes)"
 else
     warn "WDK d3dumddi.h not extracted (.toolchain/umdinc) - skipping gma900umd.dll"
 fi
+
+# ---------------------------------------------------------------------------
+# 2b. user-mode test tools (D3D9Ex end-to-end checks, not shipped)
+# ---------------------------------------------------------------------------
+step "user mode test tools (d3d9_test.exe, d3d9_dma_test.exe)"
+"$MINGW32_CC" -std=c11 -O2 -o "$BUILD/tools/d3d9_test.exe" \
+    "$ROOT/tools/d3d9_test.c" -ld3d9 -luser32 -lgdi32 \
+    || die "d3d9_test.exe build failed"
+"$MINGW32_CC" -std=c11 -O2 -o "$BUILD/tools/d3d9_dma_test.exe" \
+    "$ROOT/tools/d3d9_dma_test.c" -ld3d9 -luser32 -lgdi32 \
+    || die "d3d9_dma_test.exe build failed"
+info "build/tools/d3d9_dma_test.exe ($(stat -c '%s' "$BUILD/tools/d3d9_dma_test.exe") bytes)"
 
 # ---------------------------------------------------------------------------
 # 3. register map cross-check (core/regs.h against the i915 excerpts)
@@ -522,6 +535,7 @@ cp "$BUILD/sys_x86/gma900.sys" "$DIST/gma900.sys"
 cp "$BUILD/sys_x64/gma900.sys" "$DIST/gma900-x64.sys"
 cp "$ROOT/inf/gma900.inf" "$DIST/gma900.inf"
 cp "$BUILD/tools/gma900-diag.exe" "$DIST/gma900-diag.exe"
+cp "$BUILD/tools/d3d9_dma_test.exe" "$DIST/d3d9_dma_test.exe"
 cp "$BUILD/tools/gma900-bind.exe" "$DIST/gma900-bind.exe"
 cp "$BUILD/tools/gma900-pecheck.exe" "$DIST/gma900-pecheck.exe"
 cp "$BUILD/tools/gma900-uninstall.exe" "$DIST/gma900-uninstall.exe"

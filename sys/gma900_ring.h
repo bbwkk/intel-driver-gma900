@@ -222,6 +222,11 @@ typedef struct gma900_blt_stats_escape {
     uint32_t esr;
     uint32_t ring_seqno;
     uint32_t user_irq_count;
+    /* preview.118: UMD -> KMD DMA pipeline counters (appended, ABI compatible) */
+    uint32_t umd_dma_rendered;
+    uint32_t umd_dma_patched;
+    uint32_t umd_dma_submitted;
+    uint32_t umd_dma_cmds;
 } gma900_blt_stats_escape;
 
 typedef struct gma900_ring {

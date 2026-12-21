@@ -94,6 +94,11 @@ typedef struct _GMA900_DEVICE {
     ULONG wddm_async_completed_irq;
     ULONG wddm_sync_completed;
     /* WDDM fence state: submitted -> in PRB0 -> notified to dxgkrnl */
+    /* preview.118: UMD -> KMD DMA pipeline counters */
+    ULONG umd_dma_rendered;
+    ULONG umd_dma_patched;
+    ULONG umd_dma_submitted;
+    ULONG umd_dma_cmds;
     volatile ULONG wddm_last_submitted_fence;
     volatile ULONG wddm_last_hw_fence;
     volatile ULONG wddm_last_notified_fence;
@@ -119,6 +124,7 @@ void gma900_security_init_cookie(void);
 /* preview.116: registry kill-switches (default 1) */
 extern ULONG gma900_enable_hw_blt;
 extern ULONG gma900_async_fence;
+extern ULONG gma900_enable_umd_dma;
 extern ULONG gma900_debug_trace;
 
 /* sys/driver.c: record the last init stage + NTSTATUS in the service key. */

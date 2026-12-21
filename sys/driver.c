@@ -99,6 +99,8 @@ ULONG gma900_enable_ring = 1;
 /* preview.116: HW 2D BLT and asynchronous WDDM fences (kill-switches) */
 ULONG gma900_enable_hw_blt = 1;
 ULONG gma900_async_fence = 1;
+/* preview.118: UMD -> KMD DMA command buffer pipeline (kill-switch) */
+ULONG gma900_enable_umd_dma = 1;
 
 static void gma900_read_debug_flag(void)
 {
@@ -143,6 +145,15 @@ static void gma900_read_debug_flag(void)
                                    buf, sizeof(buf), &len)) &&
         info->Type == REG_DWORD && info->DataLength >= sizeof(ULONG)) {
         gma900_enable_hw_blt = *(ULONG *)info->Data ? 1u : 0u;
+    }
+    /* preview.118: UMD DMA command buffers (default 1; 0 = ignore G9CM) */
+    gma900_enable_umd_dma = 1;
+    len = 0;
+    RtlInitUnicodeString(&value_name, L"Gma900EnableUmdDma");
+    if (NT_SUCCESS(ZwQueryValueKey(key, &value_name, KeyValuePartialInformation,
+                                   buf, sizeof(buf), &len)) &&
+        info->Type == REG_DWORD && info->DataLength >= sizeof(ULONG)) {
+        gma900_enable_umd_dma = *(ULONG *)info->Data ? 1u : 0u;
     }
     /* preview.116: asynchronous WDDM fences (default 1; 0 = synchronous) */
     gma900_async_fence = 1;

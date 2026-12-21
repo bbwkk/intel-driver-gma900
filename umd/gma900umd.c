@@ -22,6 +22,7 @@
 #include <d3d9caps.h>
 #include <d3dumddi.h>
 #include "sw_rast.h"
+#include "umd_cmd.h"
 
 #define UMD_LOG_ONE(name)                                                    \
     do {                                                                     \
@@ -144,6 +145,9 @@ typedef struct _UMD_RESOURCE {
     /* preview.111: dirty rectangle of the shadow buffer (half-open) */
     int dirty_valid;
     LONG dirty_l, dirty_t, dirty_r, dirty_b;
+    /* preview.118: HW BLT coherence flags */
+    int gpu_dirty;             /* fresh pixels live in the GPU allocation */
+    int cpu_used;              /* resource was touched by sw_rast/TexBlt */
 } UMD_RESOURCE;
 
 typedef struct _UMD_DEVICE {
@@ -185,6 +189,8 @@ typedef struct _UMD_DEVICE {
     /* preview.112: per-frame profiling (reset in Present) */
     DWORD frame_draw_ms, frame_blt_ms, frame_texblt_ms, frame_create_ms;
     UINT frame_draw_cnt, frame_blt_cnt;
+    /* preview.118: UMD -> KMD command-buffer builder state */
+    umd_cmd_state cmd;
 } UMD_DEVICE;
 
 #define UMD_MAX_RESOURCES 1024
@@ -822,6 +828,149 @@ static void umd_unlock_alloc(UMD_DEVICE *d, UMD_RESOURCE *r)
     d->cbs.pfnUnlockCb(d->hRTDevice, &u);
 }
 
+/* ------------------------------------------------------------------ */
+/* preview.118: UMD -> KMD command buffer plumbing                     */
+/* ------------------------------------------------------------------ */
+static int umd_cmd_do_flush(void *ctx)
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)ctx;
+    D3DDDICB_RENDER r;
+    HRESULT hr;
+
+    if (d == NULL || d->cbs.pfnRenderCb == NULL || d->cmd.cmd_used_bytes == 0u) {
+        return -1;
+    }
+    memset(&r, 0, sizeof(r));
+    r.CommandLength = d->cmd.cmd_used_bytes;
+    r.CommandOffset = 0;
+    r.NumAllocations = d->cmd.alloc_used;
+    r.NumPatchLocations = d->cmd.patch_used;
+    r.hContext = d->cmd.hContext;
+    hr = d->cbs.pfnRenderCb(d->hRTDevice, &r);
+    if (SUCCEEDED(hr)) {
+        d->pCommandBuffer = r.pNewCommandBuffer;
+        d->CommandBufferSize = r.NewCommandBufferSize;
+        d->pAllocationList = r.pNewAllocationList;
+        d->AllocationListSize = r.NewAllocationListSize;
+        d->pPatchLocationList = r.pNewPatchLocationList;
+        d->PatchLocationListSize = r.NewPatchLocationListSize;
+        d->cmd.cmd_buf = (uint8_t *)d->pCommandBuffer;
+        d->cmd.cmd_size = d->CommandBufferSize;
+        d->cmd.alloc_list = (umd_cmd_alloc_entry *)d->pAllocationList;
+        d->cmd.alloc_list_size = d->AllocationListSize;
+        d->cmd.patch_list = (umd_cmd_patch_entry *)d->pPatchLocationList;
+        d->cmd.patch_list_size = d->PatchLocationListSize;
+        return 0;
+    }
+    umd_log("RenderCb failed hr=0x%lx", (unsigned long)hr);
+    return -1;
+}
+
+static void umd_cmd_state_init(UMD_DEVICE *d)
+{
+    if (d == NULL) {
+        return;
+    }
+    memset(&d->cmd, 0, sizeof(d->cmd));
+    d->cmd.cmd_buf = (uint8_t *)d->pCommandBuffer;
+    d->cmd.cmd_size = d->CommandBufferSize;
+    d->cmd.alloc_list = (umd_cmd_alloc_entry *)d->pAllocationList;
+    d->cmd.alloc_list_size = d->AllocationListSize;
+    d->cmd.patch_list = (umd_cmd_patch_entry *)d->pPatchLocationList;
+    d->cmd.patch_list_size = d->PatchLocationListSize;
+    d->cmd.hContext = d->hContext;
+    d->cmd.hRTDevice = d->hRTDevice;
+    d->cmd.flush_cb = umd_cmd_do_flush;
+    d->cmd.flush_ctx = d;
+    umd_cmd_reset(&d->cmd);
+}
+
+/* copy the GPU-side pixels of a gpu_dirty resource back into the shadow
+ * (flushes the command buffer first; LockCb waits for the WDDM fence) */
+static void umd_res_sync_gpu_to_shadow(UMD_DEVICE *d, UMD_RESOURCE *r)
+{
+    D3DDDICB_LOCK l;
+    D3DDDICB_UNLOCK u;
+    D3DKMT_HANDLE ha;
+    UINT y;
+
+    if (d == NULL || r == NULL || !r->gpu_dirty) {
+        return;
+    }
+    (void)umd_cmd_flush(&d->cmd);
+    if (r->shadow == NULL || r->hAllocation == 0 ||
+        d->cbs.pfnLockCb == NULL || d->cbs.pfnUnlockCb == NULL) {
+        r->gpu_dirty = 0;
+        r->dirty_valid = 0;
+        return;
+    }
+    memset(&l, 0, sizeof(l));
+    l.hAllocation = r->hAllocation;
+    l.Flags.LockEntire = 1;
+    if (SUCCEEDED(d->cbs.pfnLockCb(d->hRTDevice, &l)) && l.pData != NULL) {
+        for (y = 0; y < r->Height; y++) {
+            memcpy((uint8_t *)r->shadow + (size_t)y * r->Pitch,
+                   (const uint8_t *)l.pData + (size_t)y * r->Pitch,
+                   (size_t)r->Width * 4u);
+        }
+        ha = r->hAllocation;
+        memset(&u, 0, sizeof(u));
+        u.NumAllocations = 1;
+        u.phAllocations = &ha;
+        d->cbs.pfnUnlockCb(d->hRTDevice, &u);
+    }
+    r->gpu_dirty = 0;
+    r->dirty_valid = 0;
+}
+
+/* flush the dirty shadow rectangle into the GPU allocation (before a HW BLT
+ * that reads this surface) */
+static void umd_res_sync_shadow_to_gpu(UMD_DEVICE *d, UMD_RESOURCE *r)
+{
+    D3DDDICB_LOCK l;
+    D3DDDICB_UNLOCK u;
+    D3DKMT_HANDLE ha;
+    int y;
+
+    if (d == NULL || r == NULL || !r->dirty_valid || r->shadow == NULL ||
+        r->hAllocation == 0 || d->cbs.pfnLockCb == NULL ||
+        d->cbs.pfnUnlockCb == NULL) {
+        return;
+    }
+    if (r->dirty_r <= r->dirty_l || r->dirty_b <= r->dirty_t) {
+        r->dirty_valid = 0;
+        return;
+    }
+    memset(&l, 0, sizeof(l));
+    l.hAllocation = r->hAllocation;
+    l.Flags.LockEntire = 1;
+    if (SUCCEEDED(d->cbs.pfnLockCb(d->hRTDevice, &l)) && l.pData != NULL) {
+        for (y = (int)r->dirty_t; y < (int)r->dirty_b; y++) {
+            memcpy((uint8_t *)l.pData + (size_t)y * r->Pitch +
+                       (size_t)r->dirty_l * 4u,
+                   (const uint8_t *)r->shadow + (size_t)y * r->Pitch +
+                       (size_t)r->dirty_l * 4u,
+                   (size_t)(r->dirty_r - r->dirty_l) * 4u);
+        }
+        ha = r->hAllocation;
+        memset(&u, 0, sizeof(u));
+        u.NumAllocations = 1;
+        u.phAllocations = &ha;
+        d->cbs.pfnUnlockCb(d->hRTDevice, &u);
+    }
+    r->dirty_valid = 0;
+    r->shadow_dirty = 0;
+}
+
+static int umd_res_hw_blt_ok(UMD_DEVICE *d, UMD_RESOURCE *r)
+{
+    return d != NULL && r != NULL && d->hContext != NULL &&
+           d->cbs.pfnRenderCb != NULL && d->cmd.cmd_buf != NULL &&
+           r->pool == 2 && r->hAllocation != 0 &&
+           (r->Format == 21 || r->Format == 22) && r->Pitch > 0 &&
+           r->Pitch <= 0xFFFF && (r->Pitch & 3) == 0 && !r->cpu_used;
+}
+
 static int umd_addr_mode(int v)
 {
     /* D3DTADDRESS: WRAP=1 MIRROR=2 CLAMP=3 BORDER=4 MIRRORONCE=5 */
@@ -929,6 +1078,10 @@ static HRESULT umd_draw_core(UMD_DEVICE *d, int ptype, int pcount,
         umd_log("draw: no RT");
         return S_OK;
     }
+    if (rt->gpu_dirty) {
+        umd_res_sync_gpu_to_shadow(d, rt);
+    }
+    rt->cpu_used = 1;
     rt_data = umd_lock_alloc(d, rt);
     if (rt_data == NULL) {
         return E_FAIL;
@@ -950,6 +1103,10 @@ static HRESULT umd_draw_core(UMD_DEVICE *d, int ptype, int pcount,
     for (i = 0; i < 8; i++) {
         UMD_RESOURCE *t = d->tex[i];
         if (t != NULL) {
+            if (t->gpu_dirty) {
+                umd_res_sync_gpu_to_shadow(d, t);
+            }
+            t->cpu_used = 1;
             tex_data[i] = umd_lock_alloc(d, t);
             if (tex_data[i] != NULL) {
                 ctx.tex[i].data = (const uint8_t *)tex_data[i];
@@ -1110,6 +1267,11 @@ static HRESULT APIENTRY umd_Lock(HANDLE h, D3DDDIARG_LOCK *p)
         umd_log("Lock FAILED hr=0x%lx res=%p", (unsigned long)E_INVALIDARG,
                 (void *)p->hResource);
         return E_INVALIDARG;
+    }
+    /* preview.118: the app is about to read/write the surface - wait for the
+     * GPU and bring the shadow copy up to date first */
+    if (r->gpu_dirty) {
+        umd_res_sync_gpu_to_shadow(d, r);
     }
     if (r->sys_mem != NULL || p->Flags.NotifyOnly) {
         data = r->sys_mem; /* runtime-owned memory, no LockCb */
@@ -1436,7 +1598,14 @@ static HRESULT APIENTRY umd_Present(HANDLE h, CONST D3DDDIARG_PRESENT *p)
         DWORD copy_ms = 0, cb_ms = 0;
         int dw = 0, dh = 0;
         DWORD t0 = GetTickCount();
-        if (src->shadow != NULL && src->hAllocation != 0 &&
+        /* preview.118: submit any pending UMD DMA commands before presenting */
+        if (d->cmd.cmd_used_bytes > sizeof(gma900_cmd_hdr)) {
+            (void)umd_cmd_flush(&d->cmd);
+        }
+        if (src->gpu_dirty && !src->dirty_valid) {
+            /* the fresh frame is already in the GPU allocation (HW BLT):
+             * do not overwrite it with the stale shadow copy */
+        } else if (src->shadow != NULL && src->hAllocation != 0 &&
             d->cbs.pfnLockCb != NULL && d->cbs.pfnUnlockCb != NULL) {
             if (src->dirty_valid && src->dirty_r > src->dirty_l &&
                 src->dirty_b > src->dirty_t) {
@@ -1535,6 +1704,10 @@ static HRESULT APIENTRY umd_Clear(HANDLE h, CONST D3DDDIARG_CLEAR *p,
     if (rt == NULL) {
         return S_OK;
     }
+    if (rt->gpu_dirty) {
+        umd_res_sync_gpu_to_shadow(d, rt);
+    }
+    rt->cpu_used = 1;
     data = umd_lock_alloc(d, rt);
     if (data == NULL) {
         umd_log_fail("Clear", E_FAIL);
@@ -1569,6 +1742,30 @@ static HRESULT APIENTRY umd_ColorFill(HANDLE h, CONST D3DDDIARG_COLORFILL *p)
     if (r == NULL) {
         return E_INVALIDARG;
     }
+    /* preview.118: HW XY_COLOR_BLT when the resource is a GPU-visible 32bpp
+     * surface that the CPU rasterizer has not touched */
+    if (umd_res_hw_blt_ok(d, r)) {
+        int x1 = (int)p->DstRect.left, y1 = (int)p->DstRect.top;
+        int x2 = (int)p->DstRect.right, y2 = (int)p->DstRect.bottom;
+        if (x1 < 0) x1 = 0;
+        if (y1 < 0) y1 = 0;
+        if (x2 > (int)r->Width) x2 = (int)r->Width;
+        if (y2 > (int)r->Height) y2 = (int)r->Height;
+        if (x2 > x1 && y2 > y1) {
+            if (r->dirty_valid) {
+                umd_res_sync_shadow_to_gpu(d, r);
+            }
+            if (umd_cmd_emit_color_blt(&d->cmd, (uint32_t)r->hAllocation,
+                                       r->Pitch, x1, y1, x2, y2, p->Color) > 0) {
+                r->gpu_dirty = 1;
+                return S_OK;
+            }
+        }
+    }
+    if (r->gpu_dirty) {
+        umd_res_sync_gpu_to_shadow(d, r);
+    }
+    r->cpu_used = 1;
     data = umd_lock_alloc(d, r);
     if (data == NULL) {
         return E_FAIL;
@@ -1601,6 +1798,39 @@ static HRESULT APIENTRY umd_Blt(HANDLE h, CONST D3DDDIARG_BLT *p)
                 (void *)p->hSrcResource, (void *)p->hDstResource);
         return E_INVALIDARG;
     }
+    /* preview.118: HW XY_SRC_COPY_BLT for a 1:1 blit between GPU-visible
+     * 32bpp surfaces not touched by the CPU rasterizer */
+    if (umd_res_hw_blt_ok(d, src) && umd_res_hw_blt_ok(d, dst)) {
+        int sw = (int)(p->SrcRect.right - p->SrcRect.left);
+        int sh = (int)(p->SrcRect.bottom - p->SrcRect.top);
+        int dw = (int)(p->DstRect.right - p->DstRect.left);
+        int dh = (int)(p->DstRect.bottom - p->DstRect.top);
+        if (sw > 0 && sh > 0 && sw == dw && sh == dh) {
+            if (src->dirty_valid) {
+                umd_res_sync_shadow_to_gpu(d, src);
+            }
+            if (dst->dirty_valid) {
+                umd_res_sync_shadow_to_gpu(d, dst);
+            }
+            if (umd_cmd_emit_src_copy_blt(
+                    &d->cmd, (uint32_t)dst->hAllocation, dst->Pitch,
+                    (int32_t)p->DstRect.left, (int32_t)p->DstRect.top,
+                    (int32_t)p->DstRect.right, (int32_t)p->DstRect.bottom,
+                    (uint32_t)src->hAllocation, src->Pitch,
+                    (int32_t)p->SrcRect.left, (int32_t)p->SrcRect.top) > 0) {
+                dst->gpu_dirty = 1;
+                return S_OK;
+            }
+        }
+    }
+    if (src->gpu_dirty) {
+        umd_res_sync_gpu_to_shadow(d, src);
+    }
+    if (dst->gpu_dirty) {
+        umd_res_sync_gpu_to_shadow(d, dst);
+    }
+    src->cpu_used = 1;
+    dst->cpu_used = 1;
     sd = umd_lock_alloc(d, src);
     dd = umd_lock_alloc(d, dst);
     if (sd == NULL || dd == NULL) {
@@ -1774,6 +2004,14 @@ static HRESULT APIENTRY umd_TexBlt(HANDLE h, CONST D3DDDIARG_TEXBLT *p)
                 (void *)p->hDstResource);
         return E_INVALIDARG;
     }
+    if (src->gpu_dirty) {
+        umd_res_sync_gpu_to_shadow(d, src);
+    }
+    if (dst->gpu_dirty) {
+        umd_res_sync_gpu_to_shadow(d, dst);
+    }
+    src->cpu_used = 1;
+    dst->cpu_used = 1;
     sd = umd_lock_alloc(d, src);
     dd = umd_lock_alloc(d, dst);
     if (sd == NULL || dd == NULL) {
@@ -1891,7 +2129,14 @@ static HRESULT APIENTRY umd_SetDisplayMode(HANDLE h, CONST D3DDDIARG_SETDISPLAYM
 }
 
 static HRESULT APIENTRY umd_Flush(HANDLE h)
-{ (void)h; UMD_LOG_ONE("Flush"); return S_OK; }
+{
+    UMD_DEVICE *d = (UMD_DEVICE *)h;
+    UMD_LOG_ONE("Flush");
+    if (d == NULL) {
+        return E_INVALIDARG;
+    }
+    return (umd_cmd_flush(&d->cmd) == 0) ? S_OK : E_FAIL;
+}
 
 static HRESULT APIENTRY umd_GetInfo(HANDLE h, UINT id, VOID *buf, UINT size)
 { (void)h; (void)id; (void)buf; (void)size; UMD_LOG_ONE("GetInfo"); return E_NOTIMPL; }
@@ -2287,6 +2532,7 @@ static HRESULT APIENTRY umd_CreateDevice(HANDLE hAdapter, D3DDDIARG_CREATEDEVICE
             umd_log("CreateContextCb failed");
         }
     }
+    umd_cmd_state_init(d);
     umd_log("CreateDevice hAdapter=%p hDevice=%p interface=%x version=%x",
             hAdapter, p->hDevice, p->Interface, p->Version);
     return S_OK;

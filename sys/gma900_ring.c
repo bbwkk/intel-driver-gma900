@@ -796,6 +796,10 @@ NTSTATUS gma900_ring_escape_io(GMA900_DEVICE *device, PVOID private_data,
         }
         st->ring_seqno = rg->seqno;
         st->user_irq_count = rg->user_irq_count;
+        st->umd_dma_rendered = device->umd_dma_rendered;
+        st->umd_dma_patched = device->umd_dma_patched;
+        st->umd_dma_submitted = device->umd_dma_submitted;
+        st->umd_dma_cmds = device->umd_dma_cmds;
         return STATUS_SUCCESS;
     }
     if (size < sizeof(gma900_ring_escape)) {

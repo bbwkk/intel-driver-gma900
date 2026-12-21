@@ -70,14 +70,34 @@ has been confirmed on the machine, not just compiled.
 - [ ] Hardware 3D pipeline and PS 2.0 (reference: Mesa `i915`, Linux i915)
 - [ ] Replace software quads with GPU commands (3D render path)
 
-## Stage 5 — Full driver (`v1.0.0`)
-- [ ] External VGA output (`ADPA`) + EDID over GMBUS
+## Stage 5 — WDDM UMD->KMD DMA pipeline (`v0.4.0`)
+- [x] **Step 1 (preview.118): end-to-end DMA command-buffer pipeline** —
+  `core/gma900_cmd.c` whitelist validator ('G9CM' header, MI_NOOP / MI_FLUSH /
+  XY_COLOR_BLT / XY_SRC_COPY_BLT only, patch-offset validation), `'G9DM'`
+  signature in `DxgkDdiRender` -> `DxgkDdiPatch` (GTT addresses) ->
+  `DxgkDdiSubmitCommand` -> PRB0 -> HWS[0x84] async fence; UMD builder
+  `umd/umd_cmd.c` + `pfnRenderCb`, HW ColorFill/Blt with shadow coherence
+  (`gpu_dirty`/`cpu_used`, CLFLUSH-free GPU frames), `d3d9_dma_test.exe`
+  (0/65536 mismatches), kill-switch `Gma900EnableUmdDma`
+- [ ] `MI_BATCH_BUFFER_START` inside PRB0 batches (nested user batches)
+- [ ] Paging BLT (hardware copy for paging operations)
+- [ ] Route the remaining software path (`Clear`/`TexBlt`, scaled blits) to
+      the BLT engine
+
+## Stage 6 — Hardware 3D pipeline, Gen3 (`v0.5.0`)
+- [ ] `3DSTATE_*` state packets (pipeline, viewpoint, depth/stencil, buffer)
+- [ ] `3DPRIMITIVE` + primitive dispatch, vertex fetch
+- [ ] PS 2.0 -> Gen3 shader microcode translation (vs/ps 2.0 subset used by DWM)
+- [ ] Hardware 3D draw path for the D3D9Ex UMD, `d3d9_test`/`d3d10l9_test` on GPU
+
+## Stage 7 — Power, external output, full driver (`v0.6.0` / `v1.0.0`)
 - [ ] S3 Sleep/Resume and DPMS
+- [ ] External VGA output (`ADPA`) + GMBUS EDID
+- [ ] Dual-pipe / dual-head (LVDS + VGA)
 - [ ] S4 hibernate, stability and long-run testing
 - [ ] Final signed package and documentation
 
 ## Ideas / backlog
-- Dual-head (LVDS + VGA) with two present paths
 - 16-bpp modes via R5G6B5
 - Gamma ramp (currently reported as unsupported)
 - Overlay / video overlay plane

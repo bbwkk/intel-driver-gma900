@@ -739,6 +739,10 @@ static int run_blt_stats(void)
            (unsigned)st.user_irq_count);
     printf("  EIR=0x%08x ESR=0x%08x\n", (unsigned)st.eir,
            (unsigned)st.esr);
+    printf("  umd_dma_rendered      : %u\n", (unsigned)st.umd_dma_rendered);
+    printf("  umd_dma_patched       : %u\n", (unsigned)st.umd_dma_patched);
+    printf("  umd_dma_submitted     : %u\n", (unsigned)st.umd_dma_submitted);
+    printf("  umd_dma_cmds          : %u\n", (unsigned)st.umd_dma_cmds);
     if (fn_close != NULL) {
         GMA900_D3DKMT_CLOSEADAPTER ca;
         memset(&ca, 0, sizeof(ca));

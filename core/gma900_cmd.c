@@ -1,0 +1,129 @@
+/*
+ * core/gma900_cmd.c - UMD -> KMD command stream whitelist validator.
+ * Platform independent (kernel driver, UMD and Linux unit tests).
+ */
+#include <stddef.h>
+#include "gma900_cmd.h"
+
+uint32_t gma900_cmd_packet_dwords(uint32_t dw0)
+{
+    switch (dw0) {
+    case GMA900_CMD_MI_NOOP:
+        return 1u;
+    case GMA900_CMD_MI_FLUSH:
+        return 1u;
+    case GMA900_CMD_XY_COLOR_BLT:
+        return 6u;
+    case GMA900_CMD_XY_SRC_COPY_BLT:
+        return 8u;
+    default:
+        return 0u; /* forbidden / unknown opcode */
+    }
+}
+
+static int gma900_cmd_pitch_ok(uint32_t pitch)
+{
+    return pitch > 0u && (pitch & 3u) == 0u && pitch <= 0xFFFFu;
+}
+
+static int gma900_cmd_rect_ok(uint32_t dw2, uint32_t dw3)
+{
+    uint32_t x1 = dw2 & 0xFFFFu;
+    uint32_t y1 = (dw2 >> 16) & 0xFFFFu;
+    uint32_t x2 = dw3 & 0xFFFFu;
+    uint32_t y2 = (dw3 >> 16) & 0xFFFFu;
+
+    return x2 > x1 && y2 > y1;
+}
+
+/* per-packet semantic checks; returns 1 if the packet is acceptable */
+static int gma900_cmd_check_packet(const uint32_t *p)
+{
+    switch (p[0]) {
+    case GMA900_CMD_MI_NOOP:
+    case GMA900_CMD_MI_FLUSH:
+        return 1;
+    case GMA900_CMD_XY_COLOR_BLT:
+        /* DW1 = (3<<24)|(0xF0<<16)|pitch, DW2/DW3 = rectangle, DW4 = dst GTT */
+        if (!gma900_cmd_pitch_ok(p[1] & 0xFFFFu)) {
+            return 0;
+        }
+        return gma900_cmd_rect_ok(p[2], p[3]);
+    case GMA900_CMD_XY_SRC_COPY_BLT:
+        /* DW1 = (3<<24)|(0xCC<<16)|dst pitch, DW2/DW3 dst rect, DW6 src pitch */
+        if (!gma900_cmd_pitch_ok(p[1] & 0xFFFFu)) {
+            return 0;
+        }
+        if (!gma900_cmd_pitch_ok(p[6] & 0xFFFFu)) {
+            return 0;
+        }
+        return gma900_cmd_rect_ok(p[2], p[3]);
+    default:
+        return 0;
+    }
+}
+
+int gma900_cmd_validate(const uint32_t *dwords, uint32_t num_dwords,
+                        uint32_t *out_cmd_count)
+{
+    uint32_t pos = 0;
+    uint32_t count = 0;
+
+    if (dwords == NULL && num_dwords != 0) {
+        return 0;
+    }
+    while (pos < num_dwords) {
+        uint32_t pkt = gma900_cmd_packet_dwords(dwords[pos]);
+        if (pkt == 0u || pos + pkt > num_dwords) {
+            return 0;
+        }
+        if (!gma900_cmd_check_packet(dwords + pos)) {
+            return 0;
+        }
+        pos += pkt;
+        count++;
+    }
+    if (out_cmd_count != NULL) {
+        *out_cmd_count = count;
+    }
+    return 1;
+}
+
+int gma900_cmd_validate_patch_offset(const uint32_t *cmd_dwords,
+                                     uint32_t num_dwords,
+                                     uint32_t rel_byte_offset)
+{
+    uint32_t pos = 0;
+
+    if (cmd_dwords == NULL && num_dwords != 0) {
+        return 0;
+    }
+    if ((rel_byte_offset & 3u) != 0u) {
+        return 0;
+    }
+    while (pos < num_dwords) {
+        uint32_t pkt = gma900_cmd_packet_dwords(cmd_dwords[pos]);
+        uint32_t pkt_byte = pos * 4u;
+
+        if (pkt == 0u || pos + pkt > num_dwords) {
+            return 0;
+        }
+        if (!gma900_cmd_check_packet(cmd_dwords + pos)) {
+            return 0;
+        }
+        if (cmd_dwords[pos] == GMA900_CMD_XY_COLOR_BLT) {
+            /* DW4 = +16 bytes is the destination GTT address */
+            if (rel_byte_offset == pkt_byte + 16u) {
+                return 1;
+            }
+        } else if (cmd_dwords[pos] == GMA900_CMD_XY_SRC_COPY_BLT) {
+            /* DW4 = +16 (dst GTT), DW7 = +28 (src GTT) */
+            if (rel_byte_offset == pkt_byte + 16u ||
+                rel_byte_offset == pkt_byte + 28u) {
+                return 1;
+            }
+        }
+        pos += pkt;
+    }
+    return 0;
+}
