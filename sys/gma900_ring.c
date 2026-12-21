@@ -55,25 +55,25 @@ uint32_t gma900_ring_free_bytes(const gma900_ring *r)
         return 0;
     }
     size = r->size;
-    head = gma900_ring_head(r);
-    if (head >= size) {
-        head %= size;
-    }
+    head = gma900_ring_head(r) & (size - 1u);
     used = (r->tail - head) & (size - 1u);
     if (used >= size) {
         return 0;
     }
-    /* keep one QWORD (8 bytes) of slack so that an odd dword packet can
-     * always be padded with MI_NOOP before the tail is published */
-    if (size - used <= 8u) {
+    /* keep GMA900_RING_GUARD_BYTES (128) of slack: the 915GM parser
+     * prefetches 64 bytes ahead of HEAD, so TAIL must never get closer than
+     * 128 bytes to HEAD */
+    if (size - used <= GMA900_RING_GUARD_BYTES) {
         return 0;
     }
-    return size - used - 8u;
+    return size - used - GMA900_RING_GUARD_BYTES;
 }
 
 int gma900_ring_begin(gma900_ring *r, uint32_t dwords)
 {
-    uint32_t need = dwords * 4u + 8u; /* + alignment slack */
+    /* + 12 DWORDs of slack: QWORD alignment and the MI_NOOP padding up to the
+     * ring wrap boundary (gma900_ring_pad_for_packet) */
+    uint32_t need = (dwords + 12u) * 4u;
 
     if (r == NULL) {
         return 0;
@@ -128,9 +128,14 @@ void gma900_ring_write_tail(gma900_ring *r)
         return;
     }
     gma900_ring_align_qword(r);
-    /* The ring memory may be write-combined; an mfence + a read-back of the
-     * tail register (posted PCI write ordering to the same device) makes the
-     * command bytes visible before the GPU sees the new tail. */
+    /* posting read of the last DWORD written into the ring buffer: forces the
+     * command bytes into memory before the tail is published, then a full
+     * fence, then PRB0_TAIL and a read-back of the tail register (posted PCI
+     * write ordering to the same device). */
+    if (r->ring != NULL && r->size != 0) {
+        (void)*(volatile uint32_t *)(r->ring +
+                ((r->tail - 4u) & (r->size - 1u)));
+    }
     __asm__ __volatile__("mfence" ::: "memory");
     r->mmio[GMA900_PRB0_TAIL >> 2] = r->tail;
     (void)r->mmio[GMA900_PRB0_TAIL >> 2];
@@ -497,7 +502,7 @@ NTSTATUS gma900_ring_init_device(GMA900_DEVICE *device)
     /* HWS: 1 page, physically contiguous, zeroed, cached (Gen3 snoops the
      * GPU writes into the HWS page) */
     r->hws = (uint8_t *)MmAllocateContiguousMemorySpecifyCache(
-        GMA900_HWS_SIZE, lowest, highest, boundary, MmCached);
+        GMA900_HWS_SIZE, lowest, highest, boundary, MmNonCached);
     if (r->hws == NULL) {
         DbgPrint("gma900: ring: HWS allocation failed\n");
         status = STATUS_INSUFFICIENT_RESOURCES;
@@ -508,7 +513,7 @@ NTSTATUS gma900_ring_init_device(GMA900_DEVICE *device)
 
     /* PRB0: 4 pages (16 KiB), physically contiguous, write-combined */
     r->ring = (uint8_t *)MmAllocateContiguousMemorySpecifyCache(
-        GMA900_RING_SIZE, lowest, highest, boundary, MmWriteCombined);
+        GMA900_RING_SIZE, lowest, highest, boundary, MmNonCached);
     if (r->ring == NULL) {
         DbgPrint("gma900: ring: PRB0 allocation failed\n");
         status = STATUS_INSUFFICIENT_RESOURCES;
@@ -956,8 +961,6 @@ NTSTATUS gma900_ring_blt_test_io(GMA900_DEVICE *device, PVOID private_data,
     uint32_t *src;
     uint32_t *exp = NULL;
     uint32_t *tmp = NULL;
-    uint32_t *cpu_a = NULL;
-    uint32_t *cpu_b = NULL;
     uint32_t x, y, i, mism, latency = 0, maxlat = 0;
     uint64_t freq, t0, t1;
     uint32_t rc = 0;
@@ -997,13 +1000,7 @@ NTSTATUS gma900_ring_blt_test_io(GMA900_DEVICE *device, PVOID private_data,
                                             GMA900_POOL_TAG);
     tmp = (uint32_t *)ExAllocatePoolWithTag(NonPagedPool, 100u * 80u * 4u,
                                             GMA900_POOL_TAG);
-    cpu_a = (uint32_t *)ExAllocatePoolWithTag(NonPagedPool,
-                                              GMA900_BLT_TEST_SIZE,
-                                              GMA900_POOL_TAG);
-    cpu_b = (uint32_t *)ExAllocatePoolWithTag(NonPagedPool,
-                                              GMA900_BLT_TEST_SIZE,
-                                              GMA900_POOL_TAG);
-    if (exp == NULL || tmp == NULL || cpu_a == NULL || cpu_b == NULL) {
+    if (exp == NULL || tmp == NULL) {
         rc = 1;
         goto out;
     }
@@ -1195,36 +1192,29 @@ NTSTATUS gma900_ring_blt_test_io(GMA900_DEVICE *device, PVOID private_data,
     io->bench_frames = 200u;
     io->bench_bytes = GMA900_BLT_TEST_SIZE;
 
-    /* HW pipelined batch: 200 copies, flush + seqno every 25 copies (a single
-     * 200-command batch with one flush at the end proved unreliable on the
-     * Gen3 2D engine in preview.114 - see docs/AGENT_MEMORY.md) */
+    /* HW batch: 10 chunks x 20 copies.  Each chunk reserves the whole chunk
+     * (20 x XY_SRC_COPY_BLT = 160 DW) + commit + wrap padding under ONE
+     * spinlock, emits the copies, writes PRB0_TAIL once via the commit. */
     t0 = blt_qpc();
-    for (i = 0; i < 200u; i++) {
-        uint32_t irql;
-        if (!blt_ring_reserve(device, 16, &irql)) {
+    for (i = 0; i < 10u; i++) {
+        uint32_t irql, commit_us = 0;
+        uint32_t j;
+        if (!blt_ring_reserve(device, 20u * 8u + 16u, &irql)) {
             rc = 1;
             goto out;
         }
-        gma900_ring_emit_xy_src_copy_blt(r, GMA900_BLT_TEST_PITCH, 0, 0,
-                                         (int32_t)GMA900_BLT_TEST_W,
-                                         (int32_t)GMA900_BLT_TEST_H, r->dst_gtt,
-                                         0, 0, GMA900_BLT_TEST_PITCH,
-                                         r->src_gtt);
-        if ((i % 25u) == 24u) {
-            uint32_t seqno = ++r->seqno;
-            gma900_ring_emit_mi_flush(r);
-            gma900_ring_emit_mi_store_data_index(r, GMA900_HWS_SEQNO_OFFSET,
-                                                 seqno);
-            gma900_ring_emit_mi_user_interrupt(r);
-            gma900_ring_write_tail(r);
-            gma900_ring_unlock(r, irql);
-            if (blt_wait_seqno(r, seqno, 10000u, &latency) != 0u) {
-                rc = 1;
-                goto out;
-            }
-        } else {
-            gma900_ring_write_tail(r);
-            gma900_ring_unlock(r, irql);
+        for (j = 0; j < 20u; j++) {
+            gma900_ring_emit_xy_src_copy_blt(
+                r, GMA900_BLT_TEST_PITCH, 0, 0,
+                (int32_t)GMA900_BLT_TEST_W, (int32_t)GMA900_BLT_TEST_H,
+                r->dst_gtt, 0, 0, GMA900_BLT_TEST_PITCH, r->src_gtt);
+        }
+        rc = blt_commit(device, irql, &commit_us);
+        if (rc != 0) {
+            goto out;
+        }
+        if (commit_us > maxlat) {
+            maxlat = commit_us;
         }
     }
     t1 = blt_qpc();
@@ -1234,7 +1224,7 @@ NTSTATUS gma900_ring_blt_test_io(GMA900_DEVICE *device, PVOID private_data,
     t0 = blt_qpc();
     for (i = 0; i < 200u; i++) {
         uint32_t irql;
-        if (!blt_ring_reserve(device, 16, &irql)) {
+        if (!blt_ring_reserve(device, 24u, &irql)) {
             rc = 1;
             goto out;
         }
@@ -1254,11 +1244,13 @@ NTSTATUS gma900_ring_blt_test_io(GMA900_DEVICE *device, PVOID private_data,
     t1 = blt_qpc();
     io->bench_hw_single_us = blt_us(t1 - t0, freq);
 
-    /* CPU memcpy of the same volume (write-back pool memory) */
+    /* CPU memcpy of the same volume: 200 x 256 KiB from src to dst */
+    blt_barrier();
     t0 = blt_qpc();
     for (i = 0; i < 200u; i++) {
-        RtlCopyMemory(cpu_b, cpu_a, GMA900_BLT_TEST_SIZE);
+        RtlCopyMemory(r->dst_buf, r->src_buf, GMA900_BLT_TEST_SIZE);
     }
+    blt_barrier();
     t1 = blt_qpc();
     io->bench_cpu_us = blt_us(t1 - t0, freq);
     io->max_latency_us = maxlat;
@@ -1269,12 +1261,6 @@ out:
     }
     if (tmp != NULL) {
         ExFreePoolWithTag(tmp, GMA900_POOL_TAG);
-    }
-    if (cpu_a != NULL) {
-        ExFreePoolWithTag(cpu_a, GMA900_POOL_TAG);
-    }
-    if (cpu_b != NULL) {
-        ExFreePoolWithTag(cpu_b, GMA900_POOL_TAG);
     }
 
     if (device->MmioBase != NULL) {

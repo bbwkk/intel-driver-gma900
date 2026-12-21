@@ -608,7 +608,9 @@ static int run_ring_test(int iterations)
         }
         total_latency += io.latency_us;
         if (nt != 0 || io.status != GMA900_RING_ESCAPE_STATUS_OK ||
-            io.head_after != io.tail_after || io.hws_after != io.seqno_after ||
+            (io.head_after & GMA900_RING_HEAD_MASK) !=
+                (io.tail_after & GMA900_RING_HEAD_MASK) ||
+            io.hws_after != io.seqno_after ||
             io.irq_after != io.irq_before + 1u || io.eir != 0u ||
             io.esr != 0u) {
             failed++;
@@ -637,7 +639,8 @@ static int run_ring_test(int iterations)
            (unsigned long)last_seqno, (long)(last_seqno - first_seqno),
            (unsigned long)first_irq, (unsigned long)last_irq,
            (long)(last_irq - first_irq), (unsigned)io.hws_after,
-           io.head_after == io.tail_after ? "yes" : "NO",
+           (io.head_after & GMA900_RING_HEAD_MASK) ==
+                   (io.tail_after & GMA900_RING_HEAD_MASK) ? "yes" : "NO",
            io.eir == 0u ? "0" : "NONZERO", io.esr == 0u ? "0" : "NONZERO",
            (unsigned long)(iterations > 0 ? total_latency / (uint32_t)iterations
                                           : 0u),
@@ -760,7 +763,9 @@ static int run_blt_test(void)
     if (io.t1_mismatch != 0u || io.t2_mismatch != 0u ||
         io.t3_down_mismatch != 0u || io.t3_up_mismatch != 0u ||
         io.t4_mismatch != 0u || io.eir != 0u || io.esr != 0u ||
-        io.ipehr != 0u || io.head != io.tail || io.status != 0u) {
+        io.ipehr != 0u ||
+        (io.head & GMA900_RING_HEAD_MASK) !=
+            (io.tail & GMA900_RING_HEAD_MASK) || io.status != 0u) {
         bad = 1;
     }
     if (fn_close != NULL) {

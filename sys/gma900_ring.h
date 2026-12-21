@@ -51,6 +51,9 @@
 #define GMA900_RING_CTL_ENABLE 1u
 /* i915: the ring head/tail registers carry a dword offset and Gen3 uses a
  * 4 KiB aligned head/tail (mask 0x001FFFFC). */
+/* The 915GM ring parser prefetches 64 bytes ahead of HEAD, so TAIL must
+ * never come closer than 128 bytes to HEAD (preview.115). */
+#define GMA900_RING_GUARD_BYTES 128u
 #define GMA900_RING_HEAD_MASK 0x001FFFFCu
 #define GMA900_RING_ADDR_MASK 0x001FFFFCu
 #define GMA900_HWS_SIZE 4096u

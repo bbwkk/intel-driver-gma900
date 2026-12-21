@@ -162,21 +162,28 @@ TEST_CASE(test_ring_free_space)
 {
     gma900_ring *r = test_ring_setup();
 
-    /* empty ring: full size minus the QWORD slack */
+    /* empty ring: full size minus the 128-byte prefetch guard */
     g_mmio[GMA900_PRB0_HEAD >> 2] = 0;
     r->tail = 0;
-    CHECK_EQ_U32(gma900_ring_free_bytes(r), GMA900_RING_SIZE - 8u);
-    CHECK(gma900_ring_begin(r, 8u));
+    CHECK_EQ_U32(gma900_ring_free_bytes(r),
+                 GMA900_RING_SIZE - GMA900_RING_GUARD_BYTES);
+    CHECK_EQ_U32(GMA900_RING_GUARD_BYTES, 128u);
+    /* begin() reserves (dwords + 12) * 4 bytes (alignment + wrap padding) */
+    CHECK(gma900_ring_begin(r, 8u));  /* 80 bytes <= 16256 */
+    CHECK(gma900_ring_begin(r, (GMA900_RING_SIZE - 128u) / 4u - 12u));
+    CHECK(!gma900_ring_begin(r, (GMA900_RING_SIZE - 128u) / 4u - 11u));
     CHECK(!gma900_ring_begin(r, (GMA900_RING_SIZE / 4u)));
 
     /* 1 KiB used */
     r->tail = 1024u;
-    CHECK_EQ_U32(gma900_ring_free_bytes(r), GMA900_RING_SIZE - 1024u - 8u);
+    CHECK_EQ_U32(gma900_ring_free_bytes(r),
+                 GMA900_RING_SIZE - 1024u - 128u);
 
     /* wrapped: head=8192, tail=0 -> 8 KiB used */
     g_mmio[GMA900_PRB0_HEAD >> 2] = 8192u;
     r->tail = 0;
-    CHECK_EQ_U32(gma900_ring_free_bytes(r), GMA900_RING_SIZE - 8192u - 8u);
+    CHECK_EQ_U32(gma900_ring_free_bytes(r),
+                 GMA900_RING_SIZE - 8192u - 128u);
 
     /* almost full: head=tail+4 -> only 4 bytes free -> 0 usable */
     g_mmio[GMA900_PRB0_HEAD >> 2] = 12u;
@@ -186,7 +193,8 @@ TEST_CASE(test_ring_free_space)
     /* head register carries garbage above the dword-offset mask */
     g_mmio[GMA900_PRB0_HEAD >> 2] = 0xFFF00000u | 1024u;
     r->tail = 2048u;
-    CHECK_EQ_U32(gma900_ring_free_bytes(r), GMA900_RING_SIZE - 1024u - 8u);
+    CHECK_EQ_U32(gma900_ring_free_bytes(r),
+                 GMA900_RING_SIZE - 1024u - 128u);
 }
 
 TEST_CASE(test_ring_mi_commands)
@@ -348,6 +356,68 @@ TEST_CASE(test_ring_no_split_at_wrap)
     CHECK_EQ_U32(((uint32_t *)g_ring)[(GMA900_RING_SIZE / 4u) - 8u],
                  0x54F00006u);
     CHECK_EQ_U32(r->tail, 0u);
+}
+
+/* A 20 x XY_SRC_COPY_BLT chunk (160 DWORDs) + commit packet that crosses the
+ * 0x4000 boundary: no packet may be split by the wrap, the tail is always
+ * QWORD aligned and wraps increments exactly once. */
+TEST_CASE(test_ring_chunk20_wrap)
+{
+    gma900_ring *r = test_ring_setup();
+    uint32_t *ring32 = (uint32_t *)g_ring;
+    uint32_t j, wraps0, i;
+
+    r->started = 1;
+    /* start 200 bytes before the end: 20 copies = 640 bytes -> one wrap */
+    r->tail = GMA900_RING_SIZE - 200u;
+    g_mmio[GMA900_PRB0_HEAD >> 2] = 0;
+    wraps0 = r->wrap_count;
+
+    for (j = 0; j < 20u; j++) {
+        gma900_ring_emit_xy_src_copy_blt(r, 1024u, (int32_t)j, 0,
+                                         (int32_t)j + 4, 4, 0x0FFBC000u, 0, 0,
+                                         1024u, 0x0FF7C000u);
+        CHECK_EQ_U32(r->tail & 7u, 0u);
+    }
+    gma900_ring_emit_mi_flush(r);
+    gma900_ring_emit_mi_store_data_index(r, GMA900_HWS_SEQNO_OFFSET, 1u);
+    gma900_ring_emit_mi_user_interrupt(r);
+    gma900_ring_write_tail(r);
+
+    CHECK_EQ_U32(r->wrap_count - wraps0, 1u);
+    CHECK_EQ_U32(r->tail & 7u, 0u);
+    CHECK_EQ_U32(g_mmio[GMA900_PRB0_TAIL >> 2], r->tail);
+
+    /* every command header must be intact: walk 32-byte packets from the
+     * start of the ring to the wrap boundary and check the opcode */
+    for (i = 0; i < (GMA900_RING_SIZE / 4u) - 8u; i++) {
+        uint32_t v = ring32[i];
+        if ((v & 0xFF000000u) == 0x54000000u) {
+            /* XY_SRC_COPY header: the next 7 DWORDs are the packet */
+            CHECK((v & 0x00FFFFFFu) == 0x00F00006u ||
+                  (v & 0x00FFFFFFu) == 0x00C00006u);
+        }
+    }
+    /* the 20 copies never straddled: their headers sit at 8-dword steps */
+    {
+        uint32_t start = (GMA900_RING_SIZE - 200u) / 4u;
+        uint32_t pos = start;
+        uint32_t seen = 0;
+        for (j = 0; j < 20u; j++) {
+            if (pos + 8u > (GMA900_RING_SIZE / 4u)) {
+                /* padded to the boundary then continued at offset 0 */
+                while (pos < (GMA900_RING_SIZE / 4u)) {
+                    CHECK_EQ_U32(ring32[pos], GMA900_MI_NOOP);
+                    pos++;
+                }
+                pos = 0;
+            }
+            CHECK_EQ_U32(ring32[pos] & 0x00FFFFFFu, 0x00F00006u);
+            seen++;
+            pos += 8u;
+        }
+        CHECK_EQ_U32(seen, 20u);
+    }
 }
 
 TEST_CASE(test_ring_start_stop)

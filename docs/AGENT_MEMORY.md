@@ -1,3 +1,29 @@
+- **preview.115 (Stage 4, step 2 fix — 4 причины зависания кольца)**:
+  1) HWS и PRB0 переведены с MmCached/MmWriteCombined на **MmNonCached**
+  (HWS читался из L1 — устаревший seqno; WC-запись PRB0_TAIL обгоняла
+  запись команд).  2) `gma900_ring_write_tail`: posting-чтение последнего
+  DWORD из буфера кольца + `mfence` + запись PRB0_TAIL + read-back;
+  `GMA900_RING_GUARD_BYTES=128` (prefetch 64 байта) в free_bytes;
+  `begin()` требует `(dwords+12)*4`; head маскируется `& (size-1)`.
+  3) Бенчмарк переписан: batch = 10 чанков × 20 XY_SRC_COPY_BLT с ОДНИМ
+  reserve(20*8+16) и ОДНИМ write_tail через commit на чанк; single —
+  reserve(24) + emit + commit на копию; CPU memcpy — 200×262144 байт
+  src→dst (WC).  4) diag: сравнение HEAD маскируется `& 0x001FFFFC`
+  (раньше raw HEAD с битом 0x200000 давал ложные failed в --test-ring).
+  **Результат на железе: `--test-ring 1000`: iterations=1000 failed=0,
+  seqno 656→1656 (+1000), irq +1000, hws=1656, head==tail=yes, EIR=0, ESR=0,
+  latency avg=1 мкс max=1 мкс.  `--test-blt` ×3 подряд: PASS (status=0,
+  t1..t4 0/65536, IPEHR=0, EIR=0, ESR=0, INSTDONE=0x03ffffc0); бенчмарк
+  1-й прогон: HW BLT batch 39 557 мкс (197.78 мкс/кадр, 1325 МБ/с),
+  HW BLT single 45 504 мкс (227.52 мкс/кадр, 1152 МБ/с), CPU memcpy
+  294 978 мкс (1474.89 мкс/кадр, 178 МБ/с), max commit latency 687 мкс;
+  run2: 1303/1230/172 МБ/с; run3: 850/1303/198 МБ/с; seqno до 655, wraps 2
+  (total 6).**  Aero enabled=1, d3d9_test done 10 presents, d3d10l9
+  FeatureLevel=0x9100; debug off.  Артефакты: general/l115/{blttest_115.txt,
+  blttest_115_run2.txt, blttest_115_run3.txt, ringtest_wrap_115.txt,
+  aero_115.png, d3d9_test_115.txt, d3d10l9_test_115.txt, gma900.sys,
+  gma900-diag.exe}.  VERSION=0.3.0-preview.115, INF 12/19/2026,8.15.3.115;
+  юнит-тесты 567 assertions (добавлен test_ring_chunk20_wrap).
 - **preview.114 (Stage 4, step 2 — 2D BLT XY_COLOR_BLT / XY_SRC_COPY_BLT)**:
   добавлен `docs/reference/i915_reg_dma_blt.h` (verbatim выдержка
   i915_reg.h v3.11: MI_*, XY_*_BLT, IIR-биты, PRB0/HWS).  Кодирование
