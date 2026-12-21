@@ -57,13 +57,16 @@ has been confirmed on the machine, not just compiled.
       `gma900-diag.exe --test-ring [N]`. Verified on hardware: 100/100
       iterations, seqno +100, user IRQ +100, HEAD == TAIL, EIR = ESR = 0,
       latency 1 us. Display path still on the v0.2.0 software renderer.
-- [ ] Write commands through the ring from the miniport (paging / present /
-      DMA fences)
-- [ ] Hardware 2D BLT engine (`XY_SRC_COPY_BLT`, `XY_COLOR_BLT`) verified on
-      hardware (register-level 2D mode: pitch/rop/depth, base addresses in
-      the GTT aperture)
-- [ ] Route software `Clear`/`ColorFill`/`Blt`/`TexBlt` to the BLT engine
-      (UMD -> KMD ring submission, fence completion via `MI_USER_INTERRUPT`)
+- [x] **Step 2 (v0.3.0): Hardware 2D BLT engine (`XY_SRC_COPY_BLT`,
+      `XY_COLOR_BLT`) verified on hardware** - 1:1 `ColorFill`/`Blt` in
+      `DxgkDdiPresent`, chunks of 24 sub-rects, `CLFLUSH` for cached GDI
+      sources; `--test-blt` 0/65536 mismatches, ~1.3 GB/s vs ~185 MB/s CPU
+- [x] **Step 3 (v0.3.0): Write commands through the ring from the miniport** -
+      hardware 2D BLT from the WDDM present path; async WDDM fences via
+      `HWS[0x84]` + `MI_USER_INTERRUPT` -> `DXGK_INTERRUPT_DMA_COMPLETED`;
+      TDR ring reset in `DxgkDdiResetFromTimeout`/`RestartFromTimeout`
+- [ ] Route the remaining software path (`Clear`/`TexBlt`, scaled blits) to
+      the BLT engine (UMD -> KMD command submission)
 - [ ] Hardware 3D pipeline and PS 2.0 (reference: Mesa `i915`, Linux i915)
 - [ ] Replace software quads with GPU commands (3D render path)
 

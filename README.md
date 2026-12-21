@@ -15,7 +15,7 @@
 [![Windows 7 x86](https://img.shields.io/badge/Windows%207-x86-0078d4?style=flat-square)](#supported-hardware)
 [![WDDM 1.1](https://img.shields.io/badge/WDDM-1.1-2b6cb0?style=flat-square)](#architecture)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue?style=flat-square)](LICENSE)
-[![Release](https://img.shields.io/badge/release-v0.2.0-informational?style=flat-square)](https://github.com/bbwkk/intel-driver-gma900/releases)
+[![Release](https://img.shields.io/badge/release-v0.3.0-informational?style=flat-square)](https://github.com/bbwkk/intel-driver-gma900/releases/tag/v0.3.0)
 
 </div>
 
@@ -51,8 +51,21 @@ truth for both the code and the INF (the INF linter cross-checks it).
 transparent frame and taskbar) rendered by the gma900 software 2D pipeline on
 an Acer Aspire 1640 (Windows 7 x86).*
 
-## What works in v0.2.0
+## What works in v0.3.0
 
+- **Hardware command processor** — 16 KiB `PRB0` command ring (MmNonCached)
+  and Hardware Status Page, `MI_USER_INTERRUPT` interrupts, ring wrap-around
+  protection, TDR reset recovery. Verified on hardware: 1000/1000 self-test
+  iterations, `EIR = ESR = 0`.
+- **Hardware 2D BLT engine** — `XY_COLOR_BLT` / `XY_SRC_COPY_BLT` connected
+  to the WDDM `Present` path (`ColorFill` / `Blt` 1:1) with `CLFLUSH` for
+  cached GDI sources and chunked ring submissions: **~1.3 GB/s** (50 MiB in
+  ~40 ms) against ~185 MB/s for the CPU `memcpy` — about **7× faster**.
+- **Asynchronous WDDM fences** — `HWS[0x84]` + `MI_USER_INTERRUPT` →
+  `DXGK_INTERRUPT_DMA_COMPLETED` from the ISR, wrap-safe monotone fence
+  tracking on DIRQL.
+- **Windows 7 Aero Glass** (DWM) continues to work live: composition,
+  8-tap blur, shadows, transparent frames/taskbar.
 - **Native 1280×800 LVDS display** on the 915GM panel, 32 bpp, hardware
   cursor 64×64 ARGB, and scaled modes 1024×768 / 800×600 via the panel fitter
   (PFIT). The display path is 1:1 pixel mapping at the native mode.
@@ -89,30 +102,40 @@ an Acer Aspire 1640 (Windows 7 x86).*
 - The project is licensed under **Apache License 2.0** (see `LICENSE` and
   `NOTICE`).
 
-### Stage 4 in progress: PRB0 command ring (preview.113)
+### Stage 4 — Hardware `PRB0` ring + 2D BLT engine + async WDDM fences (v0.3.0)
 
-- `sys/gma900_ring.c/.h`: Primary Ring Buffer **PRB0** (4 pages = 16 KiB in a
-  GTT slot at the top of the aperture, `0x0FFFC000`, WDDM aperture reduced by
-  16 KiB), **Hardware Status Page** (seqno at HWS dword `0x20` = byte `0x80`,
-  `HWS_PGA`), QWORD-aligned tail, `MI_FLUSH` / `MI_STORE_DATA_INDEX` /
-  `MI_USER_INTERRUPT` / `XY_COLOR_BLT` / `XY_SRC_COPY_BLT` encoders.
-- 100 ms ring self-test at `StartDevice` (automatic disable on timeout —
-  the desktop is never at risk), 50 ms drain + `PRB0_CTL = 0` on stop,
-  `Gma900EnableRing` service-key kill-switch (default 1).
-- `I915_USER_INTERRUPT` (IIR bit 1) handled in `DxgkDdiInterruptRoutine`
-  next to the VSync path (W1C, `user_irq_count`, HWS seqno, DPC).
-- `gma900-diag.exe --test-ring [N]` runs the self-test via `D3DKMTEscape`
-  and prints HEAD/TAIL, seqno, HWS, IIR/IMR/IER, IPEHR, INSTDONE, ESR/EIR
-  and latency.
-- Verified on hardware: 100/100 iterations, seqno +100, user IRQ +100,
-  `HEAD == TAIL`, `EIR = ESR = 0`, latency 1 us; Aero still runs on the
-  v0.2.0 software 2D path.
-- Next: the hardware 2D BLT engine and GPU command submission.
+- `sys/gma900_ring.c/.h`: Primary Ring Buffer **PRB0** (4 pages = 16 KiB
+  `MmNonCached` in the GTT at `0x0FFFC000`, WDDM aperture reduced by 528 KiB
+  for ring + BLT scratch surfaces), **Hardware Status Page** (`MmNonCached`,
+  `HWS_PGA`; seqno at HWS byte `0x80`, WDDM fence at `0x84`), QWORD-aligned
+  tail, posting read-back + `mfence`, 128-byte guard and wrap-boundary
+  `MI_NOOP` padding (multi-DWORD packets never straddle the wrap).
+- Ring self-test at `StartDevice`, TDR recovery in `DxgkDdiResetFromTimeout`
+  / `DxgkDdiRestartFromTimeout`; `I915_USER_INTERRUPT` in the ISR/DPC path.
+- Hardware 2D BLT: `XY_COLOR_BLT` (PATCOPY) / `XY_SRC_COPY_BLT` (GXCOPY)
+  1:1, chunked by 24 sub-rectangles, `MI_FLUSH` per chunk, `CLFLUSH` for
+  cached GDI/shadow sources, BLT+Flip ordering (wait before `DSPxADDR`).
+- Async WDDM fences: `MI_STORE_DATA_INDEX(0x84, fence)` + `MI_USER_INTERRUPT`
+  → ISR `DXGK_INTERRUPT_DMA_COMPLETED`; wrap-safe monotone comparisons on
+  DIRQL; synchronous completion on DIRQL via `DxgkCbSynchronizeExecution`.
+- Diagnostics: `gma900-diag.exe --test-ring [N]`, `--test-blt` (5 pixel
+  checks + benchmark), `--blt-stats` (counters, fences, HEAD/TAIL, EIR/ESR).
+- Registry kill-switches (service key `gma900`, default `1`):
+  `Gma900EnableRing`, `Gma900EnableHwBlt`, `Gma900AsyncFence`.
+- Verified on hardware (Acer Aspire 1640, Windows 7 x86): `--test-ring 1000`
+  `failed=0`, `--test-blt` `PASS` (`0/65536` on t1..t4, HW BLT ~1.3 GB/s vs
+  CPU ~185 MB/s), `--blt-stats` in Basic and Aero: 591-719 HW copy rects,
+  0 fallbacks, `wddm_async_submitted == wddm_async_completed_irq`,
+  `ring_reset_count = 0`, `EIR = ESR = 0`; Aero on, `d3d9`/`d3d10l9` green.
+- Next: hardware 3D pipeline (PS 2.0), UMD → KMD command submission for
+  `Clear`/`TexBlt`, external VGA/EDID, S3.
 
-### Known limitations (v0.2.0)
+### Known limitations (v0.3.0)
 
-- The 2D pipeline is a **CPU software rasterizer** — no hardware 2D/3D engine
-  (Ring Buffer `PRB0`, `XY_SRC_COPY_BLT`, PS pipeline) yet and no OpenGL.
+- 3D shaders and the Aero Glass blur still run on the **CPU software
+  rasterizer** in `gma900umd.dll`; there is no hardware 3D pipeline or
+  OpenGL yet. `Clear`/`TexBlt` and scaled blits are still software; the
+  hardware 2D BLT covers `ColorFill`/`Blt` 1:1 presents.
 - No S3/S4 sleep-resume, no DPMS.
 - **External VGA output / EDID** are not driven (the VGA child is reported but
   not enabled); only the internal LVDS panel is active.
@@ -199,7 +222,7 @@ skips `gma900umd.dll` with a warning.
 
 - [ROADMAP.md](ROADMAP.md) — stages up to v1.0.0
 - [CHANGELOG.md](CHANGELOG.md) — release history
-- [CHANGELOG.md](CHANGELOG.md) — v0.2.0 release notes
+- [CHANGELOG.md](CHANGELOG.md) — v0.3.0 release notes
 - [docs/RELEASE_v0.1.0.md](docs/RELEASE_v0.1.0.md) — v0.1.0 release notes
 - [docs/INSTALL.txt](docs/INSTALL.txt) — installation details
 - [docs/WDDM_ABI.md](docs/WDDM_ABI.md) — WDDM 1.1 ABI notes

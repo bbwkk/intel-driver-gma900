@@ -1,3 +1,32 @@
+- **v0.3.0 (релиз, 2026-12-21): Stage 4 завершён — Hardware PRB0 ring + 2D BLT
+  engine + Async WDDM Fences.**  VERSION=0.3.0, INF `DriverVer =
+  12/21/2026,8.15.3.0`, VERSIONINFO KMD/UMD 8.15.3.0, diag 0.3.0.0 (иконка
+  bbwk.ico вшита: RT_ICON(3)+RT_GROUP_ICON(14)).  `build_and_test.sh`:
+  822 assertions (ASan/UBSan) 0 failures, PE import policy OK, INF lint OK.
+  `package_release.sh`: `dist/gma900-wddm-v0.3.0-win7-x86.zip` (267 984 Б,
+  SHA256 `6be1aa14df4eb221a4dfa681fbf5d06c1ac03294cd0ac0d87f0e6feab8ff9dd7`),
+  `dist/SHA256SUMS` (первая строка `# sha256 of the v0.3.0 release package
+  files`); состав 11 файлов: gma900.sys, gma900umd.dll, gma900.inf,
+  gma900-diag.exe, install.bat, uninstall.bat, enable_aero.cmd,
+  disable_aero.cmd, INSTALL.txt, LICENSE, NOTICE.  Документация: CHANGELOG
+  `## [0.3.0] - 2026-12-21`, README v0.3.0 (What works / Stage 4 / Known
+  limitations / badge), docs/INSTALL.txt (флаги diag + kill-switch'и),
+  ROADMAP Stage 4 Steps 2-3 done.  **Контрольный прогон финальных бинарников
+  из zip (Acer Aspire 1640, Win7 x86, Aero):** `--test-ring 100`:
+  failed=0, seqno 2→102 (+100), irq +100, hws=102, head==tail=yes, EIR=ESR=0,
+  latency 1 мкс; `--test-blt`: PASS, t1..t4 0/65536, HW BLT batch
+  1345.0 МБ/с (194.91 мкс/кадр), single 1097.7 МБ/с, CPU 184.1 МБ/с,
+  IPEHR=0, EIR=ESR=0 (первый прогон сразу после загрузки дал 366/538 МБ/с —
+  система ещё грузилась, второй чистый); d3d9_test: done 10 presents;
+  d3d10l9_test: FeatureLevel=0x9100; `--blt-stats`: ring_ready=1,
+  hw_blt_copy_rects=476, clflush=476, hw_blt_fallbacks=0,
+  async_submitted=454 == async_completed_irq=454, sync=20,
+  ring_reset_count=0, wddm_hw_in_flight=0, HEAD=TAIL=0x01000818, EIR=ESR=0;
+  `DwmIsCompositionEnabled=1`; aero_v030.png (PNG, 1 077 402 Б);
+  Gma900DebugTrace=0, gma900umd.debug отсутствует.  Артефакты:
+  general/v0.3.0/{ringtest_v030.txt, blttest_v030.txt, d3d9_v030.txt,
+  d3d10l9_v030.txt, blt_stats_v030.txt, aero_v030.png,
+  gma900-wddm-v0.3.0-win7-x86.zip, SHA256SUMS, pkg/}.
 - **preview.117 (Stage 4, step 3 fix — причина 0x119):** найдено, что в preview.116
   ISR сравнивал `done_fence != wddm_last_notified_fence`: после async-фенса
   0x241 фенсы 0x242/0x243 закрылись синхронно (last_notified=0x243), HWS[0x84]

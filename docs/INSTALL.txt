@@ -48,10 +48,23 @@ Debug logging
 - KMD trace: set DWORD Gma900DebugTrace = 1 under
   HKLM\SYSTEM\CurrentControlSet\Services\gma900; the driver then dumps
   Gma900Trace / Gma900Milestones / Gma900Sticky / Gma900Regs there.
-- Ring diagnostics (preview.113+): `gma900-diag.exe --test-ring 100` runs the
-  PRB0 self-test through D3DKMTEscape and prints HEAD/TAIL, seqno, HWS,
-  IIR/IMR/IER, IPEHR, INSTDONE, ESR/EIR and latency.  DWORD
-  Gma900EnableRing = 0 disables the ring completely (default 1).
+- Ring / 2D BLT diagnostics (v0.3.0):
+    gma900-diag.exe --test-ring 100   PRB0 self-test through D3DKMTEscape:
+                                      HEAD/TAIL, seqno, HWS, IIR/IMR/IER,
+                                      IPEHR, INSTDONE, ESR/EIR, latency
+    gma900-diag.exe --test-blt        5 checks + benchmark: XY_COLOR_BLT
+                                      fill, XY_SRC_COPY_BLT pattern, overlap
+                                      both ways, 1000-command wrap-around,
+                                      200 x 256x256 (50 MiB) HW vs CPU
+                                      (expect ~1.3 GB/s HW, ~185 MB/s CPU)
+    gma900-diag.exe --blt-stats       HW BLT counters, WDDM fence state,
+                                      HEAD/TAIL, EIR/ESR
+- Service-key kill-switches under HKLM\SYSTEM\CurrentControlSet\Services\gma900
+  (all DWORD, default 1; set 0 to disable the layer, reboot required):
+    Gma900EnableRing   = 0  do not touch PRB0/HWS/interrupt registers
+    Gma900EnableHwBlt  = 0  use the classic CPU 2D path (no HW BLT)
+    Gma900AsyncFence   = 0  synchronous WDDM fences (no async HWS[0x84] path)
+  Gma900DebugTrace = 1 (default 0) enables the kernel trace markers.
 
 Uninstall
 ---------

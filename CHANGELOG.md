@@ -3,57 +3,81 @@
 All notable changes to this project are documented here.
 Versions follow [Semantic Versioning](https://semver.org/).
 
-## [0.3.0] - 2026-12-19 (preview.113)
+## [0.3.0] - 2026-12-21
 
-Stage 4, step 1: the hardware command processor is alive — `PRB0` ring,
-Hardware Status Page and the `MI_USER_INTERRUPT` interrupt path. The display
-and Aero paths still run on the proven v0.2.0 software 2D renderer.
+Stage 4 complete: the **hardware command processor** (PRB0 ring + Hardware
+Status Page + interrupts), the **hardware 2D BLT engine** (`XY_COLOR_BLT` /
+`XY_SRC_COPY_BLT` wired into the WDDM present path) and **asynchronous WDDM
+fences** (HWS[0x84] -> `MI_USER_INTERRUPT` -> `DXGK_INTERRUPT_DMA_COMPLETED`)
+work live on the Acer Aspire 1640 under Windows 7 x86, in Basic and Aero.
 
 ### Added
-- **`sys/gma900_ring.c/.h`** — portable ring module (also compiled on Linux
-  for the unit tests): PRB0 ring (4 pages = 16 KiB, write-combined, QWORD
-  aligned tail with `MI_NOOP` padding, `mfence` + posting read-back before
-  `PRB0_TAIL`), Hardware Status Page (1 page, cached, seqno at HWS dword
-  0x20 = byte 0x80, `HWS_PGA`), GTT slot reserved at the top of the aperture
-  (GPU address `0x0FFFC000`; the WDDM aperture is reduced by 16 KiB so no
-  WDDM allocation can alias the ring). `MI_NOOP`, `MI_FLUSH`,
-  `MI_USER_INTERRUPT`, `MI_STORE_DATA_INDEX`, `XY_COLOR_BLT`,
-  `XY_SRC_COPY_BLT` encoders.
-- **Ring bring-up in `DxgkDdiStartDevice`**: allocate, start (`PRB0_CTL =
-  0x3001`), 100 ms self-test (`MI_FLUSH` + `MI_STORE_DATA_INDEX` +
-  `MI_USER_INTERRUPT`), automatic disable on timeout — `StartDevice` always
-  returns `STATUS_SUCCESS`; teardown (50 ms drain + `PRB0_CTL = 0`) in
-  `DxgkDdiStopDevice`. `Gma900EnableRing` service-key kill-switch (default
-  1; 0 leaves the ring registers untouched).
-- **ISR**: `I915_USER_INTERRUPT` (IIR bit 1, `0x2`) handled next to the
-  VSync path — IIR W1C, `user_irq_count++`, `completed_seqno` from HWS,
-  `DxgkCbQueueDpc`; `IER`/`IMR` only touch bit 1.
-- **Escape + diagnostic**: `DxgkDdiEscape` (private `gma900_ring_escape`
-  protocol) and `gma900-diag.exe --test-ring [N]` (HEAD/TAIL, seqno, HWS,
-  IIR/IMR/IER, IPEHR, INSTDONE, ESR/EIR, latency, ISR counters).
-- **`tests/test_ring.c`** — ring wrap-around, QWORD alignment, free space,
-  MI/XY packet encoding, start/stop sequencing, self-test (ok/timeout), ISR
-  seqno latch (467 assertions total under ASan/UBSan).
-- Import `MmAllocateContiguousMemorySpecifyCache` (kernel, x86/x64).
+- **Hardware Command Ring (`PRB0`) & `HWS`:**
+  - 16 KiB `MmNonCached` Primary Ring Buffer in a GTT slot at the top of the
+    aperture (GPU address `0x0FFFC000`; the WDDM aperture is reduced by the
+    ring + 2x256 KiB BLT scratch surfaces = 528 KiB so no allocation can
+    alias them) and a `MmNonCached` Hardware Status Page (`HWS_PGA`);
+  - `MI_NOOP` / `MI_FLUSH` / `MI_STORE_DATA_INDEX` / `MI_USER_INTERRUPT`
+    encoders, QWORD-aligned tail, posting read-back of the last ring DWORD +
+    `mfence` before `PRB0_TAIL`;
+  - `MI_USER_INTERRUPT` (`0x01000000`) handled in the ISR/DPC path
+    (`IIR` bit 1, W1C, `user_irq_count`, `DxgkCbQueueDpc`);
+  - 128-byte guard between `HEAD` and `TAIL` (the 915GM parser prefetches 64
+    bytes) and wrap-boundary protection: multi-DWORD packets never straddle
+    the 16 KiB wrap (the tail is padded with `MI_NOOP` to the boundary);
+  - `DxgkDdiEscape` protocol + `gma900-diag.exe --test-ring [N]`.
+- **Hardware 2D BLT Engine:**
+  - `XY_COLOR_BLT` (PATCOPY) and `XY_SRC_COPY_BLT` (GXCOPY) 1:1 blits wired
+    into `DxgkDdiPresent` (`ColorFill` / `Blt`), chunked by 24 sub-rectangles
+    per ring reservation, `MI_FLUSH` at the end of the last chunk, CPU
+    fallback counted in `hw_blt_fallbacks`;
+  - `CLFLUSH` (via `__get_cpuid`, 64-byte line) for cached GDI/shadow source
+    surfaces; same-surface copies keep the Y-band sub-rectangle ordering;
+  - BLT + Flip in one packet waits for the BLT to land before `DSPxADDR`
+    (pure Flip waits for nothing).
+- **Async WDDM Fences & TDR Recovery:**
+  - real asynchronous fences through a dedicated HWS DWORD slot `HWS[0x84]`
+    (`MI_STORE_DATA_INDEX`), completion reported from the ISR as
+    `DXGK_INTERRUPT_DMA_COMPLETED`;
+  - wrap-safe monotone fence logic on `DIRQL` (`gma900_fence_gt/ge`,
+    `gma900_wddm_fence_can_notify`) - a stale HWS value is never re-reported
+    (fixes the `0x119` VIDEO_SCHEDULER_INTERNAL_ERROR found in preview.116);
+  - hardware ring reset in `DxgkDdiResetFromTimeout` / checked in
+    `DxgkDdiRestartFromTimeout` (`PRB0_CTL = 0`, wipe, restart, self-test).
+- **Diagnostics & Benchmarks (`gma900-diag.exe`):**
+  - `--test-ring [N]` (1000 iterations: `failed=0`, `HEAD == TAIL`,
+    `EIR = ESR = 0`, latency 1 us);
+  - `--test-blt` - 5 checks: `XY_COLOR_BLT` fill + sub-rect, `XY_SRC_COPY_BLT`
+    pattern, overlapping dst->dst both directions, 1000-command wrap-around,
+    benchmark (200 x 256x256x32 = 50 MiB): **~1300 MB/s hardware BLT**
+    vs **~180-195 MB/s CPU `memcpy`** (~7x) - all pixel checks 0/65536;
+  - `--blt-stats` - HW BLT counters, fence state, `HEAD/TAIL`, `EIR/ESR`.
+- **Registry Kill-Switches** (service key `HKLM\SYSTEM\CurrentControlSet\Services\gma900`,
+  all default `1`; `0` rolls back the corresponding layer):
+  `Gma900EnableRing`, `Gma900EnableHwBlt`, `Gma900AsyncFence`.
+- Unit tests: 822 assertions under ASan/UBSan (ring wrap/no-split, chunked
+  sub-rects, WDDM fence slot, reset recovery, the 0x119 fence vector).
 
 ### Verified on hardware (Acer Aspire 1640, Windows 7 x86)
-- `gma900-diag.exe --test-ring 100`: `failed=0`, seqno 2 -> 102 (+100),
-  user IRQ +100, `HEAD == TAIL`, `EIR = ESR = 0`, `INSTDONE = 0x03ffffc0`,
-  latency 1 us.
-- Aero still active (`DwmIsCompositionEnabled = 1`), `d3d9_test` and
-  `d3d10l9_test` (FL 9_1) green with the ring running.
-
-### Notes
-- `MI_USER_INTERRUPT` is `MI_INSTR(0x02, 0) = 0x01000000` and `MI_FLUSH` is
-  `MI_INSTR(0x04, 0) = 0x02000000` (i915_reg.h v3.11, lines 187-194); the
-  first draft used `0x02000000` / `0x04000000`, which never raised the user
-  interrupt (`IIR` bit 1 stayed 0).
+- `--test-ring 1000`: `failed=0`, seqno +1000, user IRQ +1000, `HEAD == TAIL`,
+  `EIR = ESR = 0`;
+- `--test-blt`: `result: PASS`, t1..t4 `0 / 65536` pixels, HW BLT batch
+  ~1300 MB/s (196-202 us per 256x256 frame, ~1333 MB/s peak), CPU memcpy
+  ~180-195 MB/s, max commit latency ~0.7 ms;
+- HW BLT is exercised by the real WDDM path: 591-719 copy rectangles per
+  session, 0 fallbacks, `wddm_async_submitted == wddm_async_completed_irq`,
+  `ring_reset_count = 0`, `EIR = ESR = 0` (Basic and Aero, including a
+  parallel stress: ring/BLT test + window drag + d3d9 x3);
+- `DwmIsCompositionEnabled = 1`, `d3d9_test` (`done 20 presents`),
+  `d3d10l9_test` (`FeatureLevel=0x9100`).
 
 ### Known limitations
-- The ring is exercised by the self-test and the escape only; rendering/
-  Aero still uses the v0.2.0 software 2D path.
-- `XY_COLOR_BLT` / `XY_SRC_COPY_BLT` are encoded and unit-tested but not
-  executed on the hardware yet (Stage 4, next step).
+- 3D shaders and the Aero Glass blur still run on the CPU rasterizer in
+  `gma900umd.dll`; there is no hardware 3D pipeline / OpenGL yet.
+- External VGA output / EDID, S3 sleep-resume and DPMS are not implemented.
+- The hardware 2D BLT is used for `ColorFill`/`Blt` 1:1 presents; scaled
+  blits, `TexBlt` and `Clear` remain on the software path (covered by the
+  `hw_blt_fallbacks` counter).
 
 ## [0.2.0] - 2026-12-19
 
