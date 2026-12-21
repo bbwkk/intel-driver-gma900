@@ -53,7 +53,7 @@ Provider    = %ProviderString%
 ; Windows requires a four-part version here; the project version is 0.1.0
 ; (SemVer, see VERSION), first public release.
 ; inf/inf_lint.py enforces the match.
-DriverVer   = 12/21/2026,8.15.4.119
+DriverVer   = 12/21/2026,8.15.4.120
 ; The catalogue is produced by the signing step.  An INF that names a missing
 ; .cat makes driver package validation fail, so it stays commented out for the
 ; unsigned release package (install it via Device Manager "Have Disk").

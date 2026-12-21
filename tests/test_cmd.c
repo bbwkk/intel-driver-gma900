@@ -357,3 +357,76 @@ TEST_CASE(test_paging_fill_split)
     CHECK_EQ_U32(n, 1u);
     CHECK_EQ_U32(rows[0], 4096u);
 }
+
+
+/* preview.120: STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER capacity decision
+ * (DmaSize, private-data size, patch-list out capacity) and the 'G9CM'
+ * header fallback detection inside the DMA buffer. */
+TEST_CASE(test_cmd_render_insufficient_dma_buffer)
+{
+    /* G9CM command buffer: 16-byte header + 24-byte XY_COLOR_BLT = 40 bytes */
+    CHECK_EQ_U32(gma900_cmd_render_fits(40u, 4096u,
+                                        (uint32_t)sizeof(gma900_dma_priv), 1u, 1u),
+                 1u);
+    /* DmaSize smaller than CommandLength */
+    CHECK_EQ_U32(gma900_cmd_render_fits(40u, 39u,
+                                        (uint32_t)sizeof(gma900_dma_priv), 1u, 1u),
+                 0u);
+    /* private data too small (or NULL: priv_size == 0) */
+    CHECK_EQ_U32(gma900_cmd_render_fits(40u, 4096u, 0u, 1u, 1u), 0u);
+    CHECK_EQ_U32(gma900_cmd_render_fits(40u, 4096u,
+                                        (uint32_t)sizeof(gma900_dma_priv) - 1u,
+                                        1u, 1u),
+                 0u);
+    /* patch-list out smaller than the input list */
+    CHECK_EQ_U32(gma900_cmd_render_fits(40u, 4096u,
+                                        (uint32_t)sizeof(gma900_dma_priv), 2u, 1u),
+                 0u);
+    CHECK_EQ_U32(gma900_cmd_render_fits(40u, 4096u,
+                                        (uint32_t)sizeof(gma900_dma_priv), 0u, 0u),
+                 1u);
+    /* command buffers larger than 64 KiB never bounce */
+    CHECK_EQ_U32(gma900_cmd_render_fits(0x10001u, 0x10001u, 0u, 0u, 0u), 1u);
+    CHECK_EQ_U32(gma900_cmd_render_fits(0x10000u, 0x10000u,
+                                        (uint32_t)sizeof(gma900_dma_priv), 0u, 0u),
+                 1u);
+
+    /* 'G9CM' header directly in the DMA buffer at the submission start */
+    {
+        uint8_t dma[96];
+        gma900_cmd_hdr hdr;
+        uint8_t *cmd = dma + 16;
+        uint32_t ndw = 6;
+        int i;
+
+        memset(dma, 0, sizeof(dma));
+        memset(&hdr, 0, sizeof(hdr));
+        hdr.magic = GMA900_CMD_MAGIC;
+        hdr.version = GMA900_CMD_VERSION;
+        hdr.cmd_bytes = 24u;
+        hdr.flags = 1u;
+        memcpy(dma, &hdr, sizeof(hdr));
+        for (i = 0; i < (int)ndw; i++) {
+            ((uint32_t *)cmd)[i] = 0;
+        }
+        memcpy(cmd, k_color, sizeof(k_color));
+        CHECK(gma900_cmd_dma_hdr(dma, 0, 40u, &hdr));
+        CHECK_EQ_U32(hdr.cmd_bytes, 24u);
+        CHECK_EQ_U32(hdr.flags, 1u);
+        /* not enough space reported */
+        CHECK(!gma900_cmd_dma_hdr(dma, 0, 16u, &hdr));
+        CHECK(!gma900_cmd_dma_hdr(dma, 0, 39u, &hdr));
+        /* wrong magic */
+        dma[0] = 0;
+        CHECK(!gma900_cmd_dma_hdr(dma, 0, 40u, &hdr));
+        /* header at a non-zero submission start */
+        memset(&hdr, 0, sizeof(hdr));
+        hdr.magic = GMA900_CMD_MAGIC;
+        hdr.version = GMA900_CMD_VERSION;
+        hdr.cmd_bytes = 24u;
+        memcpy(dma + 32, &hdr, sizeof(hdr));
+        memcpy(dma + 48, k_color, sizeof(k_color));
+        CHECK(gma900_cmd_dma_hdr(dma, 32, 72u, &hdr));
+        CHECK(!gma900_cmd_dma_hdr(dma, 0, 72u, &hdr));
+    }
+}

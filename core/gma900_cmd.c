@@ -175,3 +175,42 @@ int gma900_cmd_priv_next(const void *priv_base, uint32_t priv_len,
     }
     return 0;
 }
+
+
+int gma900_cmd_render_fits(uint32_t cmd_len, uint32_t dma_size,
+                           uint32_t priv_size, uint32_t pl_in, uint32_t pl_out)
+{
+    if (cmd_len > 0x10000u) {
+        return 1; /* huge command buffers: never bounce the DMA buffer */
+    }
+    if (dma_size < cmd_len) {
+        return 0;
+    }
+    if (priv_size < sizeof(gma900_dma_priv)) {
+        return 0;
+    }
+    if (pl_in > 0u && pl_out < pl_in) {
+        return 0;
+    }
+    return 1;
+}
+
+int gma900_cmd_dma_hdr(const uint8_t *dma, uint32_t start, uint32_t end,
+                       gma900_cmd_hdr *out)
+{
+    gma900_cmd_hdr hdr;
+
+    if (dma == NULL || end < start || end - start < sizeof(gma900_cmd_hdr)) {
+        return 0;
+    }
+    memcpy(&hdr, dma + start, sizeof(hdr));
+    if (hdr.magic != GMA900_CMD_MAGIC || hdr.version != GMA900_CMD_VERSION ||
+        (hdr.cmd_bytes & 3u) != 0u ||
+        (uint64_t)start + sizeof(gma900_cmd_hdr) + hdr.cmd_bytes > (uint64_t)end) {
+        return 0;
+    }
+    if (out != NULL) {
+        *out = hdr;
+    }
+    return 1;
+}

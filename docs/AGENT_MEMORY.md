@@ -1,3 +1,52 @@
+- **preview.120 (Stage 5, step 3 — диагностика Render->Patch->Submit)**: в
+  `DxgkDdiRender` добавлен WDDM-контракт `STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER`
+  (0xC01E0501): при `CommandLength <= 64 KiB` и нехватке DmaSize / private data
+  (< sizeof(gma900_dma_priv)) / PatchLocationListOutSize (in>0 && out<in) —
+  рендер не копирует и не сдвигает указатели, возвращает insuff (render_insuff_dma++);
+  `DmaBufferPrivateDataSize` в `CreateContext` поднят 0x100 → 0x400;
+  чистая `gma900_cmd_render_fits` + `gma900_cmd_dma_hdr` в core (юнит-тесты).
+  Диагностика (6 счётчиков + 6 diag-полей в `gma900_blt_stats_escape`,
+  вывод в `--blt-stats`): render_insuff_dma, patch_calls_total,
+  patch_priv_small, patch_no_magic, patch_zero_pl, submit_priv_no_va,
+  diag_last_render_pl_in/priv_sz, diag_last_patch_priv_start/end,
+  diag_last_patch_dma_start/end.  `DxgkDdiPatch`: обход среза priv →
+  обход всего private-data буфера (если срез непригоден) → фолбэк по
+  `'G9CM'`-заголовку прямо в DMA-буфере по DmaBufferSubmissionStartOffset
+  (синтез `'G9DM'`-записи при наличии места).  `DxgkDdiSubmitCommand`:
+  обход среза → обход всего private-data буфера; `submit_priv_no_va++` для
+  записей с dma_va==NULL (остатки `'G9DM'` в буферах Present — пропускаются).
+  UMD: в CPU-пути `Blt` больше не ставится `src->cpu_used=1` (только dst).
+  **Что показали счётчики (Acer Aspire 1640, Aero):** `patch_calls_total=23`
+  при `umd_dma_rendered=166`, `patch_priv_small=20` — большинство вызовов
+  Patch получают пустой/маленький срез private data (diag `patch priv
+  [0..0) dma [4..4)`), Case A подтверждён; фолбэк по `'G9CM'` в DMA-буфере
+  патчит (umd_dma_patched=3, cmds=134 исполнены, пиксели точны);
+  `submit_priv_no_va=326` (устаревшие `'G9DM'` в Present-буферах,
+  dma_va==NULL, безвредны); `render_insuff_dma=0`.  `d3d9_dma_test_120.txt`:
+  A–E PASS, 0/65536; дельта после теста: rendered 83→166, patched 2→3,
+  submitted 2→3, batch_submitted 2→3, **cmds 2→134 (+132)** — Test D
+  (+10 команд) всё ещё идёт мимо HW-пути (открытый вопрос).
+  Стресс Aero (одновременно `--test-batch`+`--test-blt` и 5×dma test +
+  MoveWindow): 5/5 dma PASS, batch/blt PASS (B2 621 МБ/с — под нагрузкой,
+  HW BLT batch 1359.8 МБ/с), `umd_dma_rendered=411/patched=9/submitted=9/
+  cmds=926, batch_submitted=212, fallbacks=0, resets 0, EIR=ESR=0`; НО в
+  eventlog один **4101 (Display TDR, 23:25:20, драйвер gma900 восстановлен)**
+  — 0 BugCheck 1001; после стресса d3d9/d3d10l9 зелёные, Aero enabled=1.
+  Basic: 2×dma PASS, --test-batch PASS (1379 МБ/с), stats:
+  rendered=507/patched=9/submitted=9/cmds=926, batch_submitted=415,
+  fallbacks=0, EIR=ESR=0.  Тесты: 962 assertions (gma900_cmd_render_fits,
+  gma900_cmd_dma_hdr).  VERSION=0.4.0-preview.120, INF 12/21/2026,8.15.4.120.
+  Артефакты: general/l120/{blt_stats_before_120.txt, d3d9_dma_test_120.txt,
+  blt_stats_after_120.txt, blt_stats_stress_aero_120.txt,
+  batchtest_stress_120.txt, blttest_stress_120.txt, stress_dma_5x_120.txt,
+  blt_stats_basic_120.txt, basic_dma_120.txt, basic_batch_120.txt,
+  d3d9_test_120.txt, d3d10l9_test_120.txt, aero_120.png, basic_120.png,
+  eventlog_system_120.txt, umd_debug_120.log, basic_dma2.bat,
+  gma900.sys, gma900umd.dll, gma900-diag.exe, d3d9_dma_test.exe}.
+  **Открыто:** (1) rendered vs patched расходятся — счётчики разной
+  природы + пустые priv-срезы (Case A), фолбэк спасает данные;
+  (2) Test D — 10 ColorFill на surfA всё ещё без HW DMA (+132 вместо +142);
+  (3) один TDR 4101 в тяжёлом параллельном стрессе (успешно восстановлен).
 - **preview.119 (Stage 5, step 2 — MI_BATCH_BUFFER_START + HW paging FILL)**:
   1) Исправлены недочёты preview.118: `gma900_dma_priv` получил `total_len`
   (pRender->CommandLength); `DxgkDdiRender` сдвигает `pDmaBufferPrivateData`

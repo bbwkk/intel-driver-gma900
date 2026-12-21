@@ -864,6 +864,18 @@ NTSTATUS gma900_ring_escape_io(GMA900_DEVICE *device, PVOID private_data,
         st->batch_fallbacks = device->batch_fallbacks;
         st->paging_hw_fills = device->paging_hw_fills;
         st->paging_fill_bytes = device->paging_fill_bytes;
+        st->render_insuff_dma = device->render_insuff_dma;
+        st->patch_calls_total = device->patch_calls_total;
+        st->patch_priv_small = device->patch_priv_small;
+        st->patch_no_magic = device->patch_no_magic;
+        st->patch_zero_pl = device->patch_zero_pl;
+        st->submit_priv_no_va = device->submit_priv_no_va;
+        st->diag_last_render_pl_in = device->diag_last_render_pl_in;
+        st->diag_last_render_priv_sz = device->diag_last_render_priv_sz;
+        st->diag_last_patch_priv_start = device->diag_last_patch_priv_start;
+        st->diag_last_patch_priv_end = device->diag_last_patch_priv_end;
+        st->diag_last_patch_dma_start = device->diag_last_patch_dma_start;
+        st->diag_last_patch_dma_end = device->diag_last_patch_dma_end;
         return STATUS_SUCCESS;
     }
     if (size < sizeof(gma900_ring_escape)) {

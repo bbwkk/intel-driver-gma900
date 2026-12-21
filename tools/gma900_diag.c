@@ -748,6 +748,19 @@ static int run_blt_stats(void)
     printf("  batch_fallbacks       : %u\n", (unsigned)st.batch_fallbacks);
     printf("  paging_hw_fills       : %u\n", (unsigned)st.paging_hw_fills);
     printf("  paging_fill_bytes     : %u\n", (unsigned)st.paging_fill_bytes);
+    printf("  render_insuff_dma     : %u\n", (unsigned)st.render_insuff_dma);
+    printf("  patch_calls_total     : %u\n", (unsigned)st.patch_calls_total);
+    printf("  patch_priv_small      : %u\n", (unsigned)st.patch_priv_small);
+    printf("  patch_no_magic        : %u\n", (unsigned)st.patch_no_magic);
+    printf("  patch_zero_pl         : %u\n", (unsigned)st.patch_zero_pl);
+    printf("  submit_priv_no_va     : %u\n", (unsigned)st.submit_priv_no_va);
+    printf("  diag render pl_in=%u priv_sz=%u; patch priv [%u..%u) dma [%u..%u)\n",
+           (unsigned)st.diag_last_render_pl_in,
+           (unsigned)st.diag_last_render_priv_sz,
+           (unsigned)st.diag_last_patch_priv_start,
+           (unsigned)st.diag_last_patch_priv_end,
+           (unsigned)st.diag_last_patch_dma_start,
+           (unsigned)st.diag_last_patch_dma_end);
     if (fn_close != NULL) {
         GMA900_D3DKMT_CLOSEADAPTER ca;
         memset(&ca, 0, sizeof(ca));

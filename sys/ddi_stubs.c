@@ -1955,6 +1955,64 @@ static int gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk)
     return hw_emitted;
 }
 
+/* preview.119/120: patch the GTT addresses of one DMA record slice */
+static ULONG gma900_patch_slice(GMA900_DEVICE *device, ULONG *dma,
+                                ULONG dma_size, ULONG cur_dma_off,
+                                ULONG total_len, const ULONG *alist,
+                                ULONG alist_size, const ULONG *plist,
+                                ULONG pl_size, ULONG pl_start, ULONG pl_len,
+                                ULONG sub_end)
+{
+    ULONG bar2 = (ULONG)device->bars.bar[2].size;
+    ULONG gtt_limit, i, patched = 0;
+
+    if (bar2 == 0) {
+        bar2 = 0x10000000u;
+    }
+    gtt_limit = (bar2 > GMA900_RING_RESERVE) ? (bar2 - GMA900_RING_RESERVE) : 0u;
+    if (dma == NULL || alist == NULL || plist == NULL) {
+        return 0;
+    }
+    for (i = 0; i < pl_len && (pl_start + i) < pl_size; i++) {
+        const ULONG *pl = plist + (pl_start + i) * 6;
+        ULONG alloc_index = pl[0];
+        ULONG alloc_offset = pl[3];
+        ULONG patch_off = pl[4];
+        const ULONG *al;
+        ULONG segment, phys, gtt;
+        GMA900_ALLOC *alloc;
+
+        if (alloc_index >= alist_size) {
+            continue;
+        }
+        if (patch_off < cur_dma_off + (ULONG)sizeof(gma900_cmd_hdr) ||
+            patch_off + 4u > cur_dma_off + total_len ||
+            patch_off + 4u > sub_end || patch_off + 4u > dma_size) {
+            continue;
+        }
+        al = alist + alloc_index * 4;
+        segment = (al[1] >> 1) & 0x1Fu;
+        if (segment != 1u) { /* not the GGTT aperture segment */
+            continue;
+        }
+        alloc = gma900_as_alloc(al[0]);
+        if (alloc != NULL && alloc->Mapped) {
+            gtt = device->StolenSize + (alloc->OffsetInPages << 12) +
+                  alloc_offset;
+        } else {
+            phys = al[2]; /* PhysicalAddress.LowPart fallback */
+            gtt = device->StolenSize + phys + alloc_offset;
+        }
+        gma900_sticky("umd-patch-gtt", gtt);
+        if (gtt < device->StolenSize || gtt >= gtt_limit) {
+            continue;
+        }
+        *(ULONG *)((PUCHAR)dma + patch_off) = gtt;
+        patched++;
+    }
+    return patched;
+}
+
 NTSTATUS NTAPI DxgkDdiPatch(PVOID hAdapter, PVOID pArg)
 {
     GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
@@ -1981,40 +2039,43 @@ NTSTATUS NTAPI DxgkDdiPatch(PVOID hAdapter, PVOID pArg)
      */
     if (device != NULL) {
         gma900_run_pending(device);
-        /* preview.119: walk every 'G9DM' record in the private data slice
-         * [DmaBufferPrivateDataSubmissionStartOffset, ...EndOffset); the
-         * DMA buffer can pack several Render records back to back. */
+        /* preview.120: diagnostics + walk the private slice, the whole
+         * private buffer (slice offsets unusable) and finally the 'G9CM'
+         * header directly in the DMA buffer at the submission start. */
         {
+            ULONG *dma = (ULONG *)(ULONG_PTR)a[4];
+            ULONG dma_size = a[5];
+            ULONG sub_start = a[6];
+            ULONG sub_end = a[7];
+            ULONG *pdata = (ULONG *)(ULONG_PTR)a[8];
+            ULONG pdata_size = a[9];
+            const ULONG *alist = (const ULONG *)(ULONG_PTR)a[12];
+            ULONG alist_size = a[13];
+            const ULONG *plist = (const ULONG *)(ULONG_PTR)a[14];
+            ULONG pl_size = a[15];
+            ULONG pl_start = a[16];
+            ULONG pl_len = a[17];
             UCHAR *priv_base = NULL;
             ULONG priv_len = 0;
             ULONG off = 0;
-            ULONG cur_dma_off = a[6]; /* DmaBufferSubmissionStartOffset */
-            if (a[9] > 0 && a[10] <= a[11] && a[11] <= a[9]) {
-                priv_base = (UCHAR *)(ULONG_PTR)a[8] + a[10];
+            ULONG cur_dma_off = sub_start;
+            int any = 0;
+            ULONG i;
+
+            device->patch_calls_total++;
+            device->diag_last_patch_priv_start = a[10];
+            device->diag_last_patch_priv_end = a[11];
+            device->diag_last_patch_dma_start = sub_start;
+            device->diag_last_patch_dma_end = sub_end;
+
+            if (pdata != NULL && pdata_size > 0u && a[10] <= a[11] &&
+                a[11] <= pdata_size) {
+                priv_base = (UCHAR *)pdata + a[10];
                 priv_len = a[11] - a[10];
+            } else {
+                device->patch_priv_small++;
             }
             if (priv_base != NULL && priv_len >= sizeof(gma900_dma_priv)) {
-                ULONG *dma = (ULONG *)(ULONG_PTR)a[4];
-                ULONG dma_size = a[5];
-                ULONG sub_end = a[7];
-                const ULONG *alist = (const ULONG *)(ULONG_PTR)a[12];
-                ULONG alist_size = a[13];
-                const ULONG *plist = (const ULONG *)(ULONG_PTR)a[14];
-                ULONG pl_size = a[15];
-                ULONG pl_start = a[16];
-                ULONG pl_len = a[17];
-                ULONG bar2 = (ULONG)device->bars.bar[2].size;
-                ULONG gtt_limit, i;
-
-                if (bar2 == 0) {
-                    bar2 = 0x10000000u;
-                }
-                gtt_limit = (bar2 > GMA900_RING_RESERVE)
-                                ? (bar2 - GMA900_RING_RESERVE)
-                                : 0u;
-                if (dma == NULL || alist == NULL || plist == NULL) {
-                    return STATUS_INVALID_PARAMETER;
-                }
                 while (off + sizeof(gma900_dma_priv) <= priv_len) {
                     gma900_dma_priv *priv =
                         (gma900_dma_priv *)(priv_base + off);
@@ -2023,53 +2084,85 @@ NTSTATUS NTAPI DxgkDdiPatch(PVOID hAdapter, PVOID pArg)
                         priv->total_len == 0u) {
                         continue;
                     }
-                    for (i = 0; i < pl_len && (pl_start + i) < pl_size; i++) {
-                        const ULONG *pl = plist + (pl_start + i) * 6;
-                        ULONG alloc_index = pl[0];
-                        ULONG alloc_offset = pl[3];
-                        ULONG patch_off = pl[4];
-                        const ULONG *al;
-                        ULONG segment, phys, gtt;
-                        GMA900_ALLOC *alloc;
-
-                        if (alloc_index >= alist_size) {
-                            continue;
+                    {
+                        ULONG pc = gma900_patch_slice(
+                            device, dma, dma_size, cur_dma_off, priv->total_len,
+                            alist, alist_size, plist, pl_size, pl_start, pl_len,
+                            sub_end);
+                        priv->patched_cnt += pc;
+                        priv->dma_va = dma;
+                        priv->cmd_offset = cur_dma_off +
+                                           (ULONG)sizeof(gma900_cmd_hdr);
+                        device->umd_dma_patched++;
+                        if (pc == 0u) {
+                            device->patch_zero_pl++;
                         }
-                        /* this patch entry belongs to this Render record? */
-                        if (patch_off < cur_dma_off +
-                                            (ULONG)sizeof(gma900_cmd_hdr) ||
-                            patch_off + 4u > cur_dma_off + priv->total_len ||
-                            patch_off + 4u > sub_end ||
-                            patch_off + 4u > dma_size) {
-                            continue;
-                        }
-                        al = alist + alloc_index * 4;
-                        segment = (al[1] >> 1) & 0x1Fu;
-                        if (segment != 1u) { /* not the GGTT aperture segment */
-                            continue;
-                        }
-                        /* authoritative: the allocation tracked from AllocateCb
-                         * (the same OffsetInPages gma900_run_pending uses) */
-                        alloc = gma900_as_alloc(al[0]);
-                        if (alloc != NULL && alloc->Mapped) {
-                            gtt = device->StolenSize +
-                                  (alloc->OffsetInPages << 12) + alloc_offset;
-                        } else {
-                            phys = al[2]; /* PhysicalAddress.LowPart fallback */
-                            gtt = device->StolenSize + phys + alloc_offset;
-                        }
-                        gma900_sticky("umd-patch-gtt", gtt);
-                        if (gtt < device->StolenSize || gtt >= gtt_limit) {
-                            continue;
-                        }
-                        *(ULONG *)((PUCHAR)dma + patch_off) = gtt;
-                        priv->patched_cnt++;
+                        cur_dma_off += priv->total_len;
+                        any = 1;
                     }
-                    priv->dma_va = dma;
-                    priv->cmd_offset = cur_dma_off +
-                                       (ULONG)sizeof(gma900_cmd_hdr);
+                }
+                if (!any) {
+                    device->patch_no_magic++;
+                }
+            } else if (priv_base != NULL) {
+                device->patch_priv_small++;
+            }
+            if (!any && pdata != NULL &&
+                pdata_size >= sizeof(gma900_dma_priv)) {
+                UCHAR *b = (UCHAR *)pdata;
+                ULONG o = 0;
+                cur_dma_off = sub_start;
+                while (o + sizeof(gma900_dma_priv) <= pdata_size) {
+                    gma900_dma_priv *priv = (gma900_dma_priv *)(b + o);
+                    o += (ULONG)sizeof(gma900_dma_priv);
+                    if (priv->magic != GMA900_DMA_PRIV_MAGIC ||
+                        priv->total_len == 0u) {
+                        continue;
+                    }
+                    {
+                        ULONG pc = gma900_patch_slice(
+                            device, dma, dma_size, cur_dma_off, priv->total_len,
+                            alist, alist_size, plist, pl_size, pl_start, pl_len,
+                            sub_end);
+                        priv->patched_cnt += pc;
+                        priv->dma_va = dma;
+                        priv->cmd_offset = cur_dma_off +
+                                           (ULONG)sizeof(gma900_cmd_hdr);
+                        device->umd_dma_patched++;
+                        if (pc == 0u) {
+                            device->patch_zero_pl++;
+                        }
+                        cur_dma_off += priv->total_len;
+                        any = 1;
+                    }
+                }
+            }
+            (void)i;
+            if (!any && dma != NULL) {
+                gma900_cmd_hdr hdr;
+                if (gma900_cmd_dma_hdr((const uint8_t *)dma, sub_start,
+                                       sub_end, &hdr)) {
+                    ULONG total = sub_end - sub_start;
+                    ULONG pc = gma900_patch_slice(
+                        device, dma, dma_size, sub_start, total, alist,
+                        alist_size, plist, pl_size, pl_start, pl_len, sub_end);
+                    if (pdata != NULL &&
+                        pdata_size >= sizeof(gma900_dma_priv)) {
+                        gma900_dma_priv *priv = (gma900_dma_priv *)pdata;
+                        priv->magic = GMA900_DMA_PRIV_MAGIC;
+                        priv->cmd_offset = sub_start +
+                                           (ULONG)sizeof(gma900_cmd_hdr);
+                        priv->cmd_bytes = hdr.cmd_bytes;
+                        priv->patched_cnt = pc;
+                        priv->flags = hdr.flags;
+                        priv->total_len = total;
+                        priv->dma_va = dma;
+                    }
                     device->umd_dma_patched++;
-                    cur_dma_off += priv->total_len;
+                    if (pc == 0u) {
+                        device->patch_zero_pl++;
+                    }
+                    gma900_sticky("patch-dma-hdr", sub_start);
                 }
             }
         }
@@ -2222,6 +2315,95 @@ static int gma900_try_sync_complete_fence(GMA900_DEVICE *dev, ULONG fence_id,
     return arg.completed;
 }
 
+/* preview.119/120: execute one 'G9DM' record: MI_BATCH_BUFFER_START from the
+ * batch pool, falling back to the inline PRB0 emission (preview.118). */
+static int gma900_exec_dma_record(GMA900_DEVICE *device, gma900_dma_priv *priv,
+                                  ULONG fence_id)
+{
+    const uint32_t *src;
+    uint32_t total_dw, cnt = 0;
+    int done = 0;
+
+    if (priv == NULL || priv->magic != GMA900_DMA_PRIV_MAGIC ||
+        priv->dma_va == NULL || priv->cmd_bytes == 0u) {
+        return 0;
+    }
+    src = (const uint32_t *)((const uint8_t *)priv->dma_va + priv->cmd_offset);
+    total_dw = priv->cmd_bytes >> 2;
+    if (gma900_use_batch_buffer != 0u) {
+        if (gma900_cmd_validate(src, total_dw, &cnt) &&
+            gma900_ring_submit_batch(device, src, total_dw, fence_id, 1)) {
+            done = 1;
+        } else {
+            device->batch_fallbacks++;
+        }
+    }
+    if (!done) {
+        uint32_t pos = 0;
+        uint32_t executed = 0;
+        int ok = 1;
+
+        cnt = 0;
+        while (pos < total_dw) {
+            uint32_t group_start = pos;
+            uint32_t group_end;
+            uint32_t cmds = 0;
+            uint32_t group_dw = 0;
+            uint32_t irql;
+            uint32_t p;
+
+            while (pos < total_dw) {
+                uint32_t pkt = gma900_cmd_packet_dwords(src[pos]);
+                if (pkt == 0u || pos + pkt > total_dw) {
+                    ok = 0;
+                    break;
+                }
+                if (cmds >= 24u || group_dw + pkt > 192u) {
+                    break;
+                }
+                group_dw += pkt;
+                pos += pkt;
+                cmds++;
+            }
+            if (!ok || cmds == 0u) {
+                break;
+            }
+            group_end = pos;
+            if (!gma900_ring_reserve_dpc(device, group_dw + 16u, &irql)) {
+                ok = 0;
+                break;
+            }
+            for (p = group_start; p < group_end;) {
+                uint32_t pkt = gma900_cmd_packet_dwords(src[p]);
+                uint32_t k;
+                if (pkt > 1u) {
+                    gma900_ring_pad_for_packet(&device->ring, pkt);
+                }
+                for (k = 0; k < pkt; k++) {
+                    gma900_ring_put(&device->ring, src[p + k]);
+                }
+                p += pkt;
+            }
+            if (group_end >= total_dw) {
+                gma900_ring_emit_mi_flush(&device->ring);
+            }
+            gma900_ring_write_tail(&device->ring);
+            gma900_ring_unlock(&device->ring, irql);
+            executed += cmds;
+        }
+        if (ok) {
+            done = 1;
+            cnt = executed;
+        }
+    }
+    priv->magic = 0; /* never execute twice */
+    if (done) {
+        device->umd_dma_submitted++;
+        device->umd_dma_cmds += cnt;
+    }
+    return done;
+}
+
 NTSTATUS NTAPI DxgkDdiSubmitCommand(PVOID hAdapter, PVOID pArg)
 {
     gma900_milestone(GMA900_MS_SUBMIT);
@@ -2262,16 +2444,16 @@ NTSTATUS NTAPI DxgkDdiSubmitCommand(PVOID hAdapter, PVOID pArg)
             hw_emitted = 1;
         }
 
-        /* preview.119: execute every 'G9DM' record of the private data slice
-         * (the DMA buffer can pack several Render records).  Preferred path:
-         * MI_BATCH_BUFFER_START from the GGTT batch pool; fallback: the
-         * inline PRB0 emission of preview.118. */
+        /* preview.120: execute every pending 'G9DM' record: the private
+         * data slice first, then (slice offsets unusable) the whole private
+         * buffer.  Preferred path: MI_BATCH_BUFFER_START; fallback: inline. */
         if (gma900_enable_umd_dma != 0u && device->ring.ready != 0u) {
             ULONG *pdata = (ULONG *)(ULONG_PTR)a[0x1C / 4];
             ULONG pdata_size = a[0x20 / 4];
             UCHAR *priv_base = NULL;
             ULONG priv_len = 0;
             ULONG off = 0;
+            int submitted = 0;
 
             if (pdata != NULL && pdata_size > 0u &&
                 a[0x24 / 4] <= a[0x28 / 4] && a[0x28 / 4] <= pdata_size) {
@@ -2283,101 +2465,41 @@ NTSTATUS NTAPI DxgkDdiSubmitCommand(PVOID hAdapter, PVOID pArg)
                     gma900_dma_priv *priv =
                         (gma900_dma_priv *)(priv_base + off);
                     off += (ULONG)sizeof(gma900_dma_priv);
-                    if (priv->magic != GMA900_DMA_PRIV_MAGIC ||
-                        priv->dma_va == NULL || priv->cmd_bytes == 0u) {
+                    if (priv->magic != GMA900_DMA_PRIV_MAGIC) {
                         continue;
                     }
-                    {
-                        const uint32_t *src = (const uint32_t *)
-                            ((const uint8_t *)priv->dma_va + priv->cmd_offset);
-                        uint32_t total_dw = priv->cmd_bytes >> 2;
-                        uint32_t cnt = 0;
-                        int done = 0;
-
-                        if (gma900_use_batch_buffer != 0u) {
-                            if (gma900_cmd_validate(src, total_dw, &cnt) &&
-                                gma900_ring_submit_batch(device, src, total_dw,
-                                                         fence_id, 1)) {
-                                done = 1;
-                            } else {
-                                device->batch_fallbacks++;
-                            }
-                        }
-                        if (!done) {
-                            /* inline PRB0 fallback (preview.118 path) */
-                            uint32_t pos = 0;
-                            uint32_t executed = 0;
-                            int ok = 1;
-
-                            cnt = 0;
-                            while (pos < total_dw) {
-                                uint32_t group_start = pos;
-                                uint32_t group_end;
-                                uint32_t cmds = 0;
-                                uint32_t group_dw = 0;
-                                uint32_t irql;
-                                uint32_t p;
-
-                                while (pos < total_dw) {
-                                    uint32_t pkt =
-                                        gma900_cmd_packet_dwords(src[pos]);
-                                    if (pkt == 0u || pos + pkt > total_dw) {
-                                        ok = 0;
-                                        break;
-                                    }
-                                    if (cmds >= 24u || group_dw + pkt > 192u) {
-                                        break;
-                                    }
-                                    group_dw += pkt;
-                                    pos += pkt;
-                                    cmds++;
-                                }
-                                if (!ok || cmds == 0u) {
-                                    break;
-                                }
-                                group_end = pos;
-                                if (!gma900_ring_reserve_dpc(device,
-                                                             group_dw + 16u,
-                                                             &irql)) {
-                                    ok = 0;
-                                    break;
-                                }
-                                for (p = group_start; p < group_end;) {
-                                    uint32_t pkt =
-                                        gma900_cmd_packet_dwords(src[p]);
-                                    uint32_t k;
-                                    if (pkt > 1u) {
-                                        gma900_ring_pad_for_packet(
-                                            &device->ring, pkt);
-                                    }
-                                    for (k = 0; k < pkt; k++) {
-                                        gma900_ring_put(&device->ring,
-                                                        src[p + k]);
-                                    }
-                                    p += pkt;
-                                }
-                                if (group_end >= total_dw) {
-                                    gma900_ring_emit_mi_flush(&device->ring);
-                                }
-                                gma900_ring_write_tail(&device->ring);
-                                gma900_ring_unlock(&device->ring, irql);
-                                executed += cmds;
-                            }
-                            if (ok) {
-                                done = 1;
-                                cnt = executed;
-                            }
-                        }
-                        priv->magic = 0; /* never execute twice */
-                        if (done) {
-                            hw_emitted = 1;
-                            device->umd_dma_submitted++;
-                            device->umd_dma_cmds += cnt;
-                        }
+                    if (priv->dma_va == NULL) {
+                        device->submit_priv_no_va++;
+                        continue;
+                    }
+                    if (gma900_exec_dma_record(device, priv, fence_id)) {
+                        submitted = 1;
+                        hw_emitted = 1;
+                    }
+                }
+            }
+            if (!submitted && pdata != NULL &&
+                pdata_size >= sizeof(gma900_dma_priv)) {
+                UCHAR *b = (UCHAR *)pdata;
+                ULONG o = 0;
+                while (o + sizeof(gma900_dma_priv) <= pdata_size) {
+                    gma900_dma_priv *priv = (gma900_dma_priv *)(b + o);
+                    o += (ULONG)sizeof(gma900_dma_priv);
+                    if (priv->magic != GMA900_DMA_PRIV_MAGIC) {
+                        continue;
+                    }
+                    if (priv->dma_va == NULL) {
+                        device->submit_priv_no_va++;
+                        continue;
+                    }
+                    if (gma900_exec_dma_record(device, priv, fence_id)) {
+                        submitted = 1;
+                        hw_emitted = 1;
                     }
                 }
             }
         }
+
         if (gma900_async_fence == 0u) {
             /* synchronous kill-switch mode: wait for the seqno, then complete
              * the fence on DIRQL */
@@ -2865,7 +2987,7 @@ NTSTATUS NTAPI DxgkDdiCreateContext(PVOID hDevice, PVOID pArg)
     a[0] = (ULONG)(ULONG_PTR)ctx; /* hContext out */
     a[0x18 / 4 + 0] = 0x10000;    /* ContextInfo.DmaBufferSize */
     a[0x18 / 4 + 1] = 0;          /* DmaBufferSegmentSet */
-    a[0x18 / 4 + 2] = 0x100;      /* DmaBufferPrivateDataSize */
+    a[0x18 / 4 + 2] = 0x400;      /* DmaBufferPrivateDataSize (preview.120: 36 records) */
     a[0x18 / 4 + 3] = 0x100;      /* AllocationListSize */
     a[0x18 / 4 + 4] = 0x100;      /* PatchLocationListSize */
     a[0x18 / 4 + 5] = 0;          /* DmaBufferAllocationGroup */
@@ -2920,7 +3042,7 @@ NTSTATUS NTAPI DxgkDdiRender(PVOID hContext, PVOID pArg)
         device = gma900_device;
     }
     gma900_sticky_max("render-bytes", cmd_len);
-    if (cmd == NULL || cmd_len == 0 || dma == NULL || cmd_len > dma_size) {
+    if (cmd == NULL || cmd_len == 0 || dma == NULL) {
         return STATUS_INVALID_PARAMETER;
     }
     if (cmd_len >= sizeof(gma900_cmd_hdr) &&
@@ -2933,8 +3055,7 @@ NTSTATUS NTAPI DxgkDdiRender(PVOID hContext, PVOID pArg)
 
         if (hdr->version != GMA900_CMD_VERSION ||
             (hdr->cmd_bytes & 3u) != 0u ||
-            (ULONG)sizeof(gma900_cmd_hdr) + hdr->cmd_bytes > cmd_len ||
-            cmd_len > dma_size) {
+            (ULONG)sizeof(gma900_cmd_hdr) + hdr->cmd_bytes > cmd_len) {
             gma900_sticky("umd-dma-hdr", hdr->cmd_bytes);
             return STATUS_INVALID_PARAMETER;
         }
@@ -2942,6 +3063,26 @@ NTSTATUS NTAPI DxgkDdiRender(PVOID hContext, PVOID pArg)
         if (!gma900_cmd_validate(cmd_dw, num_dw, &cmd_cnt)) {
             gma900_sticky("umd-dma-bad", hdr->cmd_bytes);
             return STATUS_INVALID_PARAMETER;
+        }
+        /* preview.120: WDDM contract - if the current DMA buffer cannot take
+         * this Render (DmaSize, private data or patch-list capacity), bounce
+         * it back with STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER instead of
+         * overflowing the 256-byte private data (the preview.118/119 root
+         * cause of umd_dma_rendered >> umd_dma_patched). */
+        if (!gma900_cmd_render_fits(
+                cmd_len, dma_size,
+                pdata != NULL ? pdata_size : 0u, in_size, out_size)) {
+            if (device != NULL) {
+                device->render_insuff_dma++;
+                device->diag_last_render_pl_in = in_size;
+                device->diag_last_render_priv_sz = pdata_size;
+            }
+            gma900_sticky("render-insuff-dma", cmd_len);
+            return (NTSTATUS)GMA900_CMD_STATUS_INSUFFICIENT_DMA_BUFFER;
+        }
+        if (device != NULL) {
+            device->diag_last_render_pl_in = in_size;
+            device->diag_last_render_priv_sz = pdata_size;
         }
         RtlCopyMemory(dma, cmd, cmd_len);
         a[2] = (ULONG)(ULONG_PTR)((PUCHAR)dma + cmd_len);
@@ -2988,6 +3129,9 @@ NTSTATUS NTAPI DxgkDdiRender(PVOID hContext, PVOID pArg)
     }
 
     /* legacy passthrough (non-'G9CM' command streams) */
+    if (cmd_len > dma_size) {
+        return STATUS_INVALID_PARAMETER;
+    }
     RtlCopyMemory(dma, cmd, cmd_len);
     a[2] = (ULONG)(ULONG_PTR)((PUCHAR)dma + cmd_len);
     if (pl_in != NULL && pl_out != NULL && in_size != 0 && out_size != 0) {

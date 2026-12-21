@@ -243,6 +243,19 @@ typedef struct gma900_blt_stats_escape {
     uint32_t batch_fallbacks;
     uint32_t paging_hw_fills;
     uint32_t paging_fill_bytes;
+    /* preview.120: Render -> Patch -> Submit diagnostics */
+    uint32_t render_insuff_dma;
+    uint32_t patch_calls_total;
+    uint32_t patch_priv_small;
+    uint32_t patch_no_magic;
+    uint32_t patch_zero_pl;
+    uint32_t submit_priv_no_va;
+    uint32_t diag_last_render_pl_in;
+    uint32_t diag_last_render_priv_sz;
+    uint32_t diag_last_patch_priv_start;
+    uint32_t diag_last_patch_priv_end;
+    uint32_t diag_last_patch_dma_start;
+    uint32_t diag_last_patch_dma_end;
 } gma900_blt_stats_escape;
 
 /* preview.119: --test-batch escape (op = 4) */

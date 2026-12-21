@@ -77,4 +77,19 @@ uint32_t gma900_cmd_fill_chunks(uint32_t fill_size, uint32_t *out_rows,
 int gma900_cmd_priv_next(const void *priv_base, uint32_t priv_len,
                          uint32_t *off, gma900_dma_priv *out_priv);
 
+/* preview.120: WDDM DMA-buffer capacity decision for DxgkDdiRender and the
+ * 'G9CM'-in-DMA-buffer fallback detection. */
+#define GMA900_CMD_STATUS_INSUFFICIENT_DMA_BUFFER 0xC01E0501u
+
+/* Returns 1 if the Render can proceed in the current DMA buffer, 0 if
+ * DxgkDdiRender must return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER (only
+ * applied to command buffers up to 64 KiB). */
+int gma900_cmd_render_fits(uint32_t cmd_len, uint32_t dma_size,
+                           uint32_t priv_size, uint32_t pl_in, uint32_t pl_out);
+
+/* Returns 1 and fills *out if a valid 'G9CM' header sits at dma[start]
+ * (start + 16 + cmd_bytes <= end, version/alignment ok). */
+int gma900_cmd_dma_hdr(const uint8_t *dma, uint32_t start, uint32_t end,
+                       gma900_cmd_hdr *out);
+
 #endif /* GMA900_CORE_GMA900_CMD_H */

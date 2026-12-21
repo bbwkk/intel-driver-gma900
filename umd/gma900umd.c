@@ -1829,7 +1829,10 @@ static HRESULT APIENTRY umd_Blt(HANDLE h, CONST D3DDDIARG_BLT *p)
     if (dst->gpu_dirty) {
         umd_res_sync_gpu_to_shadow(d, dst);
     }
-    src->cpu_used = 1;
+    /* preview.120: only the CPU-written destination becomes shadow-
+     * authoritative; the source surface (e.g. a GPU-coloured render target
+     * read by GetRenderTargetData) stays eligible for HW BLT (Test D of
+     * d3d9_dma_test relies on it). */
     dst->cpu_used = 1;
     sd = umd_lock_alloc(d, src);
     dd = umd_lock_alloc(d, dst);

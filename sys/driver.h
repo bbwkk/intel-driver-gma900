@@ -105,6 +105,19 @@ typedef struct _GMA900_DEVICE {
     ULONG paging_hw_fills;
     ULONG paging_fill_bytes;
     ULONG paging_hw_emitted;
+    /* preview.120: Render -> Patch -> Submit diagnostics */
+    ULONG render_insuff_dma;
+    ULONG patch_calls_total;
+    ULONG patch_priv_small;
+    ULONG patch_no_magic;
+    ULONG patch_zero_pl;
+    ULONG submit_priv_no_va;
+    ULONG diag_last_render_pl_in;
+    ULONG diag_last_render_priv_sz;
+    ULONG diag_last_patch_priv_start;
+    ULONG diag_last_patch_priv_end;
+    ULONG diag_last_patch_dma_start;
+    ULONG diag_last_patch_dma_end;
     volatile ULONG wddm_last_submitted_fence;
     volatile ULONG wddm_last_hw_fence;
     volatile ULONG wddm_last_notified_fence;
