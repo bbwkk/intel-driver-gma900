@@ -28,10 +28,14 @@
   регрессия: `--test-ring 100` в Aero дал seqno +100, head==tail=yes, EIR=ESR=0,
   latency 1 мкс, `failed=20` — только из-за того, что счётчик `user_irq_count`
   инкрементируется и WDDM-фенс-IRQ от DWM (`irq +120` на 100 итераций).
-  В конце сессии ноутбук после перезагрузки перестал отвечать по exec-каналу
-  (control-socket 8766 отвечает) — финальное состояние (Aero enabled=1,
-  Gma900DebugTrace=0, gma900umd.debug отсутствует) подтверждено до последних
-  перезагрузок.  Артефакты: general/v0.4.0/{ringtest_v040.txt,
+  Ноутбук после серии перезагрузок на короткое время перестал отвечать по
+  exec-каналу, затем восстановился: на чистой загрузке (Aero enabled=1)
+  `eventlog_system_v040.txt` — **0 BugCheck 1001, 0 Display TDR 4101**;
+  `blt_stats_v040.txt`: ring_ready=1, **ring_reset_count=0**, umd_dma_rendered=103
+  == umd_dma_submitted=103, submit_priv_no_va=0, batch_submitted=103,
+  batch_fallbacks=0, EIR=ESR=0; Gma900DebugTrace=0, gma900umd.debug
+  отсутствует; aero_v040.png (PNG) переснят.  (Единственный 4101 в истории
+  был от синхронного `--test-ring 100` при активном DWM — см. выше.)  Артефакты: general/v0.4.0/{ringtest_v040.txt,
   ringtest_v040_basic.txt, blttest_v040.txt, batchtest_v040.txt,
   d3d9_dma_v040.txt, d3d9_v040.txt, d3d10l9_v040.txt, blt_stats_v040.txt,
   aero_v040.png, eventlog_system_v040.txt,
