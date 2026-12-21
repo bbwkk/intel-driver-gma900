@@ -99,6 +99,12 @@ typedef struct _GMA900_DEVICE {
     ULONG umd_dma_patched;
     ULONG umd_dma_submitted;
     ULONG umd_dma_cmds;
+    /* preview.119: MI_BATCH_BUFFER_START + hardware paging FILL */
+    ULONG batch_submitted;
+    ULONG batch_fallbacks;
+    ULONG paging_hw_fills;
+    ULONG paging_fill_bytes;
+    ULONG paging_hw_emitted;
     volatile ULONG wddm_last_submitted_fence;
     volatile ULONG wddm_last_hw_fence;
     volatile ULONG wddm_last_notified_fence;
@@ -125,6 +131,7 @@ void gma900_security_init_cookie(void);
 extern ULONG gma900_enable_hw_blt;
 extern ULONG gma900_async_fence;
 extern ULONG gma900_enable_umd_dma;
+extern ULONG gma900_use_batch_buffer;
 extern ULONG gma900_debug_trace;
 
 /* sys/driver.c: record the last init stage + NTSTATUS in the service key. */

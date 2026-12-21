@@ -167,7 +167,17 @@ typedef struct gma900_ring_escape {
 #define GMA900_BLT_TEST_PAGES (GMA900_BLT_TEST_SIZE / 4096u)
 #define GMA900_SCRATCH_SRC_GTT 0x0FF7C000u
 #define GMA900_SCRATCH_DST_GTT 0x0FFBC000u
-#define GMA900_RING_RESERVE (GMA900_RING_SIZE + 2u * GMA900_BLT_TEST_SIZE)
+/* preview.119: GGTT batch pool (8 slots x 32 KiB = 256 KiB) right below the
+ * BLT scratch surfaces: 0x0FF3C000 .. 0x0FF7BFFF.  The WDDM aperture and the
+ * DxgkDdiPatch bounds are reduced by the whole reserve (ring + 2 scratch +
+ * batch pool = 0xC4000 = 784 KiB). */
+#define GMA900_BATCH_SLOT_COUNT 8u
+#define GMA900_BATCH_SLOT_SIZE 32768u
+#define GMA900_BATCH_POOL_SIZE (GMA900_BATCH_SLOT_COUNT * GMA900_BATCH_SLOT_SIZE)
+#define GMA900_BATCH_POOL_PAGES (GMA900_BATCH_POOL_SIZE / 4096u)
+#define GMA900_BATCH_POOL_GTT 0x0FF3C000u
+#define GMA900_RING_RESERVE \
+    (GMA900_RING_SIZE + 2u * GMA900_BLT_TEST_SIZE + GMA900_BATCH_POOL_SIZE)
 
 typedef struct gma900_blt_escape {
     uint32_t size;       /* in: sizeof(gma900_blt_escape) */
@@ -227,7 +237,32 @@ typedef struct gma900_blt_stats_escape {
     uint32_t umd_dma_patched;
     uint32_t umd_dma_submitted;
     uint32_t umd_dma_cmds;
+    /* preview.119: MI_BATCH_BUFFER_START + hardware paging FILL counters */
+    uint32_t use_batch_buffer;
+    uint32_t batch_submitted;
+    uint32_t batch_fallbacks;
+    uint32_t paging_hw_fills;
+    uint32_t paging_fill_bytes;
 } gma900_blt_stats_escape;
+
+/* preview.119: --test-batch escape (op = 4) */
+#define GMA900_RING_ESCAPE_OP_BATCH_TEST 4u
+typedef struct gma900_batch_escape {
+    uint32_t size;
+    uint32_t op;
+    uint32_t status;
+    /* B1: 3 commands in one batch buffer */
+    uint32_t b1_mismatch, b1_pixels;
+    /* B2: 200 batches x 16 XY_SRC_COPY_BLT through the 8-slot pool */
+    uint32_t b2_mismatch, b2_pixels;
+    uint32_t b2_batches, b2_cmds;
+    uint32_t b2_us, b2_mbytes_per_s;
+    /* diagnostics */
+    uint32_t batch_gtt, dw0, dw1;
+    uint32_t head, tail, ipehr, ipeir, acthd, instdone, eir, esr;
+    uint32_t seqno, hws, irq;
+    uint32_t batch_submitted, batch_fallbacks;
+} gma900_batch_escape;
 
 typedef struct gma900_ring {
     volatile uint32_t *mmio; /* BAR0 MMIO window */
@@ -251,6 +286,13 @@ typedef struct gma900_ring {
     uint32_t snap_head, snap_tail, snap_ctl, snap_start, snap_hws;
     uint32_t wrap_count;     /* times the shadow tail wrapped around */
     uint32_t reset_count;    /* gma900_ring_recover() calls (TDR reset) */
+    /* preview.119: GGTT batch pool (8 x 32 KiB slots) */
+    uint8_t *batch_buf;
+    uint32_t batch_phys;
+    uint32_t batch_gtt;
+    uint32_t batch_cursor;
+    uint32_t slot_fence[GMA900_BATCH_SLOT_COUNT];
+    uint32_t slot_wddm[GMA900_BATCH_SLOT_COUNT];
     uint32_t lock_count, unlock_count; /* spinlock pairing (host: counters) */
     /* preview.114: scratch surfaces for the hardware BLT self-test
      * (2 x 256 KiB, 256x256x32bpp, pitch 1024) */
@@ -275,6 +317,7 @@ void gma900_ring_put(gma900_ring *r, uint32_t dw);
 uint32_t gma900_ring_align_qword(gma900_ring *r);
 void gma900_ring_write_tail(gma900_ring *r);
 void gma900_ring_pad_for_packet(gma900_ring *r, uint32_t dwords);
+void gma900_ring_emit_batch_start(gma900_ring *r, uint32_t batch_gtt_addr);
 void gma900_ring_emit_mi_flush(gma900_ring *r);
 void gma900_ring_emit_mi_user_interrupt(gma900_ring *r);
 int gma900_ring_emit_mi_store_data_index(gma900_ring *r, uint32_t hws_offset,
@@ -319,6 +362,11 @@ NTSTATUS gma900_ring_escape_io(GMA900_DEVICE *device, PVOID private_data,
 NTSTATUS gma900_ring_blt_test_io(GMA900_DEVICE *device, PVOID private_data,
                                  ULONG size);
 NTSTATUS gma900_ring_reset(GMA900_DEVICE *device);
+int gma900_ring_submit_batch(GMA900_DEVICE *device, const uint32_t *cmds,
+                             uint32_t num_dwords, uint32_t fence_tag,
+                             int is_wddm_fence);
+NTSTATUS gma900_ring_batch_test_io(GMA900_DEVICE *device, PVOID private_data,
+                                   ULONG size);
 #endif /* !GMA900_RING_HOST */
 
 #endif /* GMA900_SYS_GMA900_RING_H */

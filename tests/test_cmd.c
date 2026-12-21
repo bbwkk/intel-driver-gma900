@@ -253,3 +253,107 @@ TEST_CASE(test_umd_cmd_builder_and_flush)
         CHECK_EQ_U32(m.s.alloc_list[0].Value, 1u); /* upgraded to write */
     }
 }
+
+
+/* preview.119: three Render records packed back to back in one DMA buffer:
+ * the private data pointer advances by sizeof(gma900_dma_priv) per record and
+ * the slice walk yields every record with the chained cmd_offset. */
+TEST_CASE(test_cmd_multi_render_priv_slice)
+{
+    uint8_t privbuf[3 * sizeof(gma900_dma_priv) + 8];
+    uint8_t dmabuf[4096];
+    uint32_t off = 0;
+    uint32_t cur_dma_off = 0;
+    uint32_t k;
+    gma900_dma_priv got;
+    const uint32_t rec_len[3] = { 16u + 24u, 16u + 32u, 16u + 56u };
+    const uint32_t cmd_bytes[3] = { 24u, 32u, 56u };
+
+    memset(privbuf, 0xAA, sizeof(privbuf));
+    memset(dmabuf, 0, sizeof(dmabuf));
+    /* simulate DxgkDdiRender writing its 'G9DM' record and advancing the
+     * private data pointer (the kernel does the same with a[4] += size) */
+    {
+        uint32_t wr = 0;
+        for (k = 0; k < 3u; k++) {
+            gma900_dma_priv *p =
+                (gma900_dma_priv *)(void *)(privbuf + wr);
+            memset(p, 0, sizeof(*p));
+            p->magic = GMA900_DMA_PRIV_MAGIC;
+            p->cmd_offset = (uint32_t)sizeof(gma900_cmd_hdr);
+            p->cmd_bytes = cmd_bytes[k];
+            p->flags = 1u;
+            p->total_len = rec_len[k];
+            wr += (uint32_t)sizeof(gma900_dma_priv);
+        }
+        CHECK_EQ_U32(wr, 3u * sizeof(gma900_dma_priv));
+    }
+    /* slice walk: exactly 3 valid records, chained cmd_offset, exact sizes */
+    {
+        uint32_t n = 0;
+        off = 0;
+        while (gma900_cmd_priv_next(privbuf, 3u * sizeof(gma900_dma_priv),
+                                    &off, &got)) {
+            CHECK_EQ_U32(got.magic, GMA900_DMA_PRIV_MAGIC);
+            CHECK_EQ_U32(got.cmd_bytes, cmd_bytes[n]);
+            CHECK_EQ_U32(got.total_len, rec_len[n]);
+            CHECK_EQ_U32(cur_dma_off + sizeof(gma900_cmd_hdr), 16u +
+                         (n == 0u ? 0u : (n == 1u ? rec_len[0] : rec_len[0] + rec_len[1])));
+            cur_dma_off += got.total_len;
+            n++;
+        }
+        CHECK_EQ_U32(n, 3u);
+    }
+    /* a slice of only 2 records sees 2; garbage records are skipped */
+    {
+        uint32_t n = 0;
+        off = 0;
+        while (gma900_cmd_priv_next(privbuf, 2u * sizeof(gma900_dma_priv),
+                                    &off, &got)) {
+            n++;
+        }
+        CHECK_EQ_U32(n, 2u);
+        /* corrupt the first record: skipped, the other two remain */
+        ((gma900_dma_priv *)(void *)privbuf)->magic = 0;
+        n = 0;
+        off = 0;
+        while (gma900_cmd_priv_next(privbuf, 3u * sizeof(gma900_dma_priv),
+                                    &off, &got)) {
+            n++;
+        }
+        CHECK_EQ_U32(n, 2u);
+    }
+}
+
+/* preview.119: hardware DXGK_OPERATION_FILL stripes (1024 px wide, pitch
+ * 4096, at most 4096 rows per XY_COLOR_BLT command) */
+TEST_CASE(test_paging_fill_split)
+{
+    uint32_t rows[8];
+    uint32_t n;
+
+    /* 4 KiB -> 1 row, 1 command */
+    CHECK_EQ_U32(gma900_cmd_fill_rows(4096u), 1u);
+    n = gma900_cmd_fill_chunks(4096u, rows, 8);
+    CHECK_EQ_U32(n, 1u);
+    CHECK_EQ_U32(rows[0], 1u);
+    /* 256 KiB -> 64 rows, 1 command */
+    CHECK_EQ_U32(gma900_cmd_fill_rows(256u * 1024u), 64u);
+    n = gma900_cmd_fill_chunks(256u * 1024u, rows, 8);
+    CHECK_EQ_U32(n, 1u);
+    CHECK_EQ_U32(rows[0], 64u);
+    /* 20 MiB -> 5120 rows -> 2 commands (4096 + 1024) */
+    CHECK_EQ_U32(gma900_cmd_fill_rows(20u * 1024u * 1024u), 5120u);
+    n = gma900_cmd_fill_chunks(20u * 1024u * 1024u, rows, 8);
+    CHECK_EQ_U32(n, 2u);
+    CHECK_EQ_U32(rows[0], 4096u);
+    CHECK_EQ_U32(rows[1], 1024u);
+    /* below one page: no rows (the KMD falls back to the CPU path) */
+    CHECK_EQ_U32(gma900_cmd_fill_rows(4095u), 0u);
+    n = gma900_cmd_fill_chunks(4095u, rows, 8);
+    CHECK_EQ_U32(n, 0u);
+    /* 4096 stripes exactly -> one full command */
+    n = gma900_cmd_fill_chunks(4096u * 4096u, rows, 8);
+    CHECK_EQ_U32(n, 1u);
+    CHECK_EQ_U32(rows[0], 4096u);
+}

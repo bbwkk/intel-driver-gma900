@@ -606,6 +606,40 @@ TEST_CASE(test_wddm_fence_monotonic_no_0x119)
     CHECK(!gma900_fence_ge(4u, 5u));
 }
 
+/* preview.119: MI_BATCH_BUFFER_START encoding (i915_reg.h v3.11 lines 255-256:
+ * MI_INSTR(0x31,0) | MI_BATCH_GTT(2<<6) = 0x18800080, DW1 = GTT address) and
+ * wrap-boundary padding for the 2-DWORD packet. */
+TEST_CASE(test_ring_emit_batch_start_wrap)
+{
+    gma900_ring *r = test_ring_setup();
+    uint32_t *ring32 = (uint32_t *)g_ring;
+
+    CHECK_EQ_U32(GMA900_MI_BATCH_BUFFER_START, 0x18800000u);
+    CHECK_EQ_U32(GMA900_MI_BATCH_GTT, 0x00000080u);
+    CHECK_EQ_U32(GMA900_MI_BATCH_BUFFER_END, 0x05000000u);
+
+    r->started = 1;
+    r->tail = 0;
+    g_mmio[GMA900_PRB0_HEAD >> 2] = 0;
+    gma900_ring_emit_batch_start(r, 0x0FF3C000u);
+    CHECK_EQ_U32(ring32[0], GMA900_MI_BATCH_BUFFER_START | GMA900_MI_BATCH_GTT);
+    CHECK_EQ_U32(ring32[1], 0x0FF3C000u);
+    CHECK_EQ_U32(r->tail, 8u);
+
+    /* 4 bytes left before the wrap: the 2-DWORD packet must be moved to 0 and
+     * the tail padded with MI_NOOP (no split at the 0x4000 boundary) */
+    r->tail = GMA900_RING_SIZE - 4u;
+    gma900_ring_emit_batch_start(r, 0x0FF3C100u);
+    CHECK_EQ_U32(ring32[(GMA900_RING_SIZE / 4u) - 1u], GMA900_MI_NOOP);
+    CHECK_EQ_U32(ring32[0], GMA900_MI_BATCH_BUFFER_START | GMA900_MI_BATCH_GTT);
+    CHECK_EQ_U32(ring32[1], 0x0FF3C100u);
+    CHECK_EQ_U32(r->tail & 7u, 0u);
+    CHECK(r->wrap_count > 0u);
+
+    /* MI_BATCH_BUFFER_END opcode value is what the batch pool appends */
+    CHECK_EQ_U32(GMA900_MI_BATCH_BUFFER_END, 0x05000000u);
+}
+
 TEST_CASE(test_ring_start_stop)
 {
     gma900_ring *r = test_ring_setup();

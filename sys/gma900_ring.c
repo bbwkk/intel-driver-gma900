@@ -144,6 +144,19 @@ void gma900_ring_write_tail(gma900_ring *r)
 /* The Gen3 ring instruction parser does not accept a command split across
  * the ring wrap: before a multi-DWORD packet that would straddle the end of
  * the buffer, pad the remainder with MI_NOOP up to the boundary. */
+/* preview.119: start a batch buffer in the GTT (docs/reference/i915_reg_dma_blt.h:
+ * i915_reg.h v3.11 lines 255-256 MI_BATCH_BUFFER_START = MI_INSTR(0x31, 0),
+ * MI_BATCH_GTT = (2 << 6)).  2 DWORDs; padded at the ring wrap boundary. */
+void gma900_ring_emit_batch_start(gma900_ring *r, uint32_t batch_gtt_addr)
+{
+    if (r == NULL) {
+        return;
+    }
+    gma900_ring_pad_for_packet(r, 2);
+    gma900_ring_put(r, GMA900_MI_BATCH_BUFFER_START | GMA900_MI_BATCH_GTT);
+    gma900_ring_put(r, batch_gtt_addr & ~3u);
+}
+
 void gma900_ring_pad_for_packet(gma900_ring *r, uint32_t dwords)
 {
     uint32_t need;
@@ -637,6 +650,34 @@ NTSTATUS gma900_ring_init_device(GMA900_DEVICE *device)
     gma900_mark_value("Gma900BltSrcGtt", r->src_gtt);
     gma900_mark_value("Gma900BltDstGtt", r->dst_gtt);
 
+    /* preview.119: GGTT batch pool - 8 x 32 KiB MmNonCached slots for
+     * MI_BATCH_BUFFER_START (0x0FF3C000 .. 0x0FF7BFFF) */
+    r->batch_buf = (uint8_t *)MmAllocateContiguousMemorySpecifyCache(
+        GMA900_BATCH_POOL_SIZE, lowest, highest, boundary, MmNonCached);
+    if (r->batch_buf == NULL) {
+        DbgPrint("gma900: ring: batch pool allocation failed\n");
+        status = STATUS_INSUFFICIENT_RESOURCES;
+        goto fail;
+    }
+    RtlZeroMemory(r->batch_buf, GMA900_BATCH_POOL_SIZE);
+    r->batch_phys = (uint32_t)MmGetPhysicalAddress(r->batch_buf).QuadPart;
+    r->batch_gtt = GMA900_BATCH_POOL_GTT;
+    {
+        uint32_t p;
+        for (p = 0; p < GMA900_BATCH_POOL_PAGES; p++) {
+            ((volatile ULONG *)device->GttBase)[(r->batch_gtt >> 12) + p] =
+                ((r->batch_phys + p * 4096u) & 0xFFFFF000u) | 0x1u;
+        }
+        /* posting read-back: the GTT writes must land before any batch start */
+        (void)((volatile ULONG *)device->GttBase)[(r->batch_gtt >> 12) +
+                                                  GMA900_BATCH_POOL_PAGES - 1];
+    }
+    DbgPrint("gma900: batch pool: phys=%08lx gtt=%08lx (%u slots x %u B)\n",
+             (unsigned long)r->batch_phys, (unsigned long)r->batch_gtt,
+             (unsigned)GMA900_BATCH_SLOT_COUNT,
+             (unsigned)GMA900_BATCH_SLOT_SIZE);
+    gma900_mark_value("Gma900BatchGtt", r->batch_gtt);
+
     /* HWS_PGA: physical, page aligned address of the status page */
     ((volatile ULONG *)device->MmioBase)[GMA900_HWS_PGA >> 2] =
         r->hws_phys & 0xFFFFF000u;
@@ -651,6 +692,10 @@ NTSTATUS gma900_ring_init_device(GMA900_DEVICE *device)
     return STATUS_SUCCESS;
 
 fail:
+    if (r->batch_buf != NULL) {
+        MmFreeContiguousMemory(r->batch_buf);
+        r->batch_buf = NULL;
+    }
     if (r->src_buf != NULL) {
         MmFreeContiguousMemory(r->src_buf);
         r->src_buf = NULL;
@@ -696,6 +741,16 @@ void gma900_ring_free_device(GMA900_DEVICE *device)
             ((volatile ULONG *)device->GttBase)[(r->src_gtt >> 12) + p] = 0;
             ((volatile ULONG *)device->GttBase)[(r->dst_gtt >> 12) + p] = 0;
         }
+    }
+    if (device->GttBase != NULL && r->batch_gtt != 0u) {
+        uint32_t p;
+        for (p = 0; p < GMA900_BATCH_POOL_PAGES; p++) {
+            ((volatile ULONG *)device->GttBase)[(r->batch_gtt >> 12) + p] = 0;
+        }
+    }
+    if (r->batch_buf != NULL) {
+        MmFreeContiguousMemory(r->batch_buf);
+        r->batch_buf = NULL;
     }
     if (r->src_buf != NULL) {
         MmFreeContiguousMemory(r->src_buf);
@@ -756,6 +811,10 @@ NTSTATUS gma900_ring_escape_io(GMA900_DEVICE *device, PVOID private_data,
         ((uint32_t *)private_data)[1] == GMA900_RING_ESCAPE_OP_BLT_TEST) {
         return gma900_ring_blt_test_io(device, private_data, size);
     }
+    if (size >= sizeof(gma900_batch_escape) &&
+        ((uint32_t *)private_data)[1] == GMA900_RING_ESCAPE_OP_BATCH_TEST) {
+        return gma900_ring_batch_test_io(device, private_data, size);
+    }
     if (size >= sizeof(gma900_blt_stats_escape) &&
         ((uint32_t *)private_data)[1] == GMA900_RING_ESCAPE_OP_BLT_STATS) {
         gma900_blt_stats_escape *st = (gma900_blt_stats_escape *)private_data;
@@ -800,6 +859,11 @@ NTSTATUS gma900_ring_escape_io(GMA900_DEVICE *device, PVOID private_data,
         st->umd_dma_patched = device->umd_dma_patched;
         st->umd_dma_submitted = device->umd_dma_submitted;
         st->umd_dma_cmds = device->umd_dma_cmds;
+        st->use_batch_buffer = gma900_use_batch_buffer;
+        st->batch_submitted = device->batch_submitted;
+        st->batch_fallbacks = device->batch_fallbacks;
+        st->paging_hw_fills = device->paging_hw_fills;
+        st->paging_fill_bytes = device->paging_fill_bytes;
         return STATUS_SUCCESS;
     }
     if (size < sizeof(gma900_ring_escape)) {
@@ -1050,6 +1114,322 @@ static uint32_t blt_copy(GMA900_DEVICE *device, uint32_t dst_addr, int32_t dx1,
 }
 
 /* the 256x256 unique pattern of test 2 */
+/* preview.119: submit a validated Gen3 command stream through
+ * MI_BATCH_BUFFER_START from the GGTT batch pool.  Returns 1 on success
+ * (batch_submitted++), 0 when a slot is still busy / the pool is missing -
+ * the caller falls back to the inline PRB0 path (batch_fallbacks++). */
+int gma900_ring_submit_batch(GMA900_DEVICE *device, const uint32_t *cmds,
+                             uint32_t num_dwords, uint32_t fence_tag,
+                             int is_wddm_fence)
+{
+    gma900_ring *r;
+    uint32_t off = 0;
+    int any = 0;
+
+    if (device == NULL || cmds == NULL || num_dwords == 0u) {
+        return 0;
+    }
+    r = &device->ring;
+    if (r->batch_buf == NULL || r->batch_gtt == 0u || r->ready == 0u ||
+        r->hws == NULL) {
+        return 0;
+    }
+    while (off < num_dwords) {
+        uint32_t chunk = num_dwords - off;
+        uint32_t max_cmds = (GMA900_BATCH_SLOT_SIZE / 4u) - 4u;
+        uint32_t idx, tries, end_dw, irql, k;
+        uint8_t *slot;
+        uint32_t *dw;
+
+        if (chunk > max_cmds) {
+            chunk = max_cmds;
+        }
+        idx = r->batch_cursor & (GMA900_BATCH_SLOT_COUNT - 1u);
+        /* wait up to 20 ms for a busy slot to drain */
+        for (tries = 0; tries < 20000u; tries++) {
+            uint32_t tag = r->slot_fence[idx];
+            int busy = 0;
+            if (tag != 0u) {
+                uint32_t done;
+                if (r->slot_wddm[idx] != 0u) {
+                    done = *(volatile uint32_t *)(r->hws +
+                                                   GMA900_HWS_WDDM_FENCE_OFF);
+                } else {
+                    done = *(volatile uint32_t *)(r->hws +
+                                                   GMA900_HWS_SEQNO_OFF);
+                }
+                busy = !gma900_fence_ge(done, tag);
+            }
+            if (!busy) {
+                break;
+            }
+            KeStallExecutionProcessor(1);
+        }
+        if (tries >= 20000u) {
+            return 0;
+        }
+        r->batch_cursor++;
+        slot = r->batch_buf + (size_t)idx * GMA900_BATCH_SLOT_SIZE;
+        dw = (uint32_t *)slot;
+        for (k = 0; k < chunk; k++) {
+            dw[k] = cmds[off + k];
+        }
+        end_dw = chunk;
+        dw[end_dw++] = GMA900_MI_FLUSH;
+        dw[end_dw++] = GMA900_MI_BATCH_BUFFER_END;
+        if ((end_dw & 1u) != 0u) {
+            dw[end_dw++] = GMA900_MI_NOOP;
+        }
+        /* posting read of the slot + mfence: the batch must be in RAM before
+         * PRB0_TAIL is published */
+        (void)*(volatile uint32_t *)(slot + (size_t)(end_dw - 1u) * 4u);
+        __asm__ __volatile__("mfence" ::: "memory");
+
+        if (!blt_ring_reserve(device, 16u, &irql)) {
+            return any;
+        }
+        gma900_ring_emit_batch_start(r, r->batch_gtt +
+                                        idx * GMA900_BATCH_SLOT_SIZE);
+        gma900_ring_write_tail(r);
+        gma900_ring_unlock(r, irql);
+        r->slot_fence[idx] = fence_tag;
+        r->slot_wddm[idx] = is_wddm_fence ? 1u : 0u;
+        any = 1;
+        off += chunk;
+    }
+    if (any) {
+        device->batch_submitted++;
+    }
+    return any;
+}
+
+/* run one batch + HWS[0x80] seqno fence and wait for it (test helper) */
+static uint32_t batch_run(GMA900_DEVICE *device, const uint32_t *cmds,
+                          uint32_t ndw, uint32_t seqno)
+{
+    gma900_ring *r = &device->ring;
+    uint32_t tries, irql;
+
+    if (!gma900_ring_submit_batch(device, cmds, ndw, seqno, 0)) {
+        return 1u;
+    }
+    if (!blt_ring_reserve(device, 16u, &irql)) {
+        return 2u;
+    }
+    gma900_ring_emit_mi_flush(r);
+    gma900_ring_emit_mi_store_data_index(r, GMA900_HWS_SEQNO_OFF, seqno);
+    gma900_ring_emit_mi_user_interrupt(r);
+    gma900_ring_write_tail(r);
+    gma900_ring_unlock(r, irql);
+    for (tries = 0; tries < 20000u; tries++) {
+        if (*(volatile uint32_t *)(r->hws + GMA900_HWS_SEQNO_OFF) == seqno) {
+            return 0u;
+        }
+        KeStallExecutionProcessor(1);
+    }
+    return 3u;
+}
+
+NTSTATUS gma900_ring_batch_test_io(GMA900_DEVICE *device, PVOID private_data,
+                                   ULONG size)
+{
+    gma900_batch_escape *io = (gma900_batch_escape *)private_data;
+    gma900_ring *r = &device->ring;
+    volatile uint32_t *mmio = (volatile uint32_t *)device->MmioBase;
+    uint32_t *dst;
+    uint32_t x, y, mism, i;
+    uint32_t cmds[256];
+    uint64_t freq, t0, t1;
+    uint32_t rc = 0;
+    const uint32_t pitch = GMA900_BLT_TEST_PITCH;
+    const uint32_t br13 = (3u << 24) | (GMA900_BLT_ROP_PATCOPY << 16) | pitch;
+    const uint32_t copy_br13 = (3u << 24) | (GMA900_BLT_ROP_COPY << 16) | pitch;
+    const uint32_t xy_color = GMA900_XY_COLOR_BLT_CMD |
+                              GMA900_BLT_WRITE_ALPHA | GMA900_BLT_WRITE_RGB;
+    const uint32_t xy_copy = GMA900_XY_SRC_COPY_BLT_CMD |
+                             GMA900_BLT_WRITE_ALPHA | GMA900_BLT_WRITE_RGB;
+
+    if (device == NULL || io == NULL || size < sizeof(gma900_batch_escape) ||
+        io->size != sizeof(gma900_batch_escape)) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    RtlZeroMemory(io, sizeof(*io));
+    io->size = (uint32_t)sizeof(*io);
+    io->op = GMA900_RING_ESCAPE_OP_BATCH_TEST;
+    io->status = GMA900_RING_ESCAPE_STATUS_NOT_READY;
+    io->dw0 = GMA900_MI_BATCH_BUFFER_START | GMA900_MI_BATCH_GTT;
+    io->batch_gtt = r->batch_gtt;
+    io->dw1 = r->batch_gtt;
+    if (device->MmioBase != NULL) {
+        io->head = mmio[GMA900_PRB0_HEAD >> 2];
+        io->tail = mmio[GMA900_PRB0_TAIL >> 2];
+        io->ipehr = mmio[GMA900_IPEHR >> 2];
+        io->ipeir = mmio[GMA900_IPEIR >> 2];
+        io->instdone = mmio[GMA900_INSTDONE >> 2];
+        io->acthd = mmio[GMA900_ACTHD >> 2];
+        io->eir = mmio[GMA900_EIR >> 2];
+        io->esr = mmio[GMA900_ESR >> 2];
+    }
+    if (r->enabled == 0u || r->started == 0u || r->src_buf == NULL ||
+        r->dst_buf == NULL || r->batch_buf == NULL || r->hws == NULL ||
+        r->ring == NULL) {
+        return STATUS_SUCCESS;
+    }
+    dst = (uint32_t *)r->dst_buf;
+
+    /* prepare src: solid 0x55667788 (one-command batch) */
+    {
+        uint32_t n = 0;
+        cmds[n++] = xy_color;
+        cmds[n++] = br13;
+        cmds[n++] = 0;
+        cmds[n++] = ((uint32_t)GMA900_BLT_TEST_H << 16) | GMA900_BLT_TEST_W;
+        cmds[n++] = r->src_gtt;
+        cmds[n++] = 0x55667788u;
+        if (batch_run(device, cmds, n, ++r->seqno) != 0u) {
+            rc = 1;
+            goto out;
+        }
+    }
+    /* B1: 3 commands in one batch (fill dst, sub-rect dst, copy src -> dst) */
+    {
+        uint32_t n = 0;
+        cmds[n++] = xy_color;
+        cmds[n++] = br13;
+        cmds[n++] = 0;
+        cmds[n++] = ((uint32_t)GMA900_BLT_TEST_H << 16) | GMA900_BLT_TEST_W;
+        cmds[n++] = r->dst_gtt;
+        cmds[n++] = 0x11223344u;
+        cmds[n++] = xy_color;
+        cmds[n++] = br13;
+        cmds[n++] = (30u << 16) | 40u;
+        cmds[n++] = (150u << 16) | 200u;
+        cmds[n++] = r->dst_gtt;
+        cmds[n++] = 0xCAFEBABEu;
+        cmds[n++] = xy_copy;
+        cmds[n++] = copy_br13;
+        cmds[n++] = (10u << 16) | 10u;
+        cmds[n++] = (90u << 16) | 110u;
+        cmds[n++] = r->dst_gtt;
+        cmds[n++] = 0;
+        cmds[n++] = pitch;
+        cmds[n++] = r->src_gtt;
+        if (batch_run(device, cmds, n, ++r->seqno) != 0u) {
+            rc = 1;
+            goto out;
+        }
+    }
+    mism = 0;
+    for (y = 0; y < GMA900_BLT_TEST_H; y++) {
+        for (x = 0; x < GMA900_BLT_TEST_W; x++) {
+            uint32_t e = 0x11223344u;
+            if (x >= 40u && x < 200u && y >= 30u && y < 150u) {
+                e = 0xCAFEBABEu;
+            }
+            if (x >= 10u && x < 110u && y >= 10u && y < 90u) {
+                e = 0x55667788u;
+            }
+            if (dst[y * GMA900_BLT_TEST_W + x] != e) {
+                mism++;
+            }
+        }
+    }
+    io->b1_pixels = GMA900_BLT_TEST_W * GMA900_BLT_TEST_H;
+    io->b1_mismatch = mism;
+    if (mism != 0u) {
+        rc = 1;
+    }
+
+    /* B2: 200 batches x 16 full XY_SRC_COPY_BLT (3200 BLT commands) */
+    {
+        uint32_t n = 0, b;
+        for (i = 0; i < 16u; i++) {
+            cmds[n++] = xy_copy;
+            cmds[n++] = copy_br13;
+            cmds[n++] = 0;
+            cmds[n++] = ((uint32_t)GMA900_BLT_TEST_H << 16) |
+                        GMA900_BLT_TEST_W;
+            cmds[n++] = r->dst_gtt;
+            cmds[n++] = 0;
+            cmds[n++] = pitch;
+            cmds[n++] = r->src_gtt;
+        }
+        freq = blt_qpc_freq();
+        t0 = blt_qpc();
+        for (b = 0; b < 200u; b++) {
+            if (batch_run(device, cmds, n, ++r->seqno) != 0u) {
+                rc = 1;
+                goto out;
+            }
+            io->b2_batches++;
+        }
+        t1 = blt_qpc();
+        io->b2_us = blt_us(t1 - t0, freq);
+        io->b2_cmds = 200u * 16u;
+        io->b2_mbytes_per_s = blt_div64(
+            200ull * 16ull * (uint64_t)GMA900_BLT_TEST_SIZE,
+            (uint64_t)(io->b2_us != 0u ? io->b2_us : 1u));
+    }
+    /* control batch: repaint all + sub-rect, verify all 65536 pixels */
+    {
+        uint32_t n = 0;
+        cmds[n++] = xy_color;
+        cmds[n++] = br13;
+        cmds[n++] = 0;
+        cmds[n++] = ((uint32_t)GMA900_BLT_TEST_H << 16) | GMA900_BLT_TEST_W;
+        cmds[n++] = r->dst_gtt;
+        cmds[n++] = 0x55AA55AAu;
+        cmds[n++] = xy_color;
+        cmds[n++] = br13;
+        cmds[n++] = (30u << 16) | 20u;
+        cmds[n++] = (120u << 16) | 100u;
+        cmds[n++] = r->dst_gtt;
+        cmds[n++] = 0xDEADBEEFu;
+        if (batch_run(device, cmds, n, ++r->seqno) != 0u) {
+            rc = 1;
+            goto out;
+        }
+    }
+    mism = 0;
+    for (y = 0; y < GMA900_BLT_TEST_H; y++) {
+        for (x = 0; x < GMA900_BLT_TEST_W; x++) {
+            uint32_t e = 0x55AA55AAu;
+            if (x >= 20u && x < 100u && y >= 30u && y < 120u) {
+                e = 0xDEADBEEFu;
+            }
+            if (dst[y * GMA900_BLT_TEST_W + x] != e) {
+                mism++;
+            }
+        }
+    }
+    io->b2_pixels = GMA900_BLT_TEST_W * GMA900_BLT_TEST_H;
+    io->b2_mismatch = mism;
+    if (mism != 0u) {
+        rc = 1;
+    }
+
+out:
+    if (device->MmioBase != NULL) {
+        io->head = mmio[GMA900_PRB0_HEAD >> 2];
+        io->tail = mmio[GMA900_PRB0_TAIL >> 2];
+        io->ipehr = mmio[GMA900_IPEHR >> 2];
+        io->ipeir = mmio[GMA900_IPEIR >> 2];
+        io->instdone = mmio[GMA900_INSTDONE >> 2];
+        io->acthd = mmio[GMA900_ACTHD >> 2];
+        io->eir = mmio[GMA900_EIR >> 2];
+        io->esr = mmio[GMA900_ESR >> 2];
+    }
+    io->seqno = r->seqno;
+    io->hws = r->hws != NULL
+                  ? *(volatile uint32_t *)(r->hws + GMA900_HWS_SEQNO_OFFSET)
+                  : 0;
+    io->irq = r->user_irq_count;
+    io->batch_submitted = device->batch_submitted;
+    io->batch_fallbacks = device->batch_fallbacks;
+    io->status = rc;
+    return STATUS_SUCCESS;
+}
+
 static uint32_t blt_pattern(uint32_t x, uint32_t y)
 {
     return 0xFF000000u | ((y & 0xFFu) << 8) | (x & 0xFFu) |

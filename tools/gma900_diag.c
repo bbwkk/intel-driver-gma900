@@ -743,6 +743,11 @@ static int run_blt_stats(void)
     printf("  umd_dma_patched       : %u\n", (unsigned)st.umd_dma_patched);
     printf("  umd_dma_submitted     : %u\n", (unsigned)st.umd_dma_submitted);
     printf("  umd_dma_cmds          : %u\n", (unsigned)st.umd_dma_cmds);
+    printf("  use_batch_buffer      : %u\n", (unsigned)st.use_batch_buffer);
+    printf("  batch_submitted       : %u\n", (unsigned)st.batch_submitted);
+    printf("  batch_fallbacks       : %u\n", (unsigned)st.batch_fallbacks);
+    printf("  paging_hw_fills       : %u\n", (unsigned)st.paging_hw_fills);
+    printf("  paging_fill_bytes     : %u\n", (unsigned)st.paging_fill_bytes);
     if (fn_close != NULL) {
         GMA900_D3DKMT_CLOSEADAPTER ca;
         memset(&ca, 0, sizeof(ca));
@@ -751,6 +756,85 @@ static int run_blt_stats(void)
     }
     ReleaseDC(NULL, hdc);
     return (nt != 0) ? 1 : 0;
+}
+
+static int run_batch_test(void)
+{
+    HMODULE gdi;
+    GMA900_FN_OPENFROMHDC fn_open;
+    GMA900_FN_ESCAPE fn_escape;
+    GMA900_FN_CLOSEADAPTER fn_close;
+    GMA900_D3DKMT_OPENADAPTERFROMHDC oa;
+    HDC hdc = GetDC(NULL);
+    LONG nt;
+    gma900_batch_escape io;
+    GMA900_D3DKMT_ESCAPE esc;
+    int bad = 0;
+
+    printf("\n[MI_BATCH_BUFFER_START self-test via D3DKMTEscape]\n");
+    gdi = GetModuleHandleA("gdi32.dll");
+    fn_open = gdi ? (GMA900_FN_OPENFROMHDC)GetProcAddress(
+                        gdi, "D3DKMTOpenAdapterFromHdc")
+                  : NULL;
+    fn_escape = gdi ? (GMA900_FN_ESCAPE)GetProcAddress(gdi, "D3DKMTEscape")
+                    : NULL;
+    fn_close = gdi ? (GMA900_FN_CLOSEADAPTER)GetProcAddress(
+                         gdi, "D3DKMTCloseAdapter")
+                   : NULL;
+    if (fn_open == NULL || fn_escape == NULL || hdc == NULL) {
+        printf("  error: gdi32 entry points unavailable\n");
+        return 1;
+    }
+    memset(&oa, 0, sizeof(oa));
+    oa.hDc = hdc;
+    nt = fn_open(&oa);
+    if (nt != 0 || oa.hAdapter == 0) {
+        printf("  D3DKMTOpenAdapterFromHdc nt=0x%08lx\n", (unsigned long)nt);
+        printf("  error: cannot open the display adapter\n");
+        ReleaseDC(NULL, hdc);
+        return 1;
+    }
+    memset(&io, 0, sizeof(io));
+    io.size = (uint32_t)sizeof(io);
+    io.op = GMA900_RING_ESCAPE_OP_BATCH_TEST;
+    memset(&esc, 0, sizeof(esc));
+    esc.hAdapter = oa.hAdapter;
+    esc.pPrivateDriverData = &io;
+    esc.PrivateDriverDataSize = (UINT)sizeof(io);
+    nt = fn_escape(&esc);
+    printf("  escape nt=0x%08lx status=%u\n", (unsigned long)nt,
+           (unsigned)io.status);
+    printf("  batch: DW0=0x%08x DW1=0x%08x (gtt 0x%08x)\n",
+           (unsigned)io.dw0, (unsigned)io.dw1, (unsigned)io.batch_gtt);
+    printf("  B1 3-command batch          : mismatches %u / %u\n",
+           (unsigned)io.b1_mismatch, (unsigned)io.b1_pixels);
+    printf("  B2 %u batches / %u BLT cmds : mismatches %u / %u\n",
+           (unsigned)io.b2_batches, (unsigned)io.b2_cmds,
+           (unsigned)io.b2_mismatch, (unsigned)io.b2_pixels);
+    printf("  B2 time %u us -> %u MB/s (batch submit)\n",
+           (unsigned)io.b2_us, (unsigned)io.b2_mbytes_per_s);
+    printf("  ring: HEAD=0x%08x TAIL=0x%08x seqno=%u hws=%u irq=%u\n",
+           (unsigned)io.head, (unsigned)io.tail, (unsigned)io.seqno,
+           (unsigned)io.hws, (unsigned)io.irq);
+    printf("  diag: IPEHR=0x%08x IPEIR=0x%08x ACTHD=0x%08x "
+           "INSTDONE=0x%08x ESR=0x%08x EIR=0x%08x\n",
+           (unsigned)io.ipehr, (unsigned)io.ipeir, (unsigned)io.acthd,
+           (unsigned)io.instdone, (unsigned)io.esr, (unsigned)io.eir);
+    printf("  batch_submitted=%u batch_fallbacks=%u\n",
+           (unsigned)io.batch_submitted, (unsigned)io.batch_fallbacks);
+    if (nt != 0 || io.status != 0u || io.b1_mismatch != 0u ||
+        io.b2_mismatch != 0u) {
+        bad = 1;
+    }
+    printf("  result: %s\n", bad ? "FAIL" : "PASS");
+    if (fn_close != NULL) {
+        GMA900_D3DKMT_CLOSEADAPTER ca;
+        memset(&ca, 0, sizeof(ca));
+        ca.hAdapter = oa.hAdapter;
+        fn_close(&ca);
+    }
+    ReleaseDC(NULL, hdc);
+    return bad;
 }
 
 static int run_blt_test(void)
@@ -888,6 +972,14 @@ int main(int argc, char **argv)
         for (argi = 1; argi < argc; argi++) {
             if (strcmp(argv[argi], "--blt-stats") == 0) {
                 int rc = run_blt_stats();
+                if (g_diag_log != NULL) {
+                    fclose(g_diag_log);
+                    g_diag_log = NULL;
+                }
+                return rc;
+            }
+            if (strcmp(argv[argi], "--test-batch") == 0) {
+                int rc = run_batch_test();
                 if (g_diag_log != NULL) {
                     fclose(g_diag_log);
                     g_diag_log = NULL;

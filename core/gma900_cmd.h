@@ -35,6 +35,8 @@ typedef struct gma900_dma_priv {
     uint32_t cmd_bytes;   /* validated Gen3 command length in bytes */
     uint32_t patched_cnt; /* number of addresses patched in DxgkDdiPatch */
     uint32_t flags;       /* copy of hdr->flags */
+    uint32_t total_len;   /* preview.119: pRender->CommandLength of this record
+                           * (the DMA buffer may pack several Render records) */
     void    *dma_va;      /* kernel VA of pDmaBuffer, set by DxgkDdiPatch */
 } gma900_dma_priv;
 
@@ -63,5 +65,16 @@ int gma900_cmd_validate(const uint32_t *dwords, uint32_t num_dwords,
 int gma900_cmd_validate_patch_offset(const uint32_t *cmd_dwords,
                                      uint32_t num_dwords,
                                      uint32_t rel_byte_offset);
+
+/* preview.119: hardware paging FILL geometry (1024-px wide stripes, pitch
+ * 4096 bytes, at most 4096 rows per XY_COLOR_BLT command). */
+uint32_t gma900_cmd_fill_rows(uint32_t fill_size);
+uint32_t gma900_cmd_fill_chunks(uint32_t fill_size, uint32_t *out_rows,
+                                uint32_t max_chunks);
+
+/* preview.119: walk the 'G9DM' records of a DMA private-data slice: returns
+ * the next valid record at *off (advancing *off past it) or 0 at the end. */
+int gma900_cmd_priv_next(const void *priv_base, uint32_t priv_len,
+                         uint32_t *off, gma900_dma_priv *out_priv);
 
 #endif /* GMA900_CORE_GMA900_CMD_H */

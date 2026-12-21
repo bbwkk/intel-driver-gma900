@@ -966,7 +966,7 @@ static int umd_res_hw_blt_ok(UMD_DEVICE *d, UMD_RESOURCE *r)
 {
     return d != NULL && r != NULL && d->hContext != NULL &&
            d->cbs.pfnRenderCb != NULL && d->cmd.cmd_buf != NULL &&
-           r->pool == 2 && r->hAllocation != 0 &&
+           (r->pool == 2 || r->pool == 3) && r->hAllocation != 0 &&
            (r->Format == 21 || r->Format == 22) && r->Pitch > 0 &&
            r->Pitch <= 0xFFFF && (r->Pitch & 3) == 0 && !r->cpu_used;
 }

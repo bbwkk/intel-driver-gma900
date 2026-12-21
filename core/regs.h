@@ -267,3 +267,16 @@
 #define GMA900_I915_USER_INTERRUPT (1u << 1)
 
 #endif /* GMA900_CORE_REGS_H */
+
+
+/* ---- MI_BATCH_BUFFER_START / END (Gen3) -----------------------------
+ * i915_reg.h v3.11 lines 201, 250-256 (excerpt in
+ * docs/reference/i915_reg_dma_blt.h):
+ *   MI_BATCH_BUFFER_END   = MI_INSTR(0x0a, 0) = 0x05000000
+ *   MI_BATCH_BUFFER_START = MI_INSTR(0x31, 0) = 0x18800000
+ *   MI_BATCH_GTT          = (2 << 6)          = 0x00000080
+ * A Gen3 batch buffer is started with DW0 = START | GTT and DW1 = the GTT
+ * address (4-byte aligned); the batch ends with MI_BATCH_BUFFER_END. */
+#define GMA900_MI_BATCH_BUFFER_START 0x18800000u
+#define GMA900_MI_BATCH_GTT          0x00000080u
+#define GMA900_MI_BATCH_BUFFER_END   0x05000000u

@@ -1,3 +1,61 @@
+- **preview.119 (Stage 5, step 2 — MI_BATCH_BUFFER_START + HW paging FILL)**:
+  1) Исправлены недочёты preview.118: `gma900_dma_priv` получил `total_len`
+  (pRender->CommandLength); `DxgkDdiRender` сдвигает `pDmaBufferPrivateData`
+  на sizeof(priv) после записи (несколько Render в одном DMA-буфере);
+  passthrough ничего не пишет; `DxgkDdiPresent` больше НЕ обнуляет priv;
+  `DxgkDdiPatch`/`DxgkDdiSubmitCommand` читают срез
+  [DmaBufferPrivateDataSubmissionStartOffset..EndOffset) и обходят ВСЕ
+  'G9DM'-записи (chain cur_dma_off += prev->total_len, cmd_offset абсолютный);
+  UMD разрешает pool==2||3 (backbuffer D3D9Ex идёт с pool=3).
+  2) MI_BATCH_BUFFER_START (i915_reg.h v3.11 стр. 201/250-256:
+  START=MI_INSTR(0x31,0)=0x18800000, GTT=(2<<6)=0x80, END=MI_INSTR(0x0a,0)=
+  0x05000000; выдержка в docs/reference/i915_reg_dma_blt.h, константы в
+  core/regs.h).  GGTT batch pool 256 КБ (8 слотов × 32 КБ, MmNonCached,
+  0x0FF3C000..0x0FF7BFFF, 64 страницы GTT), GMA900_RING_RESERVE=0xC4000
+  (784 КБ).  `gma900_ring_emit_batch_start` (pad_for_packet(2) + DW0|GTT +
+  DW1=gtt&~3), `gma900_ring_submit_batch` (слот (cursor++)&7, занятость по
+  slot_fence/slot_wddm против HWS[0x84]/HWS[0x80] до 20 мс, запись команд +
+  MI_FLUSH + MI_BATCH_BUFFER_END (+NOOP при нечётном), posting read+mfence,
+  reserve(16) под спинлоком, write_tail; таймаут → 0 → inline fallback).
+  Kill-switch `Gma900UseBatchBuffer` (default 1).  SubmitCommand для каждой
+  'G9DM'-записи: batch (если use_batch_buffer) иначе inline preview.118;
+  batch_fallbacks++.  Stats: use_batch_buffer, batch_submitted,
+  batch_fallbacks, paging_hw_fills, paging_fill_bytes (в конце
+  gma900_blt_stats_escape).  3) Аппаратный DXGK_OPERATION_FILL в
+  `DxgkDdiBuildPagingBuffer`: при op==1, ring.ready, segment==1,
+  FillSize>=4096 & кратно 4096 — полосы 1024 px (pitch 4096), до 4096 строк
+  на XY_COLOR_BLT (`gma900_cmd_fill_rows/chunks`), MI_FLUSH, затем
+  `paging_hw_emitted=1` → SubmitCommand закрывает paging-фенс через
+  HWS[0x84].  4) Диагностика: escape op 4 `gma900_batch_escape` +
+  `gma900-diag.exe --test-batch` (B1 3 команды: fill 0x11223344 + subrect
+  [40..200,30..150) 0xCAFEBABE + copy 100x80 src->dst(10,10), проверка
+  65536 пикселей; B2 200 батчей × 16 XY_SRC_COPY_BLT full 256x256 = 3200
+  команд, финальная контрольная заливка 0x55AA55AA + subrect) + новые поля
+  в --blt-stats.  Тесты: test_ring_emit_batch_start_wrap,
+  test_cmd_multi_render_priv_slice (3 записи, chained cmd_offset),
+  test_paging_fill_split (4К/256К/20М) — **946 assertions**.  d3d9_dma_test
+  расширен Тестом E (64×ColorFill+StretchRect в одном батче).
+  **Железо (Aero, Win7 x86):** `batchtest_119.txt`: B1 0/65536, B2 200
+  батчей / 3200 команд 0/65536, 604095 мкс = **1388 МБ/с**, HEAD==TAIL,
+  IPEHR=0, EIR=ESR=0, batch_submitted=204, batch_fallbacks=0, PASS;
+  `d3d9_dma_test_119.txt`: A/B/C/D/E — A 0/65536, B 0/65536, E 64×
+  ColorFill+StretchRect failures 0, D 10 кадров failures 0, PASS;
+  `blt_stats_after_119.txt`: ring_ready=1, hw_blt_copy_rects=551,
+  fallbacks=0, async 527/527, sync 177, ring_reset_count=0, EIR=ESR=0,
+  use_batch_buffer=1, batch_submitted=205, batch_fallbacks=0,
+  umd_dma_rendered=153, umd_dma_patched=2, umd_dma_submitted=2,
+  umd_dma_cmds=133, paging_hw_fills=0; d3d9_test done 10 presents,
+  d3d10l9 FL 0x9100, --test-blt PASS (1327.7 МБ/с); Aero enabled=1,
+  Gma900DebugTrace=0, gma900umd.debug отсутствует; eventlog без 1001/4101.
+  **Остаётся:** счётчик umd_dma_rendered (153) >> patched (2) — dxgkrnl
+  вызывает DxgkDdiRender чаще, чем приходит один Patch/Submit на DMA-буфер
+  (Patch/Submit работают по DMA-буферу, Render — по команде; расхождение
+  семантики счётчиков, не потеря данных: cmds=133 исполнены).  VERSION=
+  0.4.0-preview.119, INF 12/21/2026,8.15.4.119.  Артефакты: general/l119/
+  {batchtest_119.txt, d3d9_dma_test_119.txt, blt_stats_before_119.txt,
+  blt_stats_after_119.txt, d3d9_test_119.txt, d3d10l9_test_119.txt,
+  blttest_119.txt, aero_119.png, eventlog_system_119.txt, gma900.sys,
+  gma900umd.dll, gma900-diag.exe, d3d9_dma_test.exe}.
 - **preview.118 (Stage 5, step 1 — WDDM UMD->KMD DMA-конвейер)**: новый общий
   модуль `core/gma900_cmd.h/.c` (заголовок `'G9CM'` 16 Б, `'G9DM'` в
   pDmaBufferPrivateData; белый список опкодов MI_NOOP/MI_FLUSH/XY_COLOR_BLT/

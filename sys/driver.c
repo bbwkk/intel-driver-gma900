@@ -101,6 +101,8 @@ ULONG gma900_enable_hw_blt = 1;
 ULONG gma900_async_fence = 1;
 /* preview.118: UMD -> KMD DMA command buffer pipeline (kill-switch) */
 ULONG gma900_enable_umd_dma = 1;
+/* preview.119: MI_BATCH_BUFFER_START from the GGTT batch pool (0 = inline) */
+ULONG gma900_use_batch_buffer = 1;
 
 static void gma900_read_debug_flag(void)
 {
@@ -154,6 +156,15 @@ static void gma900_read_debug_flag(void)
                                    buf, sizeof(buf), &len)) &&
         info->Type == REG_DWORD && info->DataLength >= sizeof(ULONG)) {
         gma900_enable_umd_dma = *(ULONG *)info->Data ? 1u : 0u;
+    }
+    /* preview.119: MI_BATCH_BUFFER_START (default 1; 0 = inline PRB0 path) */
+    gma900_use_batch_buffer = 1;
+    len = 0;
+    RtlInitUnicodeString(&value_name, L"Gma900UseBatchBuffer");
+    if (NT_SUCCESS(ZwQueryValueKey(key, &value_name, KeyValuePartialInformation,
+                                   buf, sizeof(buf), &len)) &&
+        info->Type == REG_DWORD && info->DataLength >= sizeof(ULONG)) {
+        gma900_use_batch_buffer = *(ULONG *)info->Data ? 1u : 0u;
     }
     /* preview.116: asynchronous WDDM fences (default 1; 0 = synchronous) */
     gma900_async_fence = 1;

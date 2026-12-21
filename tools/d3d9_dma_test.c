@@ -39,6 +39,18 @@ static int g_mismatch_a, g_mismatch_b;
 
 static DWORD expect_a(int x, int y)
 {
+    /* Test E: 64 x ColorFill [0..32, 0..16) - the last colour wins */
+    if (x >= 0 && x < 32 && y >= 0 && y < 16) {
+        return 0xFF00003Fu;
+    }
+    if (x >= 32 && x < 192 && y >= 24 && y < 144) {
+        return 0xFFAABBCCu;
+    }
+    return 0xFF112233u;
+}
+
+static DWORD expect_a_without_e(int x, int y)
+{
     if (x >= 32 && x < 192 && y >= 24 && y < 144) {
         return 0xFFAABBCCu;
     }
@@ -47,11 +59,15 @@ static DWORD expect_a(int x, int y)
 
 static DWORD expect_b(int x, int y)
 {
+    /* Test E: 64 x StretchRect A[0..32,0..16) -> B[200..232, 200..216) */
+    if (x >= 200 && x < 232 && y >= 200 && y < 216) {
+        return 0xFF00003Fu;
+    }
     /* B dst rect [48..176, 40..136) <- A src rect [16..144, 16..112) */
     if (x >= 48 && x < 176 && y >= 40 && y < 136) {
         int sx = x - 48 + 16;
         int sy = y - 40 + 16;
-        return expect_a(sx, sy);
+        return expect_a_without_e(sx, sy);
     }
     return 0xFF445566u;
 }
@@ -232,6 +248,41 @@ int main(void)
         put("B StretchRect A[16..144,16..112) -> B[48..176,40..136) hr=0x%08lx\n",
             (unsigned long)hr);
         if (FAILED(hr)) {
+            ok = 0;
+        }
+    }
+
+    /* ---- Test E: 64 x ColorFill + StretchRect in one batch (big batch) ---- */
+    {
+        RECT src, dst;
+        int i, fail = 0;
+        src.left = 0;
+        src.top = 0;
+        src.right = 32;
+        src.bottom = 16;
+        dst.left = 200;
+        dst.top = 200;
+        dst.right = 232;
+        dst.bottom = 216;
+        for (i = 0; i < 64; i++) {
+            RECT rc;
+            DWORD c = 0xFF000000u | (DWORD)i;
+            rc.left = 0;
+            rc.top = 0;
+            rc.right = 32;
+            rc.bottom = 16;
+            hr = IDirect3DDevice9Ex_ColorFill(dev, surfA, &rc, c);
+            if (FAILED(hr)) {
+                fail++;
+            }
+            hr = IDirect3DDevice9Ex_StretchRect(dev, surfA, &src, surfB,
+                                                &dst, D3DTEXF_NONE);
+            if (FAILED(hr)) {
+                fail++;
+            }
+        }
+        put("E 64 x ColorFill+StretchRect: failures %d\n", fail);
+        if (fail != 0) {
             ok = 0;
         }
     }
