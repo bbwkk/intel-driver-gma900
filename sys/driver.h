@@ -81,6 +81,23 @@ typedef struct _GMA900_DEVICE {
     /* preview.113: PRB0 ring + HWS (Stage 4, step 1) */
     gma900_ring ring;
     ULONG EnableRing; /* service key Gma900EnableRing, default 1 */
+
+    /* preview.116: HW 2D BLT + WDDM async fences (Stage 4, step 3) */
+    ULONG has_clflush;
+    ULONG clflush_line_size;
+    /* statistics (--blt-stats) */
+    ULONG hw_blt_fill_rects;
+    ULONG hw_blt_copy_rects;
+    ULONG hw_blt_fallbacks;
+    ULONG hw_blt_clflush_calls;
+    ULONG wddm_async_submitted;
+    ULONG wddm_async_completed_irq;
+    ULONG wddm_sync_completed;
+    /* WDDM fence state: submitted -> in PRB0 -> notified to dxgkrnl */
+    volatile ULONG wddm_last_submitted_fence;
+    volatile ULONG wddm_last_hw_fence;
+    volatile ULONG wddm_last_notified_fence;
+    volatile ULONG wddm_hw_in_flight;
     ULONG PrimaryOffset;   /* segment offset passed to SetVidPnSourceAddress */
     ULONG IrqCount;        /* interrupt resources found in the translated list */
     ULONG CtrlIrqOn;       /* DxgkDdiControlInterrupt(CRTC_VSYNC, TRUE) calls */
@@ -97,6 +114,10 @@ typedef struct _GMA900_DEVICE {
 /* sys/displib_glue.c: randomise the /GS security cookie before any code
  * from displib.lib / the kernel CRT runs (gate-open build only). */
 void gma900_security_init_cookie(void);
+/* preview.116: registry kill-switches (default 1) */
+extern ULONG gma900_enable_hw_blt;
+extern ULONG gma900_async_fence;
+extern ULONG gma900_debug_trace;
 
 /* sys/driver.c: record the last init stage + NTSTATUS in the service key. */
 void gma900_mark_stage(const char *stage, ULONG status);

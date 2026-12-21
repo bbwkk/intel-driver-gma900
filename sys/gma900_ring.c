@@ -289,6 +289,42 @@ void gma900_ring_unlock(gma900_ring *r, uint32_t irql)
 }
 
 /* ------------------------------------------------------------------ */
+/* Ring recovery after a TDR timeout (preview.116)                     */
+/* ------------------------------------------------------------------ */
+uint32_t gma900_ring_recover(gma900_ring *r)
+{
+    uint32_t irql, status;
+
+    if (r == NULL || r->mmio == NULL || r->ring == NULL || r->hws == NULL) {
+        return GMA900_RING_ESCAPE_STATUS_NOT_READY;
+    }
+    irql = gma900_ring_lock(r);
+    /* stop the command processor, wipe the ring, reset head/tail */
+    r->mmio[GMA900_PRB0_CTL >> 2] = 0;
+    (void)r->mmio[GMA900_PRB0_CTL >> 2];
+#if defined(GMA900_RING_HOST)
+    memset(r->ring, 0, r->size);
+#else
+    RtlZeroMemory(r->ring, r->size);
+#endif
+    r->mmio[GMA900_PRB0_HEAD >> 2] = 0;
+    r->mmio[GMA900_PRB0_TAIL >> 2] = 0;
+    (void)r->mmio[GMA900_PRB0_HEAD >> 2];
+    r->tail = 0;
+    r->mmio[GMA900_IIR >> 2] = GMA900_I915_USER_INTERRUPT;
+    gma900_ring_start(r); /* PRB0_START, PRB0_CTL = 0x3001, IER/IMR bit 1 */
+    r->reset_count++;
+    gma900_ring_unlock(r, irql);
+
+    if (!r->started) {
+        r->ready = 0;
+        return GMA900_RING_ESCAPE_STATUS_NOT_READY;
+    }
+    status = gma900_ring_selftest(r); /* sets ready = 1/0, stops on timeout */
+    return status;
+}
+
+/* ------------------------------------------------------------------ */
 /* Hardware sequences (pure MMIO writes, no OS calls -> testable)      */
 /* ------------------------------------------------------------------ */
 
@@ -681,6 +717,22 @@ void gma900_ring_free_device(GMA900_DEVICE *device)
     r->ready = 0;
 }
 
+/* preview.116: TDR recovery - reset the ring and re-run the self-test.
+ * Always succeeds: on a dead ring ready stays 0 and the caller falls back to
+ * a synchronous fence path (never a bugcheck). */
+NTSTATUS gma900_ring_reset(GMA900_DEVICE *device)
+{
+    if (device == NULL || device->MmioBase == NULL || device->ring.ring == NULL ||
+        device->ring.hws == NULL) {
+        return STATUS_SUCCESS;
+    }
+    device->wddm_hw_in_flight = 0;
+    (void)gma900_ring_recover(&device->ring);
+    gma900_mark_value("Gma900RingResetCount", device->ring.reset_count);
+    gma900_mark_value("Gma900RingReady", device->ring.ready ? 1u : 0u);
+    return STATUS_SUCCESS;
+}
+
 /* DxgkDdiEscape handler for gma900-diag.exe --test-ring.  Returns the ring
  * state and (op = TEST) runs one self-test at PASSIVE_LEVEL. */
 NTSTATUS gma900_ring_escape_io(GMA900_DEVICE *device, PVOID private_data,
@@ -697,6 +749,46 @@ NTSTATUS gma900_ring_escape_io(GMA900_DEVICE *device, PVOID private_data,
     if (size >= sizeof(gma900_blt_escape) &&
         ((uint32_t *)private_data)[1] == GMA900_RING_ESCAPE_OP_BLT_TEST) {
         return gma900_ring_blt_test_io(device, private_data, size);
+    }
+    if (size >= sizeof(gma900_blt_stats_escape) &&
+        ((uint32_t *)private_data)[1] == GMA900_RING_ESCAPE_OP_BLT_STATS) {
+        gma900_blt_stats_escape *st = (gma900_blt_stats_escape *)private_data;
+        gma900_ring *rg = &device->ring;
+        RtlZeroMemory(st, sizeof(*st));
+        st->size = (uint32_t)sizeof(*st);
+        st->op = GMA900_RING_ESCAPE_OP_BLT_STATS;
+        st->status = 0;
+        st->hw_blt_fill_rects = device->hw_blt_fill_rects;
+        st->hw_blt_copy_rects = device->hw_blt_copy_rects;
+        st->hw_blt_fallbacks = device->hw_blt_fallbacks;
+        st->hw_blt_clflush_calls = device->hw_blt_clflush_calls;
+        st->wddm_async_submitted = device->wddm_async_submitted;
+        st->wddm_async_completed_irq = device->wddm_async_completed_irq;
+        st->wddm_sync_completed = device->wddm_sync_completed;
+        st->ring_reset_count = rg->reset_count;
+        st->enable_hw_blt = gma900_enable_hw_blt;
+        st->async_fence = gma900_async_fence;
+        st->has_clflush = device->has_clflush;
+        st->clflush_line_size = device->clflush_line_size;
+        st->ring_ready = rg->ready;
+        st->wddm_last_submitted_fence = device->wddm_last_submitted_fence;
+        st->wddm_last_notified_fence = device->wddm_last_notified_fence;
+        st->wddm_last_hw_fence = device->wddm_last_hw_fence;
+        st->wddm_hw_in_flight = device->wddm_hw_in_flight;
+        st->hws_wddm_fence = rg->hws != NULL
+                                 ? *(volatile uint32_t *)(rg->hws +
+                                                          GMA900_HWS_WDDM_FENCE_OFF)
+                                 : 0u;
+        if (device->MmioBase != NULL) {
+            volatile uint32_t *mmio = (volatile uint32_t *)device->MmioBase;
+            st->head = mmio[GMA900_PRB0_HEAD >> 2];
+            st->tail = mmio[GMA900_PRB0_TAIL >> 2];
+            st->eir = mmio[GMA900_EIR >> 2];
+            st->esr = mmio[GMA900_ESR >> 2];
+        }
+        st->ring_seqno = rg->seqno;
+        st->user_irq_count = rg->user_irq_count;
+        return STATUS_SUCCESS;
     }
     if (size < sizeof(gma900_ring_escape)) {
         return STATUS_INVALID_PARAMETER;
@@ -882,6 +974,7 @@ static int blt_ring_reserve(GMA900_DEVICE *device, uint32_t dwords,
 
     for (tries = 0; tries < 2000000u; tries++) {
         *irql = gma900_ring_lock(r);
+        gma900_ring_pad_for_packet(r, dwords);
         if (gma900_ring_begin(r, dwords)) {
             return 1;
         }

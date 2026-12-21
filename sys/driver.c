@@ -96,6 +96,9 @@ static void gma900_record_entry_marker(PUNICODE_STRING registry_path)
  * (default 0 in release). */
 ULONG gma900_debug_trace;
 ULONG gma900_enable_ring = 1;
+/* preview.116: HW 2D BLT and asynchronous WDDM fences (kill-switches) */
+ULONG gma900_enable_hw_blt = 1;
+ULONG gma900_async_fence = 1;
 
 static void gma900_read_debug_flag(void)
 {
@@ -131,6 +134,24 @@ static void gma900_read_debug_flag(void)
                                    buf, sizeof(buf), &len)) &&
         info->Type == REG_DWORD && info->DataLength >= sizeof(ULONG)) {
         gma900_enable_ring = *(ULONG *)info->Data ? 1u : 0u;
+    }
+    /* preview.116: HW BLT kill-switch (default 1; 0 = CPU path only) */
+    gma900_enable_hw_blt = 1;
+    len = 0;
+    RtlInitUnicodeString(&value_name, L"Gma900EnableHwBlt");
+    if (NT_SUCCESS(ZwQueryValueKey(key, &value_name, KeyValuePartialInformation,
+                                   buf, sizeof(buf), &len)) &&
+        info->Type == REG_DWORD && info->DataLength >= sizeof(ULONG)) {
+        gma900_enable_hw_blt = *(ULONG *)info->Data ? 1u : 0u;
+    }
+    /* preview.116: asynchronous WDDM fences (default 1; 0 = synchronous) */
+    gma900_async_fence = 1;
+    len = 0;
+    RtlInitUnicodeString(&value_name, L"Gma900AsyncFence");
+    if (NT_SUCCESS(ZwQueryValueKey(key, &value_name, KeyValuePartialInformation,
+                                   buf, sizeof(buf), &len)) &&
+        info->Type == REG_DWORD && info->DataLength >= sizeof(ULONG)) {
+        gma900_async_fence = *(ULONG *)info->Data ? 1u : 0u;
     }
     ZwClose(key);
 }
@@ -848,6 +869,20 @@ NTSTATUS NTAPI DxgkDdiStartDevice(PVOID hAdapter,
         return status;
     }
     gma900_mark_stage("start-ok", 0);
+
+    /* preview.116: CLFLUSH capability + cache line size (for GDI/shadow
+     * source surfaces that the GPU BLT reads through the GTT) */
+    {
+        unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
+        __get_cpuid(1, &eax, &ebx, &ecx, &edx);
+        device->has_clflush = (edx & (1u << 19)) ? 1u : 0u;
+        device->clflush_line_size = ((ebx >> 8) & 0xFFu) * 8u;
+        if (device->clflush_line_size == 0u) {
+            device->clflush_line_size = 32u;
+        }
+        gma900_mark_value("Gma900Clflush", device->has_clflush);
+        gma900_mark_value("Gma900ClflushLine", device->clflush_line_size);
+    }
 
     /* preview.113 (Stage 4, step 1): bring up the PRB0 ring + HWS and prove
      * the command path with a MI_USER_INTERRUPT self-test.  Purely

@@ -420,6 +420,155 @@ TEST_CASE(test_ring_chunk20_wrap)
     }
 }
 
+/* preview.116: 100 rectangles emitted in chunks of 24 (XY_COLOR_BLT and
+ * XY_SRC_COPY_BLT) pass through the 16 KiB ring wrap without overflow and
+ * without a single packet split by the boundary. */
+TEST_CASE(test_ring_chunked_subrects)
+{
+    gma900_ring *r = test_ring_setup();
+    uint32_t *ring32 = (uint32_t *)g_ring;
+    uint32_t total = 100u, pos = 0u, i, headers;
+    uint32_t wraps0;
+
+    r->started = 1;
+    wraps0 = r->wrap_count;
+    /* start close to the end so the first chunks cross the 0x4000 boundary */
+    r->tail = GMA900_RING_SIZE - 104u;
+    g_mmio[GMA900_PRB0_HEAD >> 2] = 16000u;
+    g_mmio[GMA900_PRB0_TAIL >> 2] = r->tail;
+    while (pos < total) {
+        uint32_t chunk = (total - pos > 24u) ? 24u : (total - pos);
+        uint32_t k;
+        /* the "GPU" consumed the previous chunk */
+        if (r->tail != (GMA900_RING_SIZE - 104u)) {
+            g_mmio[GMA900_PRB0_HEAD >> 2] = g_mmio[GMA900_PRB0_TAIL >> 2];
+        }
+        CHECK(gma900_ring_begin(r, chunk * 6u + 16u));
+        for (k = 0; k < chunk; k++) {
+            gma900_ring_emit_xy_color_blt(r, 1024u, (int32_t)(k * 4u),
+                                          (int32_t)(pos + k), (int32_t)(k * 4u + 2),
+                                          (int32_t)(pos + k) + 2, 0x0FFBC000u,
+                                          0x11223344u);
+        }
+        if (pos + chunk >= total) {
+            gma900_ring_emit_mi_flush(r);
+        }
+        gma900_ring_write_tail(r);
+        pos += chunk;
+    }
+    CHECK_EQ_U32(r->tail & 7u, 0u);
+    CHECK(r->wrap_count > wraps0);
+    headers = 0;
+    for (i = 0; i < GMA900_RING_SIZE / 4u; i++) {
+        if (ring32[i] == (GMA900_XY_COLOR_BLT_CMD | GMA900_BLT_WRITE_ALPHA |
+                          GMA900_BLT_WRITE_RGB)) {
+            headers++;
+            /* a packet may never straddle the end of the ring */
+            CHECK(i + 6u <= GMA900_RING_SIZE / 4u);
+        }
+    }
+    CHECK_EQ_U32(headers, total);
+
+    /* same with XY_SRC_COPY_BLT (8 DWORDs each = 3200 bytes) */
+    r = test_ring_setup();
+    r->started = 1;
+    pos = 0;
+    wraps0 = r->wrap_count;
+    r->tail = GMA900_RING_SIZE - 104u;
+    g_mmio[GMA900_PRB0_HEAD >> 2] = 16000u;
+    g_mmio[GMA900_PRB0_TAIL >> 2] = r->tail;
+    while (pos < total) {
+        uint32_t chunk = (total - pos > 24u) ? 24u : (total - pos);
+        uint32_t k;
+        if (r->tail != (GMA900_RING_SIZE - 104u)) {
+            g_mmio[GMA900_PRB0_HEAD >> 2] = g_mmio[GMA900_PRB0_TAIL >> 2];
+        }
+        CHECK(gma900_ring_begin(r, chunk * 8u + 16u));
+        for (k = 0; k < chunk; k++) {
+            gma900_ring_emit_xy_src_copy_blt(r, 1024u, (int32_t)(k * 4u),
+                                             (int32_t)(pos + k),
+                                             (int32_t)(k * 4u + 2),
+                                             (int32_t)(pos + k) + 2,
+                                             0x0FFBC000u, 0, 0, 1024u,
+                                             0x0FF7C000u);
+        }
+        if (pos + chunk >= total) {
+            gma900_ring_emit_mi_flush(r);
+        }
+        gma900_ring_write_tail(r);
+        pos += chunk;
+    }
+    headers = 0;
+    for (i = 0; i < GMA900_RING_SIZE / 4u; i++) {
+        if (ring32[i] == (GMA900_XY_SRC_COPY_BLT_CMD | GMA900_BLT_WRITE_ALPHA |
+                          GMA900_BLT_WRITE_RGB)) {
+            headers++;
+            CHECK(i + 8u <= GMA900_RING_SIZE / 4u);
+        }
+    }
+    CHECK_EQ_U32(headers, total);
+    CHECK(r->wrap_count > wraps0);
+}
+
+/* preview.116: the WDDM fence slot (0x84) and the ring selftest seqno slot
+ * (0x80) are independent HWS DWORDs. */
+TEST_CASE(test_ring_wddm_fence_slot)
+{
+    gma900_ring *r = test_ring_setup();
+    uint32_t *ring32 = (uint32_t *)g_ring;
+
+    g_hook_ring = r;
+    g_hook_mode = 1;
+    gma900_ring_emit_mi_store_data_index(r, GMA900_HWS_SEQNO_OFF, 0x1111u);
+    gma900_ring_emit_mi_store_data_index(r, GMA900_HWS_WDDM_FENCE_OFF, 0x2222u);
+    gma900_ring_write_tail(r);
+    CHECK_EQ_U32(GMA900_HWS_SEQNO_OFF, 0x80u);
+    CHECK_EQ_U32(GMA900_HWS_WDDM_FENCE_OFF, 0x84u);
+    /* both STORE packets carry their own HWS byte offset */
+    CHECK_EQ_U32(ring32[0], GMA900_MI_STORE_DATA_INDEX);
+    CHECK_EQ_U32(ring32[1], 0x80u);
+    CHECK_EQ_U32(ring32[2], 0x1111u);
+    CHECK_EQ_U32(ring32[3], GMA900_MI_STORE_DATA_INDEX);
+    CHECK_EQ_U32(ring32[4], 0x84u);
+    CHECK_EQ_U32(ring32[5], 0x2222u);
+    /* simulate the GPU writing both slots */
+    gma900_ring_host_spin(1);
+    CHECK_EQ_U32(*(uint32_t *)(g_hws + GMA900_HWS_SEQNO_OFF), 0x1111u);
+    CHECK_EQ_U32(*(uint32_t *)(g_hws + GMA900_HWS_WDDM_FENCE_OFF), 0x2222u);
+}
+
+/* preview.116: TDR recovery resets tail/CTL, clears the ring buffer and
+ * increments reset_count */
+TEST_CASE(test_ring_reset_recovery)
+{
+    gma900_ring *r = test_ring_setup();
+    uint32_t *ring32 = (uint32_t *)g_ring;
+
+    /* simulate a hung ring: stale commands, tail != head, stopped CTL */
+    memset(g_ring, 0xAA, sizeof(g_ring));
+    g_mmio[GMA900_PRB0_HEAD >> 2] = 0x100u;
+    g_mmio[GMA900_PRB0_TAIL >> 2] = 0x200u;
+    g_mmio[GMA900_PRB0_CTL >> 2] = 0x3001u;
+    r->tail = 0x200u;
+    r->started = 1;
+    g_hook_mode = 1;
+
+    CHECK_EQ_U32(gma900_ring_recover(r), GMA900_RING_ESCAPE_STATUS_OK);
+    CHECK_EQ_U32(r->reset_count, 1u);
+    CHECK_EQ_U32(g_mmio[GMA900_PRB0_CTL >> 2], 0x3001u);
+    /* the selftest ran: HEAD advanced to the selftest tail */
+    CHECK(g_mmio[GMA900_PRB0_HEAD >> 2] == r->tail);
+    CHECK_EQ_U32(r->ready, 1u);
+    CHECK_EQ_U32(r->tail & 7u, 0u);
+    /* the ring buffer was wiped; the selftest packet starts at offset 0 */
+    CHECK_EQ_U32(ring32[0], GMA900_MI_FLUSH);
+    CHECK_EQ_U32(ring32[(GMA900_RING_SIZE / 4u) - 2u], 0u);
+    CHECK_EQ_U32(ring32[0x100 / 4u], 0u);
+    /* IER/IMR user interrupt bit re-enabled by the restart */
+    CHECK_EQ_U32(g_mmio[GMA900_IER >> 2] & 0x2u, 0x2u);
+    CHECK_EQ_U32(g_mmio[GMA900_IMR >> 2] & 0x2u, 0u);
+}
+
 TEST_CASE(test_ring_start_stop)
 {
     gma900_ring *r = test_ring_setup();

@@ -1,3 +1,46 @@
+- **preview.116 (Stage 4, step 3 — HW 2D BLT в WDDM-конвейере + асинхронные фенсы)**:
+  `gma900_ring_recover()` (host-тестируемый: PRB0_CTL=0, wipe кольца, HEAD/TAIL=0,
+  tail=0, IIR=user int, ring_start, reset_count++, selftest) + `gma900_ring_reset(dev)`
+  в `DxgkDdiResetFromTimeout` / `RestartFromTimeout`.  Kill-switch реестра:
+  `Gma900EnableHwBlt` (1), `Gma900AsyncFence` (1).  `CLFLUSH` через `__get_cpuid(1)`
+  → `has_clflush` / `clflush_line_size` (Pentium M: 64 байта); `gma900_clflush_rect()`
+  для кэшированного src (shadow/GDI), `hw_blt_clflush_calls` на прямоугольник.
+  `gma900_run_pending` теперь возвращает `int hw_emitted`; `gma900_exec_present`
+  для ColorFill/Blt пробует HW BLT (условия: MmNonCached GTT-границы
+  `bar2 - GMA900_RING_RESERVE`, pitch≤0xFFFF, 32bpp, 1:1 без масштаба,
+  src==dst → порядок Y-band как в CPU-пути) чанками по 24 прямоугольника
+  (`gma900_ring_reserve_dpc`: до 5000×KeStallExecutionProcessor(1) БЕЗ спинлока),
+  MI_FLUSH в конце последнего чанка; fallback на CPU + `hw_blt_fallbacks`.
+  Flip+BLT: перед DSPxADDR ждём MI_FLUSH+STORE(0x80,seqno)+UI (poll 20 мс);
+  чистый Flip ничего не ждёт; debug-чтение пикселей только при Gma900DebugTrace.
+  WDDM-фенсы: `GMA900_HWS_WDDM_FENCE_OFF 0x84` (0x80 — selftest), SubmitCommand:
+  async — под спинлоком MI_FLUSH+STORE(0x84,fence)+UI, wddm_last_hw_fence,
+  wddm_hw_in_flight=1, wddm_async_submitted++, возврат сразу; синхронно — если
+  hw_emitted==0 && in_flight==0 или Gma900AsyncFence=0 (poll 50 мс).
+  ISR (iir&2): читает HWS[0x84], при in_flight && done!=notified → DMA_COMPLETED
+  (fence, node 0, engine 0), wddm_async_completed_irq++, DxgkCbNotifyInterrupt +
+  QueueDpc.  QueryCurrentFence: last_notified (+HWS[0x84]); Preempt: ждёт 50 мс
+  (HWS[0x84]==last_hw или head==tail), LastCompletedFenceId=last_notified.
+  Escape op 3 `--blt-stats` (gma900_blt_stats_escape: 8 счётчиков + флаги +
+  фенсы + HEAD/TAIL/EIR/ESR); DxgkDdiEscape проверяет только размер ≥8 (иначе
+  blt-stats 108 байт < ring_escape 132 → NOT_SUPPORTED).
+  **Железо (Aero, async=1): hw_blt_copy_rects=591, clflush=591, async_submitted=544,
+  async_completed_irq=544, sync_completed=22, fallbacks=0, EIR=ESR=0,
+  ring_reset_count=0; Aero stats: copy=435, async 430/430; --test-blt PASS
+  (batch 1333 МБ/с, single 1236, CPU 191); d3d9/d3d10l9 OK; Basic-режим:
+  hw_blt_copy_rects=591, async_irq=544.**  ВАЖНО: на первом билде preview.116
+  (до фикса размера escape) при async=1 машина один раз упала в **0x119
+  VIDEO_SCHEDULER_INTERNAL_ERROR (1, 0x241, 0x244, 0x243)** (WER 1001
+  21:16, затем safe mode); причина не установлена; после пересборки полный
+  набор (Aero+Basic, async=1) прошёл без падения; если повторится —
+  kill-switch Gma900AsyncFence=0 (синхронные фенсы, проверено: 468 sync
+  completed, 461 copy, clflush 461, fallbacks 0, стабильно) или
+  Gma900EnableHwBlt=0.  Юнит-тесты: 803 assertions (test_ring_chunked_subrects,
+  test_ring_wddm_fence_slot, test_ring_reset_recovery).  VERSION=0.3.0-preview.116,
+  INF 12/21/2026,8.15.3.116.  Артефакты: general/l116/{blt_stats_basic_116.txt,
+  blt_stats_aero_116.txt, blt_stats_async_116.txt, blttest_116.txt,
+  basic_d3d9_116.txt, aero_d3d9_116.txt, aero_d3d10l9_116.txt, basic_116.png,
+  aero_116.png, eventlog_system_116.txt, gma900.sys, gma900-diag.exe}.
 - **preview.115 (Stage 4, step 2 fix — 4 причины зависания кольца)**:
   1) HWS и PRB0 переведены с MmCached/MmWriteCombined на **MmNonCached**
   (HWS читался из L1 — устаревший seqno; WC-запись PRB0_TAIL обгоняла

@@ -267,6 +267,30 @@ BOOLEAN NTAPI DxgkDdiInterruptRoutine(PVOID hAdapter, ULONG MessageNumber)
          * Ack it (IIR W1C), latch the HWS seqno and let the DPC run. */
         if ((iir & GMA900_I915_USER_INTERRUPT) != 0u) {
             gma900_ring_isr(&device->ring, iir);
+            /* preview.116: WDDM DMA fence completed (HWS[0x84]) - only when
+             * a WDDM fence is actually in flight (a ring self-test / BLT
+             * test IRQ must not confuse dxgkrnl) */
+            if (device->wddm_hw_in_flight != 0u && device->ring.hws != NULL) {
+                ULONG done = *(volatile ULONG *)((PUCHAR)device->ring.hws +
+                                                 GMA900_HWS_WDDM_FENCE_OFF);
+                if (done != 0u && done != device->wddm_last_notified_fence) {
+                    device->wddm_last_notified_fence = done;
+                    if (done == device->wddm_last_hw_fence) {
+                        device->wddm_hw_in_flight = 0u;
+                    }
+                    device->wddm_async_completed_irq++;
+                    RtlZeroMemory(&notify, sizeof(notify));
+                    notify.InterruptType = 1; /* DXGK_INTERRUPT_DMA_COMPLETED */
+                    notify.u.DmaCompleted.SubmissionFenceId = done;
+                    notify.u.DmaCompleted.NodeOrdinal = 0;
+                    notify.u.DmaCompleted.EngineOrdinal = 0;
+                    if (device->Interface.DxgkCbNotifyInterrupt != NULL) {
+                        ((VOID (NTAPI *)(HANDLE, PVOID))
+                             device->Interface.DxgkCbNotifyInterrupt)(
+                            device->DxgkDeviceHandle, &notify);
+                    }
+                }
+            }
             if (device->Interface.DxgkCbQueueDpc != NULL) {
                 ((VOID (NTAPI *)(HANDLE))device->Interface.DxgkCbQueueDpc)(
                     device->DxgkDeviceHandle);
@@ -1336,16 +1360,293 @@ static GMA900_ALLOC *gma900_as_alloc(ULONG h)
     return NULL;
 }
 
-static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk);
+static int gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk);
 
-static void gma900_run_pending(GMA900_DEVICE *device)
+/* ------------------------------------------------------------------ */
+/* preview.116: hardware 2D BLT (XY_COLOR_BLT / XY_SRC_COPY_BLT) +     */
+/* WDDM DMA fences (HWS[0x84], MI_USER_INTERRUPT -> DMA_COMPLETED)     */
+/* ------------------------------------------------------------------ */
+
+/* cache-line flush of a rectangular source region (GDI / shadow surface
+ * that the CPU wrote and the GPU BLT will read through the GTT) */
+static void gma900_clflush_rect(const void *base, ULONG pitch, LONG x, LONG y,
+                                LONG w, LONG h, ULONG line_size)
 {
+    LONG row;
+
+    if (base == NULL || w <= 0 || h <= 0 || line_size == 0) {
+        return;
+    }
+    for (row = 0; row < h; row++) {
+        const UCHAR *p = (const UCHAR *)base + (ULONG)(y + row) * pitch +
+                         (ULONG)x * 4u;
+        const UCHAR *end = p + (ULONG)w * 4u;
+        ULONG_PTR addr = (ULONG_PTR)p & ~(ULONG_PTR)(line_size - 1u);
+        for (; addr < (ULONG_PTR)end; addr += line_size) {
+            __asm__ __volatile__("clflush (%0)" :: "r"(addr) : "memory");
+        }
+    }
+    __asm__ __volatile__("mfence" ::: "memory");
+}
+
+/* reserve ring space at DISPATCH_LEVEL: spin up to 5 ms WITHOUT holding the
+ * ring spinlock during the stall.  Returns 1 with the lock held. */
+static int gma900_ring_reserve_dpc(GMA900_DEVICE *device, uint32_t dwords,
+                                   uint32_t *irql)
+{
+    gma900_ring *r = &device->ring;
+    uint32_t tries;
+
+    for (tries = 0; tries < 5000u; tries++) {
+        *irql = gma900_ring_lock(r);
+        gma900_ring_pad_for_packet(r, dwords);
+        if (gma900_ring_begin(r, dwords)) {
+            return 1;
+        }
+        gma900_ring_unlock(r, *irql);
+        KeStallExecutionProcessor(1);
+    }
+    return 0;
+}
+
+/* order the subrects for a same-surface (Primary -> Primary) blit: Y-band
+ * sort (top asc if moving up, desc if moving down), then X inside a band */
+static void gma900_order_subrects(GMA900_PRESENT_PACKET *pk, ULONG *subrects,
+                                  ULONG n, ULONG *order)
+{
+    int ddy = (int)pk->DstTop - (int)pk->SrcTop;
+    int ddx = (int)pk->DstLeft - (int)pk->SrcLeft;
+    ULONG i;
+
+    for (i = 0; i < n; i++) {
+        ULONG cur = i;
+        ULONG *rc = subrects + i * 4;
+        while (cur > 0) {
+            ULONG *rp = subrects + order[cur - 1] * 4;
+            int before;
+            if (ddy <= 0) {
+                before = (int)rp[1] < (int)rc[1];
+                if (rp[1] == rc[1]) {
+                    before = (ddx <= 0) ? (rp[0] < rc[0]) : (rp[0] > rc[0]);
+                }
+            } else {
+                before = (int)rp[1] > (int)rc[1];
+                if (rp[1] == rc[1]) {
+                    before = (ddx <= 0) ? (rp[0] < rc[0]) : (rp[0] > rc[0]);
+                }
+            }
+            if (before) {
+                break;
+            }
+            order[cur] = order[cur - 1];
+            cur--;
+        }
+        order[cur] = i;
+    }
+}
+
+/* clip a subrect (or the packet rect when r == NULL) to the packet rectangle
+ * and the surface: returns 1 if non-empty */
+static int gma900_clip_rect(GMA900_PRESENT_PACKET *pk, ULONG *r, ULONG w,
+                            ULONG h, int *x0, int *y0, int *x1, int *y1)
+{
+    int a0 = r != NULL ? (int)r[0] : (int)pk->DstLeft;
+    int b0 = r != NULL ? (int)r[1] : (int)pk->DstTop;
+    int a1 = r != NULL ? (int)r[2] : (int)pk->DstRight;
+    int b1 = r != NULL ? (int)r[3] : (int)pk->DstBottom;
+
+    if (a0 < (int)pk->DstLeft) {
+        a0 = (int)pk->DstLeft;
+    }
+    if (b0 < (int)pk->DstTop) {
+        b0 = (int)pk->DstTop;
+    }
+    if (a1 > (int)pk->DstRight) {
+        a1 = (int)pk->DstRight;
+    }
+    if (b1 > (int)pk->DstBottom) {
+        b1 = (int)pk->DstBottom;
+    }
+    if (a0 < 0) {
+        a0 = 0;
+    }
+    if (b0 < 0) {
+        b0 = 0;
+    }
+    if (a1 > (int)w) {
+        a1 = (int)w;
+    }
+    if (b1 > (int)h) {
+        b1 = (int)h;
+    }
+    if (a1 <= a0 || b1 <= b0) {
+        return 0;
+    }
+    *x0 = a0;
+    *y0 = b0;
+    *x1 = a1;
+    *y1 = b1;
+    return 1;
+}
+
+/* Try the HW path for a ColorFill packet.  Returns 1 when the whole packet
+ * was emitted to the ring (hw_blt_fill_rects updated), 0 when the caller
+ * must run the CPU path. */
+static int gma900_hw_color_fill(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk,
+                                ULONG dst_gtt, ULONG pitch, ULONG *subrects,
+                                ULONG n, ULONG dst_w, ULONG dst_h)
+{
+    gma900_ring *r = &device->ring;
+    ULONG total = (n != 0) ? n : 1u;
+    ULONG pos = 0;
+
+    while (pos < total) {
+        int cx[24], cy[24], cw[24], ch[24];
+        ULONG chunk = (total - pos > 24u) ? 24u : (total - pos);
+        ULONG cnt = 0, k;
+        uint32_t irql;
+
+        for (k = 0; k < chunk; k++) {
+            int x0, y0, x1, y1;
+            ULONG *rr = (n != 0) ? (subrects + (pos + k) * 4) : NULL;
+            if (!gma900_clip_rect(pk, rr, dst_w, dst_h, &x0, &y0, &x1, &y1)) {
+                continue;
+            }
+            cx[cnt] = x0;
+            cy[cnt] = y0;
+            cw[cnt] = x1 - x0;
+            ch[cnt] = y1 - y0;
+            cnt++;
+        }
+        if (cnt != 0) {
+            if (!gma900_ring_reserve_dpc(device, cnt * 6u + 16u, &irql)) {
+                return 0;
+            }
+            for (k = 0; k < cnt; k++) {
+                gma900_ring_emit_xy_color_blt(
+                    r, pitch, cx[k], cy[k], cx[k] + cw[k], cy[k] + ch[k],
+                    dst_gtt, pk->Color);
+            }
+            if (pos + chunk >= total) {
+                gma900_ring_emit_mi_flush(r);
+            }
+            gma900_ring_write_tail(r);
+            gma900_ring_unlock(r, irql);
+            device->hw_blt_fill_rects += cnt;
+        }
+        pos += chunk;
+    }
+    return 1;
+}
+
+/* Try the HW path for a 1:1 Blt packet (XY_SRC_COPY_BLT).  Returns 1 when
+ * the whole packet went to the ring, 0 for the CPU fallback. */
+static int gma900_hw_copy(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk,
+                          ULONG dst_gtt, ULONG dst_pitch, ULONG src_gtt,
+                          ULONG src_pitch, const UCHAR *src_base, int same,
+                          ULONG *subrects, ULONG n, ULONG dst_w, ULONG dst_h,
+                          ULONG src_w, ULONG src_h)
+{
+    gma900_ring *r = &device->ring;
+    static ULONG order[GMA900_PRESENT_MAX_SUBRECTS];
+    ULONG total = (n != 0) ? n : 1u;
+    ULONG pos = 0;
+    int ddx = (int)pk->DstLeft - (int)pk->SrcLeft;
+    int ddy = (int)pk->DstTop - (int)pk->SrcTop;
+
+    if (n != 0) {
+        if (same) {
+            gma900_order_subrects(pk, subrects, n, order);
+        } else {
+            ULONG i;
+            for (i = 0; i < n; i++) {
+                order[i] = i;
+            }
+        }
+    }
+
+    while (pos < total) {
+        int dx[24], dy[24], sx[24], sy[24], cw[24], ch[24];
+        ULONG chunk = (total - pos > 24u) ? 24u : (total - pos);
+        ULONG cnt = 0, k;
+        uint32_t irql;
+
+        for (k = 0; k < chunk; k++) {
+            int x0, y0, x1, y1, x, y, w, h, sxx, syy;
+            ULONG *rr;
+            if (n != 0) {
+                rr = subrects + order[pos + k] * 4;
+                if (!gma900_clip_rect(pk, rr, dst_w, dst_h, &x0, &y0, &x1,
+                                      &y1)) {
+                    continue;
+                }
+            } else {
+                if (!gma900_clip_rect(pk, NULL, dst_w, dst_h, &x0, &y0, &x1,
+                                      &y1)) {
+                    continue;
+                }
+            }
+            x = x0;
+            y = y0;
+            w = x1 - x0;
+            h = y1 - y0;
+            sxx = (int)pk->SrcLeft + (x - (int)pk->DstLeft);
+            syy = (int)pk->SrcTop + (y - (int)pk->DstTop);
+            /* the source rectangle must stay inside the source surface */
+            if (sxx < 0 || syy < 0 || sxx + w > (int)src_w ||
+                syy + h > (int)src_h) {
+                return 0;
+            }
+            if (src_base != NULL && !same) {
+                /* cached source (GDI/shadow): flush the cache lines the GPU
+                 * is about to read (hw_blt_clflush_calls counted per rect) */
+                gma900_clflush_rect(src_base, src_pitch, sxx, syy, w, h,
+                                    device->clflush_line_size);
+                device->hw_blt_clflush_calls++;
+            }
+            dx[cnt] = x;
+            dy[cnt] = y;
+            sx[cnt] = sxx;
+            sy[cnt] = syy;
+            cw[cnt] = w;
+            ch[cnt] = h;
+            cnt++;
+        }
+        (void)ddx;
+        (void)ddy;
+        if (cnt != 0) {
+            if (!gma900_ring_reserve_dpc(device, cnt * 8u + 16u, &irql)) {
+                return 0;
+            }
+            for (k = 0; k < cnt; k++) {
+                gma900_ring_emit_xy_src_copy_blt(
+                    r, dst_pitch, dx[k], dy[k], dx[k] + cw[k], dy[k] + ch[k],
+                    dst_gtt, sx[k], sy[k], src_pitch, src_gtt);
+            }
+            if (pos + chunk >= total) {
+                gma900_ring_emit_mi_flush(r);
+            }
+            gma900_ring_write_tail(r);
+            gma900_ring_unlock(r, irql);
+            device->hw_blt_copy_rects += cnt;
+        }
+        pos += chunk;
+    }
+    return 1;
+}
+
+static int gma900_run_pending(GMA900_DEVICE *device)
+{
+    int emitted = 0;
+
     while (gma900_pending_head != gma900_pending_tail) {
         ULONG idx = gma900_pending_head % GMA900_PRESENT_MAX_PENDING;
         GMA900_PRESENT_PACKET *pk = gma900_pending_pkts[idx];
         gma900_pending_head++;
         if (device != NULL && pk != NULL && pk->Magic == GMA900_PRESENT_MAGIC) {
-            gma900_exec_present(device, pk);
+            if (gma900_exec_present(device, pk)) {
+                emitted = 1;
+            }
             pk->Magic = 0;
         }
     }
@@ -1353,9 +1654,10 @@ static void gma900_run_pending(GMA900_DEVICE *device)
     /* make the WC (GMADR) stores visible before the submission completes */
     __asm__ __volatile__("sfence" ::: "memory");
 #endif
+    return emitted;
 }
 
-static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk)
+static int gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk)
 {
     GMA900_ALLOC *src = NULL;
     GMA900_ALLOC *dst = NULL;
@@ -1363,9 +1665,12 @@ static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk
     ULONG i;
     ULONG *subrects;
     PUCHAR gmadr;
+    int hw_emitted = 0;
+    ULONG bar2, gtt_limit, dst_gtt;
+    int hw_fill_ok, hw_copy_ok;
 
     if (device == NULL || device->GmadrBase == NULL) {
-        return;
+        return 0;
     }
     src = gma900_as_alloc(pk->SrcAlloc);
     dst = gma900_as_alloc(pk->DstAlloc);
@@ -1391,7 +1696,7 @@ static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk
     if (dst == NULL || dst->Pitch == 0 || dst->Width == 0 || dst->Height == 0) {
         gma900_sticky("present-nodst", pk->Flags);
         gma900_trace_push(1, "present-nodst", pk->Flags);
-        return;
+        return 0;
     }
     dstAddr = dst->OffsetInPages << 12;
     gma900_sticky("p-dst-type", dst->Type);
@@ -1407,11 +1712,30 @@ static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk
     }
     if ((ULONG64)device->StolenSize + dstAddr + dst->Size > device->GmadrSize) {
         gma900_sticky("exec-oob", dstAddr);
-        return;
+        return 0;
     }
     gma900_sticky("present-exec-flags", pk->Flags);
     subrects = (ULONG *)((PUCHAR)pk + sizeof(GMA900_PRESENT_PACKET));
     gmadr = (PUCHAR)device->GmadrBase;
+
+    /* preview.116: HW 2D BLT eligibility (see docs/AGENT_MEMORY.md) */
+    bar2 = (ULONG)device->bars.bar[2].size;
+    if (bar2 == 0) {
+        bar2 = 0x10000000u; /* 256 MiB fallback */
+    }
+    gtt_limit = (bar2 > GMA900_RING_RESERVE) ? (bar2 - GMA900_RING_RESERVE) : 0u;
+    dst_gtt = device->StolenSize + (dst->OffsetInPages << 12);
+    hw_fill_ok = (gma900_enable_hw_blt != 0u && device->ring.ready != 0u &&
+                  dst->Mapped != 0u && dst->Pitch > 0u &&
+                  dst->Pitch <= 0xFFFFu && (dst->Pitch & 3u) == 0u &&
+                  dst->Pitch >= dst->Width * 4u &&
+                  (ULONG64)dst_gtt + dst->Size <= (ULONG64)gtt_limit);
+    hw_copy_ok = hw_fill_ok && src != NULL && src->Mapped != 0u &&
+                 src->Pitch > 0u && src->Pitch <= 0xFFFFu &&
+                 (src->Pitch & 3u) == 0u && src->Pitch >= src->Width * 4u &&
+                 (ULONG64)(device->StolenSize + (src->OffsetInPages << 12)) +
+                         src->Size <=
+                     (ULONG64)gtt_limit;
     {
         PUCHAR dstPix = gmadr + device->StolenSize + dstAddr;
         ULONG dstPitch = dst->Pitch;
@@ -1420,6 +1744,17 @@ static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk
             n = GMA900_PRESENT_MAX_SUBRECTS;
         }
         if (pk->Flags & 2 /* ColorFill */) {
+            int hw_done = 0;
+            if (hw_fill_ok) {
+                hw_done = gma900_hw_color_fill(device, pk, dst_gtt, dst->Pitch,
+                                               subrects, n, dst->Width,
+                                               dst->Height);
+                if (hw_done) {
+                    hw_emitted = 1;
+                }
+            }
+            if (!hw_done) {
+                device->hw_blt_fallbacks++;
             if (n != 0) {
                 for (i = 0; i < n; i++) {
                     ULONG *r = subrects + i * 4;
@@ -1436,8 +1771,41 @@ static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk
                                  (int)pk->DstRight, (int)pk->DstBottom,
                                  pk->Color);
             }
+            }
         } else if ((pk->Flags & 1 /* Blt */) && src != NULL && src->Pitch != 0) {
             ULONG same = (src == dst);
+            int hw_done = 0;
+            {
+                int dw = (int)pk->DstRight - (int)pk->DstLeft;
+                int dh = (int)pk->DstBottom - (int)pk->DstTop;
+                int sw = (int)pk->SrcRight - (int)pk->SrcLeft;
+                int sh = (int)pk->SrcBottom - (int)pk->SrcTop;
+                ULONG src_gtt = device->StolenSize + (src->OffsetInPages << 12);
+                int src_cached = (!same && src->VaValid && src->Va != 0);
+                if (hw_copy_ok && dw > 0 && dh > 0 && dw == sw && dh == sh &&
+                    (!src_cached || device->has_clflush != 0)) {
+                    const UCHAR *src_base = NULL;
+                    if (src_cached) {
+                        src_base = (const UCHAR *)(ULONG_PTR)src->Va +
+                                   ((ULONG)src->MdlOffset << 12);
+                        /* the CPU wrote the shadow: make it visible before
+                         * the GPU reads it through the GTT */
+                        __asm__ __volatile__("mfence" ::: "memory");
+                    } else {
+                        __asm__ __volatile__("mfence" ::: "memory");
+                    }
+                    hw_done = gma900_hw_copy(device, pk, dst_gtt, dst->Pitch,
+                                             src_gtt, src->Pitch, src_base,
+                                             same, subrects, n, dst->Width,
+                                             dst->Height, src->Width,
+                                             src->Height);
+                    if (hw_done) {
+                        hw_emitted = 1;
+                    }
+                }
+            }
+            if (!hw_done) {
+                device->hw_blt_fallbacks++;
             PUCHAR srcPix = gmadr + device->StolenSize + srcAddr;
             if (!same && src->VaValid && src->Va != 0) {
                 /* shadow in normal RAM: read through the CPU-coherent MDL VA */
@@ -1525,7 +1893,33 @@ static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk
                 }
             }
         }
+            }
         if (pk->Flags & 4 /* Flip */) {
+            /* preview.116: BLT and Flip in one packet - wait for the BLT to
+             * land before the display is pointed at the new surface (pure
+             * Flip packets - Aero - wait for nothing) */
+            if (hw_emitted) {
+                uint32_t irql, seqno, spins;
+                if (gma900_ring_reserve_dpc(device, 16u, &irql)) {
+                    seqno = ++device->ring.seqno;
+                    gma900_ring_emit_mi_flush(&device->ring);
+                    gma900_ring_emit_mi_store_data_index(
+                        &device->ring, GMA900_HWS_SEQNO_OFF, seqno);
+                    gma900_ring_emit_mi_user_interrupt(&device->ring);
+                    gma900_ring_write_tail(&device->ring);
+                    gma900_ring_unlock(&device->ring, irql);
+                    for (spins = 0; spins < 20000u; spins++) {
+                        uint32_t h = device->ring.mmio[GMA900_PRB0_HEAD >> 2] &
+                                     GMA900_RING_HEAD_MASK;
+                        uint32_t v = *(volatile uint32_t *)(
+                            device->ring.hws + GMA900_HWS_SEQNO_OFFSET);
+                        if ((h == device->ring.tail) && (v == seqno)) {
+                            break;
+                        }
+                        KeStallExecutionProcessor(1);
+                    }
+                }
+            }
             /* preview.77: flip = point the active plane at the destination
              * allocation (MMIO, arming write to DSPxADDR) */
             ULONG flip_addr = device->StolenSize + dstAddr;
@@ -1539,7 +1933,7 @@ static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk
         }
         /* posting readback: flushes the write-combining buffer to memory */
         (void)*(volatile ULONG *)(dstPix + (ULONG)(dst->Height - 1) * dstPitch);
-        if (gma900_present_seen <= 2) {
+        if (gma900_debug_trace != 0u && gma900_present_seen <= 2) {
             volatile ULONG *pv = (volatile ULONG *)dstPix;
             ULONG sum = 0;
             ULONG k;
@@ -1551,12 +1945,13 @@ static void gma900_exec_present(GMA900_DEVICE *device, GMA900_PRESENT_PACKET *pk
             gma900_sticky("exec-first500", pv[500]);
         }
     }
-    if (gma900_present_seen <= 2) {
+    if (gma900_debug_trace != 0u && gma900_present_seen <= 2) {
         gma900_present_seen++;
         gma900_trace_push(1, "present-exec-flags", pk->Flags);
         gma900_trace_push(1, "present-exec-dst", dstAddr);
         gma900_trace_push(1, "present-exec-src", srcAddr);
     }
+    return hw_emitted;
 }
 
 NTSTATUS NTAPI DxgkDdiPatch(PVOID hAdapter, PVOID pArg)
@@ -1670,18 +2065,87 @@ NTSTATUS NTAPI DxgkDdiSubmitCommand(PVOID hAdapter, PVOID pArg)
     fence = a[0x2C / 4];
     gma900_last_fence = fence;
     gma900_trace_push(1, "submitCommand", fence);
-    /* preview.71/72: all pending present packets (in FIFO order) are
-     * executed here; DxgkDdiPatch is not called for present submissions any
-     * more once the patch-location list is filled. */
-    if (device != NULL) {
-        gma900_run_pending(device);
+
+    if (device == NULL) {
+        RtlZeroMemory(&notify, sizeof(notify));
+        notify.InterruptType = 1;
+        notify.u.DmaCompleted.SubmissionFenceId = fence;
+        gma900_notify_device(device, &notify);
+        gma900_sticky("submit-ret", STATUS_SUCCESS);
+        return STATUS_SUCCESS;
     }
+
+    device->wddm_last_submitted_fence = fence;
+    /* preview.116: run the pending PRES packets (HW BLT when possible) */
+    {
+        int hw_emitted = gma900_run_pending(device);
+
+        if (gma900_async_fence == 0u) {
+            /* synchronous mode (kill-switch): wait for the seqno, then tell
+             * dxgkrnl that the fence is complete right here */
+            if (hw_emitted) {
+                uint32_t irql, seqno, spins;
+                if (gma900_ring_reserve_dpc(device, 16u, &irql)) {
+                    seqno = ++device->ring.seqno;
+                    gma900_ring_emit_mi_flush(&device->ring);
+                    gma900_ring_emit_mi_store_data_index(
+                        &device->ring, GMA900_HWS_SEQNO_OFF, seqno);
+                    gma900_ring_emit_mi_user_interrupt(&device->ring);
+                    gma900_ring_write_tail(&device->ring);
+                    gma900_ring_unlock(&device->ring, irql);
+                    for (spins = 0; spins < 50000u; spins++) {
+                        uint32_t h = device->ring.mmio[GMA900_PRB0_HEAD >> 2] &
+                                     GMA900_RING_HEAD_MASK;
+                        uint32_t v = *(volatile uint32_t *)(
+                            device->ring.hws + GMA900_HWS_SEQNO_OFFSET);
+                        if ((h == device->ring.tail) && (v == seqno)) {
+                            break;
+                        }
+                        KeStallExecutionProcessor(1);
+                    }
+                }
+            }
+            RtlZeroMemory(&notify, sizeof(notify));
+            notify.InterruptType = 1;
+            notify.u.DmaCompleted.SubmissionFenceId = fence;
+            notify.u.DmaCompleted.NodeOrdinal = 0;
+            notify.u.DmaCompleted.EngineOrdinal = 0;
+            gma900_notify_device(device, &notify);
+            device->wddm_last_notified_fence = fence;
+            device->wddm_sync_completed++;
+            return STATUS_SUCCESS;
+        }
+
+        /* asynchronous mode (default): strict fence ordering */
+        if (hw_emitted || device->wddm_hw_in_flight != 0u) {
+            uint32_t irql;
+            if (gma900_ring_reserve_dpc(device, 16u, &irql)) {
+                gma900_ring_emit_mi_flush(&device->ring);
+                gma900_ring_emit_mi_store_data_index(
+                    &device->ring, GMA900_HWS_WDDM_FENCE_OFF, fence);
+                gma900_ring_emit_mi_user_interrupt(&device->ring);
+                device->wddm_last_hw_fence = fence;
+                device->wddm_hw_in_flight = 1u;
+                device->wddm_async_submitted++;
+                gma900_ring_write_tail(&device->ring);
+                gma900_ring_unlock(&device->ring, irql);
+                gma900_sticky("submit-ret", STATUS_SUCCESS);
+                return STATUS_SUCCESS; /* completed from the ISR */
+            }
+            /* ring reserve failed (ring wedged): complete synchronously */
+        }
+    }
+
+    /* nothing is in the ring (pure Flip / MapApertureSegment) or the ring is
+     * dead: complete the fence synchronously */
     RtlZeroMemory(&notify, sizeof(notify));
     notify.InterruptType = 1; /* DXGK_INTERRUPT_DMA_COMPLETED */
     notify.u.DmaCompleted.SubmissionFenceId = fence; /* +0x08, not +0x04! */
     notify.u.DmaCompleted.NodeOrdinal = 0;           /* +0x0C */
     notify.u.DmaCompleted.EngineOrdinal = 0;         /* +0x10 */
     gma900_notify_device(device, &notify);
+    device->wddm_last_notified_fence = fence;
+    device->wddm_sync_completed++;
     gma900_sticky("submit-ret", STATUS_SUCCESS);
     return STATUS_SUCCESS;
 }
@@ -1701,10 +2165,28 @@ NTSTATUS NTAPI DxgkDdiPreemptCommand(PVOID hAdapter, PVOID pArg)
      * DXGK_INTERRUPT_DMA_PREEMPTED (audit; returning NOT_SUPPORTED gives
      * 0x119 VIDEO_SCHEDULER_INTERNAL_ERROR). */
     gma900_trace_push(1, "preemptCommand", a[0]);
+    if (device != NULL && device->wddm_hw_in_flight != 0u &&
+        device->ring.hws != NULL && device->ring.mmio != NULL) {
+        uint32_t tries;
+        for (tries = 0; tries < 5000u; tries++) { /* up to 50 ms */
+            ULONG done = *(volatile ULONG *)((PUCHAR)device->ring.hws +
+                                             GMA900_HWS_WDDM_FENCE_OFF);
+            uint32_t h = device->ring.mmio[GMA900_PRB0_HEAD >> 2] &
+                         GMA900_RING_HEAD_MASK;
+            if (done == device->wddm_last_hw_fence ||
+                h == device->ring.tail) {
+                break;
+            }
+            KeStallExecutionProcessor(10);
+        }
+    }
     RtlZeroMemory(&notify, sizeof(notify));
     notify.InterruptType = 2; /* DXGK_INTERRUPT_DMA_PREEMPTED */
     notify.u.DmaPreempted.PreemptionFenceId = a[0];     /* +0x08 */
-    notify.u.DmaPreempted.LastCompletedFenceId = gma900_last_fence; /* +0x0C */
+    notify.u.DmaPreempted.LastCompletedFenceId =
+        (device != NULL && device->wddm_last_notified_fence != 0u)
+            ? device->wddm_last_notified_fence
+            : gma900_last_fence; /* +0x0C */
     notify.u.DmaPreempted.NodeOrdinal = a[1];           /* +0x10 */
     notify.u.DmaPreempted.EngineOrdinal = a[2];         /* +0x14 */
     gma900_notify_device(device, &notify);
@@ -1873,7 +2355,9 @@ NTSTATUS NTAPI DxgkDdiEscape(PVOID hAdapter, PVOID pEscape)
     if (device == NULL || a == NULL) {
         return STATUS_INVALID_PARAMETER;
     }
-    if (a[3] < sizeof(gma900_ring_escape) || a[2] == 0) {
+    /* per-op size validation happens inside gma900_ring_escape_io (the
+     * ring / BLT test / BLT stats escape structures differ in size) */
+    if (a[3] < 8u || a[2] == 0) {
         return STATUS_NOT_SUPPORTED;
     }
     return gma900_ring_escape_io(device, (PVOID)(ULONG_PTR)a[2], a[3]);
@@ -2435,24 +2919,55 @@ NTSTATUS NTAPI DxgkDdiCollectDbgInfo(PVOID hAdapter, PVOID pArg)
 NTSTATUS NTAPI DxgkDdiQueryCurrentFence(PVOID hAdapter, PVOID pArg)
 {
     gma900_milestone(GMA900_MS_CURRENT_FENCE);
+    GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
     ULONG *a = (ULONG *)pArg;
-    UNREFERENCED_PARAMETER(hAdapter);
     if (a == NULL) {
         return STATUS_INVALID_PARAMETER;
     }
-    /* DXGKARG_QUERYCURRENTFENCE: UINT CurrentFence at offset 0. */
-    a[0] = gma900_last_fence;
+    /* DXGKARG_QUERYCURRENTFENCE: UINT CurrentFence at offset 0.
+     * preview.116: the last fence notified to dxgkrnl; while a HW fence is
+     * still in flight also peek at HWS[0x84] for the actually completed one */
+    if (device != NULL) {
+        ULONG cur = device->wddm_last_notified_fence;
+        if (device->wddm_hw_in_flight != 0u && device->ring.hws != NULL) {
+            ULONG done = *(volatile ULONG *)((PUCHAR)device->ring.hws +
+                                             GMA900_HWS_WDDM_FENCE_OFF);
+            if (done != 0u && done != cur) {
+                cur = done;
+            }
+        }
+        a[0] = (cur != 0u) ? cur : gma900_last_fence;
+    } else {
+        a[0] = gma900_last_fence;
+    }
     return STATUS_SUCCESS;
 }
 
 NTSTATUS NTAPI DxgkDdiResetFromTimeout(PVOID hAdapter)
 {
+    GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
     gma900_milestone(GMA900_MS_RESET_TIMEOUT);
-    UNREFERENCED_PARAMETER(hAdapter);
     gma900_trace_push(0, "resetFromTimeout", 0);
+    /* preview.116: stop/wipe/restart the ring and re-run the self-test */
+    if (device != NULL) {
+        gma900_ring_reset(device);
+        gma900_sticky("ring-ready", device->ring.ready);
+        gma900_sticky("ring-resets", device->ring.reset_count);
+    }
     return STATUS_SUCCESS;
 }
-GMA900_STUB_1_OK(DxgkDdiRestartFromTimeout)
+NTSTATUS NTAPI DxgkDdiRestartFromTimeout(PVOID hAdapter)
+{
+    GMA900_DEVICE *device = (GMA900_DEVICE *)hAdapter;
+    gma900_trace_push(0, "restartFromTimeout", 0);
+    if (device != NULL) {
+        gma900_sticky("restart-ring-ready", device->ring.ready);
+        if (device->ring.ready == 0u && device->ring.ring != NULL) {
+            gma900_ring_reset(device);
+        }
+    }
+    return STATUS_SUCCESS;
+}
 GMA900_STUB_1_OK(DxgkDdiDestroyDevice)
 NTSTATUS NTAPI DxgkDdiDestroyContext(PVOID hContext)
 {

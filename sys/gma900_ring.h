@@ -60,6 +60,10 @@
 /* Hardware status page: the ring seqno lives at dword 0x20 (byte 0x80) */
 #define GMA900_HWS_SEQNO_DWORD 0x20u
 #define GMA900_HWS_SEQNO_OFFSET (GMA900_HWS_SEQNO_DWORD * 4u)
+/* preview.116: separate HWS DWORD slot for the WDDM DMA fences (SubmissionFenceId
+ * stored by MI_STORE_DATA_INDEX); the 0x80 slot stays for the ring self-test. */
+#define GMA900_HWS_SEQNO_OFF 0x80u
+#define GMA900_HWS_WDDM_FENCE_OFF 0x84u
 
 /* ---- MI commands ---------------------------------------------------- */
 #define GMA900_MI_NOOP 0x00000000u
@@ -81,6 +85,7 @@
  * structure as pPrivateDriverData. */
 #define GMA900_RING_ESCAPE_OP_TEST 1u
 #define GMA900_RING_ESCAPE_OP_BLT_TEST 2u
+#define GMA900_RING_ESCAPE_OP_BLT_STATS 3u
 #define GMA900_RING_ESCAPE_STATUS_OK 0u
 #define GMA900_RING_ESCAPE_STATUS_NOT_READY 1u
 #define GMA900_RING_ESCAPE_STATUS_TIMEOUT 2u
@@ -147,6 +152,37 @@ typedef struct gma900_blt_escape {
     uint32_t wraps_total;
 } gma900_blt_escape;
 
+/* --blt-stats: HW BLT + WDDM fence statistics (preview.116) */
+typedef struct gma900_blt_stats_escape {
+    uint32_t size;       /* in: sizeof(gma900_blt_stats_escape) */
+    uint32_t op;         /* in: GMA900_RING_ESCAPE_OP_BLT_STATS */
+    uint32_t status;
+    uint32_t hw_blt_fill_rects;
+    uint32_t hw_blt_copy_rects;
+    uint32_t hw_blt_fallbacks;
+    uint32_t hw_blt_clflush_calls;
+    uint32_t wddm_async_submitted;
+    uint32_t wddm_async_completed_irq;
+    uint32_t wddm_sync_completed;
+    uint32_t ring_reset_count;
+    uint32_t enable_hw_blt;
+    uint32_t async_fence;
+    uint32_t has_clflush;
+    uint32_t clflush_line_size;
+    uint32_t ring_ready;
+    uint32_t wddm_last_submitted_fence;
+    uint32_t wddm_last_notified_fence;
+    uint32_t wddm_last_hw_fence;
+    uint32_t wddm_hw_in_flight;
+    uint32_t hws_wddm_fence;
+    uint32_t head;
+    uint32_t tail;
+    uint32_t eir;
+    uint32_t esr;
+    uint32_t ring_seqno;
+    uint32_t user_irq_count;
+} gma900_blt_stats_escape;
+
 typedef struct gma900_ring {
     volatile uint32_t *mmio; /* BAR0 MMIO window */
     uint8_t *ring;           /* CPU view of the PRB0 buffer */
@@ -168,6 +204,7 @@ typedef struct gma900_ring {
     uint32_t last_latency_us;
     uint32_t snap_head, snap_tail, snap_ctl, snap_start, snap_hws;
     uint32_t wrap_count;     /* times the shadow tail wrapped around */
+    uint32_t reset_count;    /* gma900_ring_recover() calls (TDR reset) */
     uint32_t lock_count, unlock_count; /* spinlock pairing (host: counters) */
     /* preview.114: scratch surfaces for the hardware BLT self-test
      * (2 x 256 KiB, 256x256x32bpp, pitch 1024) */
@@ -216,6 +253,7 @@ uint32_t gma900_ring_build_ctl(void);
 
 uint32_t gma900_ring_lock(gma900_ring *r);
 void gma900_ring_unlock(gma900_ring *r, uint32_t irql);
+uint32_t gma900_ring_recover(gma900_ring *r);
 
 #if defined(GMA900_RING_HOST)
 /* Provided by the host test: simulates the GPU consuming the ring. */
@@ -234,6 +272,7 @@ NTSTATUS gma900_ring_escape_io(GMA900_DEVICE *device, PVOID private_data,
                                ULONG size);
 NTSTATUS gma900_ring_blt_test_io(GMA900_DEVICE *device, PVOID private_data,
                                  ULONG size);
+NTSTATUS gma900_ring_reset(GMA900_DEVICE *device);
 #endif /* !GMA900_RING_HOST */
 
 #endif /* GMA900_SYS_GMA900_RING_H */

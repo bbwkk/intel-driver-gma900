@@ -657,6 +657,98 @@ static int run_ring_test(int iterations)
 
 /* --test-blt: hardware 2D BLT self-test (XY_COLOR_BLT / XY_SRC_COPY_BLT),
  * ring wrap-around (1000 BLT commands) and HW BLT vs CPU memcpy benchmark. */
+/* --blt-stats: HW BLT + WDDM fence statistics (preview.116) */
+static int run_blt_stats(void)
+{
+    HMODULE gdi;
+    GMA900_FN_OPENFROMHDC fn_open;
+    GMA900_FN_ESCAPE fn_escape;
+    GMA900_FN_CLOSEADAPTER fn_close;
+    GMA900_D3DKMT_OPENADAPTERFROMHDC oa;
+    HDC hdc = GetDC(NULL);
+    LONG nt;
+    gma900_blt_stats_escape st;
+    GMA900_D3DKMT_ESCAPE esc;
+
+    printf("\n[BLT / WDDM fence statistics via D3DKMTEscape]\n");
+    gdi = GetModuleHandleA("gdi32.dll");
+    fn_open = gdi ? (GMA900_FN_OPENFROMHDC)GetProcAddress(
+                        gdi, "D3DKMTOpenAdapterFromHdc")
+                  : NULL;
+    fn_escape = gdi ? (GMA900_FN_ESCAPE)GetProcAddress(gdi, "D3DKMTEscape")
+                    : NULL;
+    fn_close = gdi ? (GMA900_FN_CLOSEADAPTER)GetProcAddress(
+                         gdi, "D3DKMTCloseAdapter")
+                   : NULL;
+    if (fn_open == NULL || fn_escape == NULL || hdc == NULL) {
+        printf("  error: gdi32 entry points unavailable\n");
+        return 1;
+    }
+    memset(&oa, 0, sizeof(oa));
+    oa.hDc = hdc;
+    nt = fn_open(&oa);
+    if (nt != 0 || oa.hAdapter == 0) {
+        printf("  D3DKMTOpenAdapterFromHdc nt=0x%08lx\n", (unsigned long)nt);
+        printf("  error: cannot open the display adapter\n");
+        ReleaseDC(NULL, hdc);
+        return 1;
+    }
+    memset(&st, 0, sizeof(st));
+    st.size = (uint32_t)sizeof(st);
+    st.op = GMA900_RING_ESCAPE_OP_BLT_STATS;
+    memset(&esc, 0, sizeof(esc));
+    esc.hAdapter = oa.hAdapter;
+    esc.pPrivateDriverData = &st;
+    esc.PrivateDriverDataSize = (UINT)sizeof(st);
+    nt = fn_escape(&esc);
+    printf("  escape nt=0x%08lx status=%u\n", (unsigned long)nt,
+           (unsigned)st.status);
+    printf("  enable_hw_blt          : %u\n", (unsigned)st.enable_hw_blt);
+    printf("  async_fence            : %u\n", (unsigned)st.async_fence);
+    printf("  has_clflush            : %u (line %u bytes)\n",
+           (unsigned)st.has_clflush, (unsigned)st.clflush_line_size);
+    printf("  ring_ready             : %u\n", (unsigned)st.ring_ready);
+    printf("  hw_blt_fill_rects      : %u\n",
+           (unsigned)st.hw_blt_fill_rects);
+    printf("  hw_blt_copy_rects      : %u\n",
+           (unsigned)st.hw_blt_copy_rects);
+    printf("  hw_blt_fallbacks       : %u\n",
+           (unsigned)st.hw_blt_fallbacks);
+    printf("  hw_blt_clflush_calls   : %u\n",
+           (unsigned)st.hw_blt_clflush_calls);
+    printf("  wddm_async_submitted   : %u\n",
+           (unsigned)st.wddm_async_submitted);
+    printf("  wddm_async_completed_irq: %u\n",
+           (unsigned)st.wddm_async_completed_irq);
+    printf("  wddm_sync_completed    : %u\n",
+           (unsigned)st.wddm_sync_completed);
+    printf("  ring_reset_count       : %u\n",
+           (unsigned)st.ring_reset_count);
+    printf("  wddm_last_submitted_fence : %u\n",
+           (unsigned)st.wddm_last_submitted_fence);
+    printf("  wddm_last_notified_fence  : %u\n",
+           (unsigned)st.wddm_last_notified_fence);
+    printf("  wddm_last_hw_fence        : %u\n",
+           (unsigned)st.wddm_last_hw_fence);
+    printf("  wddm_hw_in_flight         : %u\n",
+           (unsigned)st.wddm_hw_in_flight);
+    printf("  hws_wddm_fence            : %u\n",
+           (unsigned)st.hws_wddm_fence);
+    printf("  ring: HEAD=0x%08x TAIL=0x%08x seqno=%u user_irq=%u\n",
+           (unsigned)st.head, (unsigned)st.tail, (unsigned)st.ring_seqno,
+           (unsigned)st.user_irq_count);
+    printf("  EIR=0x%08x ESR=0x%08x\n", (unsigned)st.eir,
+           (unsigned)st.esr);
+    if (fn_close != NULL) {
+        GMA900_D3DKMT_CLOSEADAPTER ca;
+        memset(&ca, 0, sizeof(ca));
+        ca.hAdapter = oa.hAdapter;
+        fn_close(&ca);
+    }
+    ReleaseDC(NULL, hdc);
+    return (nt != 0) ? 1 : 0;
+}
+
 static int run_blt_test(void)
 {
     HMODULE gdi;
@@ -790,6 +882,14 @@ int main(int argc, char **argv)
     {
         int argi;
         for (argi = 1; argi < argc; argi++) {
+            if (strcmp(argv[argi], "--blt-stats") == 0) {
+                int rc = run_blt_stats();
+                if (g_diag_log != NULL) {
+                    fclose(g_diag_log);
+                    g_diag_log = NULL;
+                }
+                return rc;
+            }
             if (strcmp(argv[argi], "--test-blt") == 0) {
                 int rc = run_blt_test();
                 if (g_diag_log != NULL) {
