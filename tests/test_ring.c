@@ -640,6 +640,47 @@ TEST_CASE(test_ring_emit_batch_start_wrap)
     CHECK_EQ_U32(GMA900_MI_BATCH_BUFFER_END, 0x05000000u);
 }
 
+/* preview.121: the 8 batch slots are partitioned - WDDM submissions use
+ * slots 0..5, escape/test batches 6..7; the two sub-pools never overlap. */
+TEST_CASE(test_batch_slot_partitioning)
+{
+    uint32_t first = 0, count = 0;
+    uint32_t i, j;
+
+    CHECK_EQ_U32(GMA900_BATCH_SLOT_COUNT, 8u);
+    CHECK_EQ_U32(GMA900_BATCH_WDDM_SLOTS, 6u);
+    CHECK_EQ_U32(GMA900_BATCH_ESC_FIRST, 6u);
+    CHECK_EQ_U32(GMA900_BATCH_ESC_SLOTS, 2u);
+    CHECK_EQ_U32(GMA900_BATCH_WDDM_SLOTS + GMA900_BATCH_ESC_SLOTS,
+                 GMA900_BATCH_SLOT_COUNT);
+
+    gma900_batch_slot_range(1, &first, &count);
+    CHECK_EQ_U32(first, 0u);
+    CHECK_EQ_U32(count, 6u);
+    for (i = first; i < first + count; i++) {
+        CHECK(i < GMA900_BATCH_ESC_FIRST);
+    }
+    gma900_batch_slot_range(0, &first, &count);
+    CHECK_EQ_U32(first, 6u);
+    CHECK_EQ_U32(count, 2u);
+    for (i = first; i < first + count; i++) {
+        CHECK(i >= GMA900_BATCH_ESC_FIRST);
+        CHECK(i < GMA900_BATCH_SLOT_COUNT);
+    }
+    /* disjointness: no WDDM slot equals an escape slot */
+    {
+        uint32_t w_first = 0, w_count = 0;
+        uint32_t e_first = 0, e_count = 0;
+        gma900_batch_slot_range(1, &w_first, &w_count);
+        gma900_batch_slot_range(0, &e_first, &e_count);
+        for (i = w_first; i < w_first + w_count; i++) {
+            for (j = e_first; j < e_first + e_count; j++) {
+                CHECK(i != j);
+            }
+        }
+    }
+}
+
 TEST_CASE(test_ring_start_stop)
 {
     gma900_ring *r = test_ring_setup();

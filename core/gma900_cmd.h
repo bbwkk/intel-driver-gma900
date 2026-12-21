@@ -18,6 +18,10 @@
 #define GMA900_DMA_PRIV_MAGIC 0x4D443947u /* 'G9DM' - DMA buffer private data */
 #define GMA900_CMD_VERSION    1u
 
+/* preview.121: gma900_dma_priv.flags bits */
+#define GMA900_DMA_FLAG_HAS_BLT  0x00000001u /* packet contains at least one BLT */
+#define GMA900_DMA_FLAG_READY    0x00000002u /* all GTT addresses already patched */
+
 /* 16-byte command-buffer header (native endian, x86) */
 typedef struct gma900_cmd_hdr {
     uint32_t magic;     /* GMA900_CMD_MAGIC */

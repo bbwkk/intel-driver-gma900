@@ -1,3 +1,57 @@
+- **preview.121 (Stage 5, step 3 fix — закрытие хвостов preview.120)**:
+  1) **Предпатч в `DxgkDdiRender`**: `GMA900_DMA_FLAG_HAS_BLT` (0x1) и
+  `GMA900_DMA_FLAG_READY` (0x2) в `gma900_dma_priv.flags` (размер priv 28 Б
+  не менялся); Render теперь сам пропатчивает GTT-адреса (`dma_base + pl->PatchOffset`
+  из `GMA900_ALLOC` по `hDeviceSpecificAllocation`), пишет `priv->dma_va =
+  dma_base`, `cmd_offset = 16` (всегда относительно начала `'G9CM'`-заголовка
+  записи!), `flags = hdr->flags | (prepatched == pl_cnt ? READY : 0)`.
+  `DxgkDdiPatch` ставит `dma_va = dma + cur_dma_off`, `cmd_offset = 16`,
+  `flags |= READY` (и в фолбэке по `'G9CM'` тоже). `DxgkDdiSubmitCommand`:
+  один проход — срез `[Start..End)` если он непустой и валиден, иначе весь
+  private-data буфер; исполняет запись только при `dma_va != NULL && READY &&
+  cmd_bytes > 0 && *(ULONG*)dma_va == 'G9CM'`, иначе `submit_priv_no_va++`;
+  в обоих случаях `priv->magic = 0`.  Причина расхождения rendered/patched:
+  WDDM 1.1 **пропускает `DxgkDdiPatch`**, если аллокации не перемещались, и
+  сразу зовёт Submit — с прежним `dma_va = NULL` 82 буфера (10 кадров Test D +
+  DWM) выбрасывались.
+  2) **Гонка batch-пула (причина TDR 4101)**: 8 слотов разделены на подпулы —
+  `0..5` WDDM (DISPATCH_LEVEL, `batch_wddm_cursor`), `6..7` escape/test
+  (`batch_esc_cursor`, PASSIVE); выбор слота и `slot_in_use[8]` защищены
+  отдельным `batch_lock` (KSPIN_LOCK, инициализируется в init); проверка
+  занятости по `slot_fence` против `HWS[0x84]`/`HWS[0x80]`; ожидание:
+  5 мс (WDDM) / 20 мс (escape), затем `return 0` → inline fallback;
+  резерв кольца — `ring_reserve_tries` (5 мс / 50 мс, спинлок не держится во
+  время ожидания), НЕ `blt_ring_reserve` (2 с); `slot_in_use` сбрасывается
+  после `MI_BATCH_BUFFER_START`+`write_tail`; `gma900_ring_recover` чистит
+  `slot_in_use/slot_fence`.  Хелпер `gma900_batch_slot_range(is_wddm,..)` в
+  ring.h.
+  3) **`d3d9_dma_test` Test D**: ColorFill теперь на backbuffer
+  (`GetBackBuffer`), после 10 кадров — `GetRenderTargetData(backbuffer)` +
+  проверка 65536 пикселей (`verify D(backbuffer)`, X8R8G8B8 маска RGB).
+  Юнит-тесты: `test_cmd_render_prepatch_direct_submit`,
+  `test_batch_slot_partitioning` — **1000 assertions**.  **Железо (Acer
+  Aspire 1640, Win7 x86, Aero):** `d3d9_dma_test_121.txt`: A 0/65536,
+  B 0/65536, **D(backbuffer) 0/65536**, E 0 сбоев, D 10 кадров 0 сбоев,
+  RESULT: PASS; дельта: rendered 75→152, **submitted 75→152 (== rendered)**,
+  cmds 75→283 (+208 ≥ 142), batch_submitted 75→152, **submit_priv_no_va=0**,
+  patch_priv_small 29/32 (Patch по-прежнему часто с пустым срезом —
+  предпатч в Render всё делает); Aero-стресс (2×test-batch + test-blt + 5×dma
+  test + drag): все PASS (B2 699/1345 МБ/с, HW BLT 1387 МБ/с), stats:
+  rendered=376==submitted=376, cmds=1162, batch_submitted=782, fallbacks=0,
+  resets 0, EIR=ESR=0; d3d9 done 10 presents, d3d10l9 FL 0x9100,
+  aero_121.png PNG; Basic (сначала 2×dma+test-batch, ПОТОМ stats):
+  rendered=490==submitted=490, cmds=1538, batch_submitted=1099, fallbacks=0,
+  submit_priv_no_va=0; **eventlog_system_121.txt (80 записей): нет 1001 и нет
+  4101** — TDR ушёл; Aero enabled=1, Gma900DebugTrace=0, gma900umd.debug
+  отсутствует.  VERSION=0.4.0-preview.121, INF 12/21/2026,8.15.4.121.
+  Артефакты: general/l121/{d3d9_dma_test_121.txt, blt_stats_before_121.txt,
+  blt_stats_after_121.txt, blt_stats_stress_aero_121.txt,
+  batchtest_stress1_121.txt, batchtest_stress2_121.txt,
+  blttest_stress_121.txt, stress_dma_5x_121.txt, d3d9_test_121.txt,
+  d3d10l9_test_121.txt, basic_dma_121.txt, basic_batch_121.txt,
+  blt_stats_basic_121.txt, aero_121.png, basic_121.png,
+  eventlog_system_121.txt, stressA.bat, stressB.bat, basic_dma2.bat,
+  gma900.sys, gma900umd.dll, gma900-diag.exe, d3d9_dma_test.exe}.
 - **preview.120 (Stage 5, step 3 — диагностика Render->Patch->Submit)**: в
   `DxgkDdiRender` добавлен WDDM-контракт `STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER`
   (0xC01E0501): при `CommandLength <= 64 KiB` и нехватке DmaSize / private data

@@ -176,6 +176,25 @@ typedef struct gma900_ring_escape {
 #define GMA900_BATCH_POOL_SIZE (GMA900_BATCH_SLOT_COUNT * GMA900_BATCH_SLOT_SIZE)
 #define GMA900_BATCH_POOL_PAGES (GMA900_BATCH_POOL_SIZE / 4096u)
 #define GMA900_BATCH_POOL_GTT 0x0FF3C000u
+/* preview.121: the 8 x 32 KiB slots are split into two independent sub-pools
+ * so DxgkDdiSubmitCommand (DISPATCH_LEVEL) and DxgkDdiEscape (--test-batch,
+ * PASSIVE_LEVEL) can never pick the same GGTT slot at the same time:
+ *   0..5 - WDDM submissions, 6..7 - escape/test batches. */
+#define GMA900_BATCH_WDDM_SLOTS 6u
+#define GMA900_BATCH_ESC_FIRST 6u
+#define GMA900_BATCH_ESC_SLOTS (GMA900_BATCH_SLOT_COUNT - GMA900_BATCH_ESC_FIRST)
+
+static __inline void gma900_batch_slot_range(int is_wddm, uint32_t *first,
+                                             uint32_t *count)
+{
+    if (is_wddm) {
+        *first = 0u;
+        *count = GMA900_BATCH_WDDM_SLOTS;
+    } else {
+        *first = GMA900_BATCH_ESC_FIRST;
+        *count = GMA900_BATCH_ESC_SLOTS;
+    }
+}
 #define GMA900_RING_RESERVE \
     (GMA900_RING_SIZE + 2u * GMA900_BLT_TEST_SIZE + GMA900_BATCH_POOL_SIZE)
 
@@ -304,8 +323,14 @@ typedef struct gma900_ring {
     uint32_t batch_phys;
     uint32_t batch_gtt;
     uint32_t batch_cursor;
+    uint32_t batch_wddm_cursor;
+    uint32_t batch_esc_cursor;
+    uint8_t slot_in_use[GMA900_BATCH_SLOT_COUNT];
     uint32_t slot_fence[GMA900_BATCH_SLOT_COUNT];
     uint32_t slot_wddm[GMA900_BATCH_SLOT_COUNT];
+#if !defined(GMA900_RING_HOST)
+    KSPIN_LOCK batch_lock;   /* protects slot_in_use / slot selection */
+#endif
     uint32_t lock_count, unlock_count; /* spinlock pairing (host: counters) */
     /* preview.114: scratch surfaces for the hardware BLT self-test
      * (2 x 256 KiB, 256x256x32bpp, pitch 1024) */

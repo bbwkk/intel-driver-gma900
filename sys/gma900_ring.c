@@ -324,6 +324,13 @@ uint32_t gma900_ring_recover(gma900_ring *r)
     r->mmio[GMA900_PRB0_TAIL >> 2] = 0;
     (void)r->mmio[GMA900_PRB0_HEAD >> 2];
     r->tail = 0;
+    {
+        uint32_t si;
+        for (si = 0; si < GMA900_BATCH_SLOT_COUNT; si++) {
+            r->slot_in_use[si] = 0;
+            r->slot_fence[si] = 0;
+        }
+    }
     r->mmio[GMA900_IIR >> 2] = GMA900_I915_USER_INTERRUPT;
     gma900_ring_start(r); /* PRB0_START, PRB0_CTL = 0x3001, IER/IMR bit 1 */
     r->reset_count++;
@@ -599,6 +606,7 @@ NTSTATUS gma900_ring_init_device(GMA900_DEVICE *device)
         r->gtt_addr = keep_gtt;
     }
     KeInitializeSpinLock(&r->spinlock);
+    KeInitializeSpinLock(&r->batch_lock);
     r->enabled = 1;
     r->size = GMA900_RING_SIZE;
     r->tail = 0;
@@ -1126,10 +1134,34 @@ static uint32_t blt_copy(GMA900_DEVICE *device, uint32_t dst_addr, int32_t dx1,
 }
 
 /* the 256x256 unique pattern of test 2 */
-/* preview.119: submit a validated Gen3 command stream through
- * MI_BATCH_BUFFER_START from the GGTT batch pool.  Returns 1 on success
- * (batch_submitted++), 0 when a slot is still busy / the pool is missing -
- * the caller falls back to the inline PRB0 path (batch_fallbacks++). */
+/* preview.121: bounded ring reservation (lock -> pad -> begin; the lock is
+ * NOT held while waiting).  tries_max * KeStallExecutionProcessor(1) bounds
+ * the wait (5 ms for WDDM/DISPATCH_LEVEL, 50 ms for the escape/test path). */
+static int ring_reserve_tries(GMA900_DEVICE *device, uint32_t dwords,
+                              uint32_t *irql, uint32_t tries_max)
+{
+    gma900_ring *r = &device->ring;
+    uint32_t tries;
+
+    for (tries = 0; tries < tries_max; tries++) {
+        *irql = gma900_ring_lock(r);
+        gma900_ring_pad_for_packet(r, dwords);
+        if (gma900_ring_begin(r, dwords)) {
+            return 1;
+        }
+        gma900_ring_unlock(r, *irql);
+        KeStallExecutionProcessor(1);
+    }
+    return 0;
+}
+
+/* preview.119/121: submit a validated Gen3 command stream through
+ * MI_BATCH_BUFFER_START from the GGTT batch pool.
+ * The 8 slots are split: 0..5 WDDM (DISPATCH_LEVEL), 6..7 escape/test
+ * (PASSIVE_LEVEL) - the two paths can never share a slot.  Slot claiming is
+ * serialised by batch_lock; a busy sub-pool is polled outside the lock for a
+ * bounded time (5 ms WDDM / 20 ms escape) and then gives up (return 0 ->
+ * inline PRB0 fallback, batch_fallbacks++). */
 int gma900_ring_submit_batch(GMA900_DEVICE *device, const uint32_t *cmds,
                              uint32_t num_dwords, uint32_t fence_tag,
                              int is_wddm_fence)
@@ -1137,6 +1169,8 @@ int gma900_ring_submit_batch(GMA900_DEVICE *device, const uint32_t *cmds,
     gma900_ring *r;
     uint32_t off = 0;
     int any = 0;
+    uint32_t first, count, tries_max;
+    KIRQL old_irql;
 
     if (device == NULL || cmds == NULL || num_dwords == 0u) {
         return 0;
@@ -1146,39 +1180,57 @@ int gma900_ring_submit_batch(GMA900_DEVICE *device, const uint32_t *cmds,
         r->hws == NULL) {
         return 0;
     }
+    gma900_batch_slot_range(is_wddm_fence != 0, &first, &count);
+    tries_max = (is_wddm_fence != 0) ? 5000u : 20000u;
     while (off < num_dwords) {
         uint32_t chunk = num_dwords - off;
         uint32_t max_cmds = (GMA900_BATCH_SLOT_SIZE / 4u) - 4u;
-        uint32_t idx, tries, end_dw, irql, k;
+        uint32_t idx = 0xFFFFFFFFu, tries, end_dw, irql, k, i;
         uint8_t *slot;
         uint32_t *dw;
+        uint32_t *cursor = (is_wddm_fence != 0) ? &r->batch_wddm_cursor
+                                                 : &r->batch_esc_cursor;
 
         if (chunk > max_cmds) {
             chunk = max_cmds;
         }
-        idx = r->batch_cursor & (GMA900_BATCH_SLOT_COUNT - 1u);
-        /* wait up to 20 ms for a busy slot to drain */
-        for (tries = 0; tries < 20000u; tries++) {
-            uint32_t tag = r->slot_fence[idx];
-            int busy = 0;
-            if (tag != 0u) {
-                uint32_t done;
-                if (r->slot_wddm[idx] != 0u) {
-                    done = *(volatile uint32_t *)(r->hws +
-                                                   GMA900_HWS_WDDM_FENCE_OFF);
-                } else {
-                    done = *(volatile uint32_t *)(r->hws +
-                                                   GMA900_HWS_SEQNO_OFF);
+        /* claim a free slot of our own sub-pool (bounded wait) */
+        for (tries = 0; tries < tries_max && idx == 0xFFFFFFFFu; tries++) {
+            KeAcquireSpinLock(&r->batch_lock, &old_irql);
+            for (i = 0; i < count; i++) {
+                uint32_t cand = first + ((*cursor + i) % count);
+                int free = 1;
+                if (r->slot_in_use[cand] != 0u) {
+                    free = 0;
                 }
-                busy = !gma900_fence_ge(done, tag);
+                if (free && r->slot_fence[cand] != 0u) {
+                    uint32_t done;
+                    if (r->slot_wddm[cand] != 0u) {
+                        done = *(volatile uint32_t *)(
+                            r->hws + GMA900_HWS_WDDM_FENCE_OFF);
+                    } else {
+                        done = *(volatile uint32_t *)(
+                            r->hws + GMA900_HWS_SEQNO_OFF);
+                    }
+                    if (!gma900_fence_ge(done, r->slot_fence[cand])) {
+                        free = 0;
+                    }
+                }
+                if (free) {
+                    r->slot_in_use[cand] = 1;
+                    r->slot_wddm[cand] = is_wddm_fence ? 1u : 0u;
+                    *cursor = (cand + 1u) % count;
+                    idx = cand;
+                    break;
+                }
             }
-            if (!busy) {
-                break;
+            KeReleaseSpinLock(&r->batch_lock, old_irql);
+            if (idx == 0xFFFFFFFFu) {
+                KeStallExecutionProcessor(1);
             }
-            KeStallExecutionProcessor(1);
         }
-        if (tries >= 20000u) {
-            return 0;
+        if (idx == 0xFFFFFFFFu) {
+            return any; /* timeout: caller falls back to the inline path */
         }
         r->batch_cursor++;
         slot = r->batch_buf + (size_t)idx * GMA900_BATCH_SLOT_SIZE;
@@ -1197,15 +1249,21 @@ int gma900_ring_submit_batch(GMA900_DEVICE *device, const uint32_t *cmds,
         (void)*(volatile uint32_t *)(slot + (size_t)(end_dw - 1u) * 4u);
         __asm__ __volatile__("mfence" ::: "memory");
 
-        if (!blt_ring_reserve(device, 16u, &irql)) {
+        if (!ring_reserve_tries(device, 16u, &irql,
+                                (is_wddm_fence != 0) ? 5000u : 50000u)) {
+            KeAcquireSpinLock(&r->batch_lock, &old_irql);
+            r->slot_in_use[idx] = 0;
+            KeReleaseSpinLock(&r->batch_lock, old_irql);
             return any;
         }
         gma900_ring_emit_batch_start(r, r->batch_gtt +
                                         idx * GMA900_BATCH_SLOT_SIZE);
         gma900_ring_write_tail(r);
         gma900_ring_unlock(r, irql);
+        KeAcquireSpinLock(&r->batch_lock, &old_irql);
         r->slot_fence[idx] = fence_tag;
-        r->slot_wddm[idx] = is_wddm_fence ? 1u : 0u;
+        r->slot_in_use[idx] = 0;
+        KeReleaseSpinLock(&r->batch_lock, old_irql);
         any = 1;
         off += chunk;
     }

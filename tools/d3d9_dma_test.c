@@ -72,6 +72,63 @@ static DWORD expect_b(int x, int y)
     return 0xFF445566u;
 }
 
+static DWORD expect_d(int x, int y)
+{
+    (void)x;
+    (void)y;
+    /* last frame of Test D: i = 9 */
+    return 0xFF000000u | (DWORD)((9 * 23) & 0xFF) << 16 |
+           (DWORD)((9 * 41) & 0xFF) << 8 | (DWORD)((9 * 17) & 0xFF);
+}
+
+static int verify_surface_masked(IDirect3DDevice9Ex *dev,
+                                IDirect3DSurface9 *rt,
+                                IDirect3DSurface9 *sys, const char *name,
+                                DWORD (*expect)(int, int), DWORD mask)
+{
+    HRESULT hr;
+    D3DLOCKED_RECT lr;
+    int x, y, mism = 0;
+    DWORD first_bad = 0;
+    int bx = -1, by = -1;
+
+    hr = IDirect3DDevice9Ex_GetRenderTargetData(dev, rt, sys);
+    put("  GetRenderTargetData(%s) hr=0x%08lx\n", name, (unsigned long)hr);
+    if (FAILED(hr)) {
+        return -1;
+    }
+    memset(&lr, 0, sizeof(lr));
+    hr = IDirect3DSurface9_LockRect(sys, &lr, NULL, D3DLOCK_READONLY);
+    if (FAILED(hr)) {
+        put("  LockRect(%s) hr=0x%08lx\n", name, (unsigned long)hr);
+        return -1;
+    }
+    for (y = 0; y < H; y++) {
+        const DWORD *row = (const DWORD *)((const BYTE *)lr.pBits +
+                                           (size_t)y * lr.Pitch);
+        for (x = 0; x < W; x++) {
+            DWORD e = expect(x, y) & mask;
+            if ((row[x] & mask) != e) {
+                if (mism == 0) {
+                    first_bad = row[x];
+                    bx = x;
+                    by = y;
+                }
+                mism++;
+            }
+        }
+    }
+    IDirect3DSurface9_UnlockRect(sys);
+    put("  verify %s: mismatches %d / %d (first at %d,%d got 0x%08lx)\n",
+        name, mism, W * H, bx, by, (unsigned long)first_bad);
+    if (name[0] == 'A' || name[0] == 'a') {
+        g_mismatch_a = mism;
+    } else if (name[0] == 'B' || name[0] == 'b') {
+        g_mismatch_b = mism;
+    }
+    return mism;
+}
+
 static int verify_surface(IDirect3DDevice9Ex *dev, IDirect3DSurface9 *rt,
                           IDirect3DSurface9 *sys, const char *name,
                           DWORD (*expect)(int, int))
@@ -295,35 +352,68 @@ int main(void)
         ok = 0;
     }
 
-    /* ---- Test D: 10 x ColorFill + PresentEx ---- */
+    /* ---- Test D: 10 x ColorFill(backbuffer) + PresentEx, then verify ---- */
     {
         int frames = 10;
         int fail = 0;
-        for (i = 0; i < frames; i++) {
-            DWORD c = 0xFF000000u | (DWORD)((i * 23) & 0xFF) << 16 |
-                      (DWORD)((i * 41) & 0xFF) << 8 | (DWORD)((i * 17) & 0xFF);
-            hr = IDirect3DDevice9Ex_ColorFill(dev, surfA, NULL, c);
-            if (i == 0) {
-                put("D ColorFill frame0 hr=0x%08lx\n", (unsigned long)hr);
+        IDirect3DSurface9 *bb = NULL;
+        IDirect3DSurface9 *sysC = NULL;
+
+        hr = IDirect3DDevice9Ex_GetBackBuffer(dev, 0 /*swapchain*/,
+                                              0 /*backbuffer*/,
+                                              D3DBACKBUFFER_TYPE_MONO, &bb);
+        put("D GetBackBuffer hr=0x%08lx\n", (unsigned long)hr);
+        if (FAILED(hr) || bb == NULL) {
+            ok = 0;
+        } else {
+            for (i = 0; i < frames; i++) {
+                DWORD c = 0xFF000000u | (DWORD)((i * 23) & 0xFF) << 16 |
+                          (DWORD)((i * 41) & 0xFF) << 8 |
+                          (DWORD)((i * 17) & 0xFF);
+                hr = IDirect3DDevice9Ex_ColorFill(dev, bb, NULL, c);
+                if (i == 0) {
+                    put("D ColorFill(backbuffer) frame0 hr=0x%08lx\n",
+                        (unsigned long)hr);
+                }
+                if (FAILED(hr)) {
+                    fail++;
+                }
+                hr = IDirect3DDevice9Ex_PresentEx(dev, NULL, NULL, NULL, NULL,
+                                                  0);
+                if (i == 0) {
+                    put("D PresentEx frame0 hr=0x%08lx\n", (unsigned long)hr);
+                }
+                if (FAILED(hr)) {
+                    fail++;
+                }
+                while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
+                    TranslateMessage(&msg);
+                    DispatchMessageA(&msg);
+                }
             }
-            if (FAILED(hr)) {
-                fail++;
+            put("D 10 frames: failures %d\n", fail);
+            if (fail != 0) {
+                ok = 0;
             }
-            hr = IDirect3DDevice9Ex_PresentEx(dev, NULL, NULL, NULL, NULL, 0);
-            if (i == 0) {
-                put("D PresentEx frame0 hr=0x%08lx\n", (unsigned long)hr);
-            }
-            if (FAILED(hr)) {
-                fail++;
-            }
-            while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
-                TranslateMessage(&msg);
-                DispatchMessageA(&msg);
+            /* preview.121: verify the GPU actually filled the backbuffer */
+            hr = IDirect3DDevice9Ex_CreateOffscreenPlainSurface(
+                dev, W, H, D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM, &sysC, NULL);
+            put("D CreateOffscreenPlainSurface sysC(X8R8G8B8) hr=0x%08lx\n",
+                (unsigned long)hr);
+            if (FAILED(hr) || sysC == NULL) {
+                ok = 0;
+            } else {
+                if (verify_surface_masked(dev, bb, sysC, "D(backbuffer)",
+                                          expect_d, 0x00FFFFFFu) != 0) {
+                    ok = 0;
+                }
             }
         }
-        put("D 10 frames: failures %d\n", fail);
-        if (fail != 0) {
-            ok = 0;
+        if (sysC != NULL) {
+            IDirect3DSurface9_Release(sysC);
+        }
+        if (bb != NULL) {
+            IDirect3DSurface9_Release(bb);
         }
     }
 

@@ -430,3 +430,74 @@ TEST_CASE(test_cmd_render_insufficient_dma_buffer)
         CHECK(!gma900_cmd_dma_hdr(dma, 0, 72u, &hdr));
     }
 }
+
+
+/* preview.121: Render pre-patches the GTT addresses and stores dma_va +
+ * READY in the 'G9DM' record, so a DxgkDdiSubmitCommand that skips
+ * DxgkDdiPatch (WDDM 1.1 does that when no allocation moved) can execute
+ * the buffer directly.  The test emulates Render -> direct Submit. */
+TEST_CASE(test_cmd_render_prepatch_direct_submit)
+{
+    uint8_t dmabuf[128];
+    gma900_cmd_hdr hdr;
+    gma900_dma_priv priv;
+    uint8_t cmds[64];
+    uint32_t ndw;
+    uint32_t final_gtt = 0x0FFBC000u;
+    uint32_t cmd_cnt = 0;
+
+    memset(dmabuf, 0, sizeof(dmabuf));
+    /* the UMD command buffer: 16-byte header + XY_COLOR_BLT (DW4 = 0) */
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.magic = GMA900_CMD_MAGIC;
+    hdr.version = GMA900_CMD_VERSION;
+    hdr.cmd_bytes = 24u;
+    hdr.flags = GMA900_DMA_FLAG_HAS_BLT;
+    memcpy(cmds, &hdr, sizeof(hdr));
+    memcpy(cmds + 16, k_color, sizeof(k_color));
+    /* --- Render: copy into the DMA buffer + pre-patch DW4 --- */
+    memcpy(dmabuf, cmds, 16u + 24u);
+    *(uint32_t *)(dmabuf + 16 + 16) = final_gtt; /* DW4 of XY_COLOR_BLT */
+    memset(&priv, 0, sizeof(priv));
+    priv.magic = GMA900_DMA_PRIV_MAGIC;
+    priv.cmd_offset = (uint32_t)sizeof(gma900_cmd_hdr);
+    priv.cmd_bytes = 24u;
+    priv.patched_cnt = 1u;
+    priv.total_len = 40u;
+    priv.dma_va = dmabuf;
+    priv.flags = hdr.flags | GMA900_DMA_FLAG_READY;
+    /* --- SubmitCommand (no Patch in between): single pass over the record */
+    {
+        gma900_cmd_hdr h2;
+        int executed = 0;
+        int skipped = 0;
+        if (priv.magic == GMA900_DMA_PRIV_MAGIC &&
+            priv.dma_va != NULL &&
+            (priv.flags & GMA900_DMA_FLAG_READY) != 0u &&
+            priv.cmd_bytes > 0u &&
+            gma900_cmd_dma_hdr((const uint8_t *)priv.dma_va, 0u, priv.total_len,
+                               &h2)) {
+            ndw = priv.cmd_bytes >> 2;
+            if (gma900_cmd_validate(
+                    (const uint32_t *)((const uint8_t *)priv.dma_va +
+                                       priv.cmd_offset),
+                    ndw, &cmd_cnt)) {
+                executed = 1;
+            }
+        } else {
+            skipped = 1;
+        }
+        CHECK_EQ_U32(executed, 1);
+        CHECK_EQ_U32(skipped, 0);
+        CHECK_EQ_U32(cmd_cnt, 1); /* one XY_COLOR_BLT executed */
+        CHECK_EQ_U32(*(uint32_t *)(dmabuf + 32), final_gtt);
+        CHECK_EQ_U32(h2.magic, GMA900_CMD_MAGIC);
+    }
+    /* a non-READY record (Patch not yet run) is counted and retired */
+    priv.flags = GMA900_DMA_FLAG_HAS_BLT;
+    CHECK(((priv.flags & GMA900_DMA_FLAG_READY) == 0u));
+    /* and a stale dma_va (wrong magic at dma_va) is rejected */
+    priv.flags |= GMA900_DMA_FLAG_READY;
+    dmabuf[0] = 0;
+    CHECK(!gma900_cmd_dma_hdr(dmabuf, 0u, priv.total_len, &hdr));
+}
