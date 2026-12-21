@@ -15,7 +15,7 @@
 [![Windows 7 x86](https://img.shields.io/badge/Windows%207-x86-0078d4?style=flat-square)](#supported-hardware)
 [![WDDM 1.1](https://img.shields.io/badge/WDDM-1.1-2b6cb0?style=flat-square)](#architecture)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue?style=flat-square)](LICENSE)
-[![Release](https://img.shields.io/badge/release-v0.2.0-informational?style=flat-square)](https://github.com/bbwkk/intel-driver-gma900/releases)
+[![Release](https://img.shields.io/badge/release-v0.3.0-informational?style=flat-square)](https://github.com/bbwkk/intel-driver-gma900/releases/tag/v0.3.0)
 
 </div>
 
@@ -38,8 +38,22 @@ Linux с MinGW-w64, проверка — на реальном ноутбуке 
 (настольные 915G/915GV/910GL), `8086:258A` (E7221). Функция 1 (`8086:2792`)
 намеренно не привязывается.
 
-## Что работает в v0.2.0
+## Что работает в v0.3.0
 
+- **Аппаратный командный процессор** — 16 КБ кольцо **PRB0** (MmNonCached)
+  и Hardware Status Page, прерывания `MI_USER_INTERRUPT`, защита оборота
+  кольца и восстановление после TDR. Проверено на железе: 1000/1000
+  итераций самотеста, `EIR = ESR = 0`.
+- **Аппаратный 2D BLT-движок** — `XY_COLOR_BLT` / `XY_SRC_COPY_BLT` в
+  конвейере WDDM `Present` (`ColorFill` / `Blt` 1:1) с `CLFLUSH` для
+  кэшируемых GDI-источников и чанками по 24 подпрямоугольника:
+  **~1.3 ГБ/с** (50 МиБ за ~39 мс) против ~185 МБ/с у CPU `memcpy` —
+  примерно **7× быстрее**.
+- **Асинхронные WDDM-фенсы** — `HWS[0x84]` + `MI_USER_INTERRUPT` →
+  `DXGK_INTERRUPT_DMA_COMPLETED` из ISR, wrap-safe монотонный контроль
+  фенсов на DIRQL.
+- **Windows 7 Aero Glass** (DWM) продолжает работать вживую: композиция,
+  8-тапное размытие, тени, прозрачные рамки/панель задач.
 - **Родной режим LVDS 1280×800** на панели 915GM, 32 bpp, аппаратный
   курсор 64×64 ARGB, масштабируемые режимы 1024×768 / 800×600 через
   панельный фиттер (PFIT).
@@ -54,7 +68,7 @@ Linux с MinGW-w64, проверка — на реальном ноутбуке 
   (`umd/sw_rast.c`: vs_2_0 / ps_2_0 интерпретатор, bbox/quads, alpha-blend,
   A8R8G8B8/X8R8G8B8/A8/L8/A8L8, 8-тапное размытие Aero Glass).
 
-### Aero Glass / DWM (v0.2.0)
+### Aero Glass / DWM (v0.3.0)
 
 - **Живой рабочий стол Windows 7 Aero Glass** через DWM/milcore:
   `DwmIsCompositionEnabled = 1`, 8-тапное размытие Aero Glass (fast-path
@@ -74,30 +88,45 @@ Linux с MinGW-w64, проверка — на реальном ноутбуке 
   перезапуск `uxsms`); откат — `tools/disable_aero.cmd`.
 - Проект лицензирован под **Apache License 2.0** (см. `LICENSE` и `NOTICE`).
 
-### Этап 4 (в разработке): кольцо команд PRB0 (preview.113)
+### Этап 4 — аппаратный `PRB0` + 2D BLT-движок + асинхронные WDDM-фенсы (v0.3.0)
 
-- `sys/gma900_ring.c/.h`: кольцевой буфер **PRB0** (4 страницы = 16 КБ,
-  выровненный tail, `MI_STORE_DATA_INDEX` / `MI_FLUSH` /
-  `MI_USER_INTERRUPT` / `XY_COLOR_BLT` / `XY_SRC_COPY_BLT`), **Hardware
-  Status Page** (seqno в слове 0x20 → байт 0x80), GTT-слот в конце
-  апертуры (0x0FFFC000) и обработка `I915_USER_INTERRUPT` в ISR.
-- Самотест кольца при `StartDevice` (до 100 мс, при таймауте кольцо
-  выключается и драйвер продолжает работать в режиме v0.2.0), kill-switch
-  `Gma900EnableRing` (по умолчанию 1).
-- `gma900-diag.exe --test-ring [N]` — самотест через `D3DKMTEscape` с
-  выводом HEAD/TAIL, seqno, HWS, IIR/IMR/IER, IPEHR, INSTDONE, ESR/EIR и
-  латентности.
-- Проверено на железе: 100/100 итераций, seqno +100, user IRQ +100,
-  `HEAD == TAIL`, `EIR = ESR = 0`, латентность 1 мкс. Рендер/Aero пока
-  остаётся на программном 2D-пути v0.2.0.
-- Дальше: аппаратный 2D BLT-движок и перевод `Clear`/`ColorFill`/`Blt`/
-  квадов на GPU.
+- `sys/gma900_ring.c/.h`: кольцо **PRB0** (4 страницы = 16 КБ `MmNonCached`
+  в GTT по адресу `0x0FFFC000`, WDDM-апертура уменьшена на 528 КБ под
+  кольцо + 2 scratch-поверхности BLT), **Hardware Status Page**
+  (`MmNonCached`, `HWS_PGA`; seqno в байте `0x80`, WDDM-фенс в `0x84`),
+  QWORD-выравнивание tail, posting read-back + `mfence`, охранный зазор
+  128 Б и добивание `MI_NOOP` до границы оборота (многодвойные пакеты
+  никогда не разрываются на границе кольца).
+- Самотест кольца при `StartDevice`, восстановление после TDR в
+  `DxgkDdiResetFromTimeout` / `DxgkDdiRestartFromTimeout`; обработка
+  `I915_USER_INTERRUPT` в ISR/DPC.
+- Аппаратный 2D BLT: `XY_COLOR_BLT` (PATCOPY) / `XY_SRC_COPY_BLT` (GXCOPY)
+  1:1, чанки по 24 подпрямоугольника, `MI_FLUSH` на чанк, `CLFLUSH` для
+  кэшируемых GDI/shadow-источников, порядок BLT+Flip (ожидание перед
+  `DSPxADDR`).
+- Асинхронные WDDM-фенсы: `MI_STORE_DATA_INDEX(0x84, fence)` +
+  `MI_USER_INTERRUPT` → ISR `DXGK_INTERRUPT_DMA_COMPLETED`; wrap-safe
+  монотонные сравнения на DIRQL; синхронное завершение на DIRQL через
+  `DxgkCbSynchronizeExecution`.
+- Диагностика: `gma900-diag.exe --test-ring [N]`, `--test-blt` (5 проверок
+  + бенчмарк), `--blt-stats` (счётчики, фенсы, HEAD/TAIL, EIR/ESR).
+- Kill-switch'и реестра (ключ службы `gma900`, по умолчанию `1`):
+  `Gma900EnableRing`, `Gma900EnableHwBlt`, `Gma900AsyncFence`.
+- Проверено на железе (Acer Aspire 1640, Windows 7 x86): `--test-ring 1000`
+  `failed=0`, `--test-blt` `PASS` (`0/65536` на t1..t4, HW BLT ~1.3 ГБ/с
+  против ~185 МБ/с CPU), `--blt-stats` в Basic и Aero: 591–719 аппаратных
+  копирований, 0 fallback'ов, `wddm_async_submitted == wddm_async_completed_irq`,
+  `ring_reset_count = 0`, `EIR = ESR = 0`; Aero включён, `d3d9`/`d3d10l9`
+  проходят.
+- Дальше: аппаратный 3D-конвейер (PS 2.0), перевод `Clear`/`TexBlt` и
+  масштабируемых блитов на BLT-движок (UMD → KMD), внешний VGA/EDID, S3.
 
-### Ограничения v0.2.0
+### Ограничения v0.3.0
 
-- 2D-конвейер — **программный растеризатор на CPU**; аппаратного 2D/3D
-  движка (Ring Buffer `PRB0`, `XY_SRC_COPY_BLT`, PS-конвейер) пока нет,
-  OpenGL нет.
+- 3D-шейдеры и размытие Aero Glass по-прежнему работают на **программном
+  растеризаторе на CPU** в `gma900umd.dll`; аппаратного 3D-конвейера и
+  OpenGL нет. `Clear`/`TexBlt` и масштабируемые блиты пока программные;
+  аппаратный 2D BLT покрывает `ColorFill`/`Blt` 1:1 в `Present`.
 - Нет S3/S4 sleep-resume, нет DPMS.
 - **Внешний VGA-выход / EDID** не задействованы (VGA-ребёнок объявляется,
   но не включается); активна только внутренняя LVDS-панель.
@@ -121,19 +150,23 @@ Linux с MinGW-w64, проверка — на реальном ноутбуке 
 ## Диагностика
 
 `gma900-diag.exe` — состояние устройства, драйвера, службы, режима;
-`gma900-diag.exe --test-ring 100` — самотест кольца PRB0.
+`--test-ring 100` — самотест кольца PRB0; `--test-blt` — 5 проверок
+аппаратного 2D BLT (заливка, копирование паттерна, перекрытия,
+1000-командный оборот кольца) и бенчмарк HW BLT против CPU; `--blt-stats`
+— счётчики HW BLT, состояние WDDM-фенсов, HEAD/TAIL, EIR/ESR.
 
 Логи включаются по требованию: создать `C:\Users\Public\gma900umd.debug`
 для лога UMD (`C:\Users\Public\gma900umd.log`); DWORD
 `Gma900DebugTrace = 1` в `HKLM\SYSTEM\CurrentControlSet\Services\gma900`
 включает трассу KMD (`Gma900Trace` / `Gma900Milestones` / `Gma900Sticky` /
-`Gma900Regs`). KILL-switch кольца: `Gma900EnableRing = 0`.
+`Gma900Regs`). Kill-switch'и (DWORD, по умолчанию 1, `0` отключает слой):
+`Gma900EnableRing`, `Gma900EnableHwBlt`, `Gma900AsyncFence`.
 
 ## Сборка
 
 ```sh
 ./scripts/build_and_test.sh      # -> BUILD AND TEST OK
-./scripts/package_release.sh     # -> dist/gma900-wddm-v0.2.0-win7-x86.zip
+./scripts/package_release.sh     # -> dist/gma900-wddm-v0.3.0-win7-x86.zip
 ```
 
 ## Документация

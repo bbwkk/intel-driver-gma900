@@ -70,3 +70,50 @@
 **KMDOD** (`DxgkInitializeDisplayOnlyDriver`) для Windows 8+, где структуры проще и
 проверяемы. Для Windows 7 этот путь недоступен: KMDOD появился только в Windows 8
 (см. раздел 2 ТЗ).
+
+
+## ABI аппаратного кольца, 2D BLT и WDDM-фенсов (v0.3.0)
+
+Ring / BLT / fence часть драйвера добавляет к WDDM 1.1 ABI следующие
+договорённости (все — внутренние для `gma900.sys` / `gma900-diag.exe`,
+dxgkrnl использует только стандартные DDI):
+
+- **`DxgkDdiSubmitCommand`** (DISPATCH_LEVEL): вызывает `gma900_run_pending`
+  (HW BLT из `PRES`-пакета). Асинхронный режим (`Gma900AsyncFence=1`):
+  в кольцо ставится `MI_FLUSH` + `MI_STORE_DATA_INDEX(0x84, fence)` +
+  `MI_USER_INTERRUPT`, `wddm_last_hw_fence = fence`, затем `PRB0_TAIL`
+  (под `KSPIN_LOCK`) и немедленный `STATUS_SUCCESS`; завершение
+  `DXGK_INTERRUPT_DMA_COMPLETED(SubmissionFenceId = HWS[0x84])` приходит
+  из ISR. Если в кольце ничего нет и HW-фенсов в полёте нет — фенс
+  закрывается синхронно на DIRQL (`DxgkCbSynchronizeExecution`).
+  `Gma900AsyncFence=0` — синхронный режим (ожидание seqno + уведомление
+  из `SubmitCommand`).
+- **`DxgkDdiInterruptRoutine`** (DIRQL): при `I915_USER_INTERRUPT` (IIR
+  бит 1) читает `HWS[0x84]`; уведомляет `DXGK_INTERRUPT_DMA_COMPLETED`
+  только если `gma900_wddm_fence_can_notify(done, last_notified, last_hw)`
+  (wrap-safe монотонные `gma900_fence_gt/ge`), иначе — ничего
+  (посторонние IRQ от `--test-ring`/`--test-blt` не путают планировщик).
+- **`DxgkDdiQueryCurrentFence`**: возвращает `HWS[0x84]`, если он
+  проходим по `can_notify`, иначе `wddm_last_notified_fence`.
+- **`DxgkDdiPreemptCommand`**: ждёт до 50 мс опустошения HW-фенса, затем
+  на DIRQL обновляет `last_notified` по `HWS[0x84]` и шлёт
+  `DXGK_INTERRUPT_DMA_PREEMPTED` с `LastCompletedFenceId`.
+- **`DxgkDdiResetFromTimeout` / `DxgkDdiRestartFromTimeout`**:
+  `gma900_ring_reset()` — `PRB0_CTL=0`, очистка кольца, перезапуск и
+  самотест; счётчики фенсов синхронизируются
+  (`last_hw_fence = last_notified_fence`, `HWS[0x84]`), `ring_reset_count++`.
+- **HWS-слоты (страница HWS, `HWS_PGA`)**: `0x80` — seqno самотеста
+  кольца (`--test-ring`/`--test-blt`, не трогать), `0x84` — WDDM-фенс
+  (`SubmissionFenceId`).
+- **Escape-протокол** (`gma900_ring_escape` / `gma900_blt_escape` /
+  `gma900_blt_stats_escape`; op 1 / 2 / 3): диагностика кольца, 5 проверок
+  BLT + бенчмарк, статистика BLT/фенсов. `DxgkDdiEscape` проверяет только
+  минимальный размер (`>= 8`), точный размер валидирует обработчик по op.
+- **Kill-switch'и** (ключ службы `gma900`, DWORD, по умолчанию 1):
+  `Gma900EnableRing`, `Gma900EnableHwBlt`, `Gma900AsyncFence`;
+  `Gma900DebugTrace` (по умолчанию 0) — трасса KMD.
+- **1:1 BLT**: `XY_COLOR_BLT` (PATCOPY) для `ColorFill` и
+  `XY_SRC_COPY_BLT` (GXCOPY) для `Blt` без масштабирования; чанки по 24
+  подпрямоугольника; `CLFLUSH` для кэшируемых GDI/shadow-источников;
+  условия допуска (MmNonCached, pitch ≤ 0xFFFF, 32 bpp, границы GTT
+  `bar2 − GMA900_RING_RESERVE`) — см. `docs/AGENT_MEMORY.md`.

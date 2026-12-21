@@ -81,7 +81,7 @@ an Acer Aspire 1640 (Windows 7 x86).*
   callbacks. `Direct3DCreate9Ex → CreateDeviceEx → Clear → PresentEx` returns
   `S_OK` on the real hardware (`done 20 presents`).
 
-### Aero Glass / DWM (v0.2.0)
+### Aero Glass / DWM (v0.3.0)
 
 - **Live Windows 7 Aero Glass desktop** through DWM/milcore:
   `DwmIsCompositionEnabled = 1`, 8-tap Aero Glass blur (DWM 496B/604B shader
@@ -209,7 +209,7 @@ sudo apt-get install build-essential gcc-mingw-w64-i686 gcc-mingw-w64-x86-64 pyt
 # unit tests + x86/x64 cross builds + register check + INF lint + dist/
 ./scripts/build_and_test.sh      # -> BUILD AND TEST OK
 
-# public release archive: dist/gma900-wddm-v0.2.0-win7-x86.zip
+# public release archive: dist/gma900-wddm-v0.3.0-win7-x86.zip
 ./scripts/package_release.sh
 ```
 

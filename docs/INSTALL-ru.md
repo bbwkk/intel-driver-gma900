@@ -1,4 +1,4 @@
-# Установка на Windows 7 x86 — gma900 WDDM 1.1 (v0.2.0)
+# Установка на Windows 7 x86 — gma900 WDDM 1.1 (v0.3.0)
 
 Драйвер написан с нуля для Intel GMA 900 (Gen 3, 915G/915GM/910GL/E7221) под
 32-битную Windows 7; проверен на Acer Aspire 1640 (915GM, 8086:2592).
@@ -11,7 +11,7 @@ DWM через программный 2D-конвейер драйвера).
 gma900.inf        файл установки драйвера
 gma900.sys        WDDM 1.1 kernel-mode display miniport
 gma900umd.dll     D3D9Ex user-mode display driver (копируется в System32)
-gma900-diag.exe   диагностическая утилита (в т.ч. --test-ring)
+gma900-diag.exe   диагностическая утилита (--test-ring, --test-blt, --blt-stats)
 install.bat       helper: добавить пакет и привязать его (от администратора)
 uninstall.bat     helper: удалить пакет
 enable_aero.cmd   включить Aero (композицию DWM) на Windows 7
@@ -75,14 +75,27 @@ Direct3D 9Ex (и D3D10Level9 через `d3d10level9.dll`, FL 9_1).
   текущий режим экрана.
 - `gma900-diag.exe --test-ring 100` — самотест кольца PRB0 через
   `D3DKMTEscape`: HEAD/TAIL, seqno, HWS, IIR/IMR/IER, IPEHR, INSTDONE,
-  ESR/EIR, латентность (preview.113+).
+  ESR/EIR, латентность.
+- `gma900-diag.exe --test-blt` — 5 проверок аппаратного 2D BLT
+  (`XY_COLOR_BLT` заливка, `XY_SRC_COPY_BLT` паттерн, перекрытия в обе
+  стороны, оборот кольца на 1000 команд) + бенчмарк 200×256×256 (50 МиБ):
+  ожидается ~1.3 ГБ/с HW BLT против ~185 МБ/с у CPU `memcpy`.
+- `gma900-diag.exe --blt-stats` — счётчики HW BLT (`hw_blt_copy_rects`,
+  `hw_blt_fallbacks`, CLFLUSH), состояние WDDM-фенсов
+  (`wddm_async_submitted` / `wddm_async_completed_irq` / `wddm_sync_completed`),
+  `ring_ready`, `ring_reset_count`, HEAD/TAIL, EIR/ESR.
 - Лог UMD: создать пустой файл `C:\Users\Public\gma900umd.debug` — драйвер
   начнёт писать `C:\Users\Public\gma900umd.log`.
 - Трасса KMD: DWORD `Gma900DebugTrace = 1` в
   `HKLM\SYSTEM\CurrentControlSet\Services\gma900` — драйвер дампит
   `Gma900Trace` / `Gma900Milestones` / `Gma900Sticky` / `Gma900Regs`.
-- Kill-switch кольца: DWORD `Gma900EnableRing = 0` (по умолчанию 1) —
-  кольцо PRB0 не трогается вообще (мгновенный откат к поведению v0.2.0).
+- Kill-switch'и реестра (DWORD в `HKLM\SYSTEM\CurrentControlSet\Services\gma900`,
+  по умолчанию 1; `0` отключает слой, требуется перезагрузка):
+  - `Gma900EnableRing = 0` — кольцо PRB0/HWS/прерывания не трогаются вообще
+    (откат к поведению v0.2.0);
+  - `Gma900EnableHwBlt = 0` — классический CPU-путь 2D (без HW BLT);
+  - `Gma900AsyncFence = 0` — синхронные WDDM-фенсы (без асинхронного
+    `HWS[0x84]`-пути).
 
 ## Если экран стал неудобным (640×480)
 
@@ -106,4 +119,4 @@ pnputil -d oem<N>.inf     (найти N: pnputil -e)
 
 Папку `gma900-logs` целиком (`setupapi.dev.log`, `diag.txt`, `pnputil.txt`,
 `service.txt`, `pnp-devices.txt`, `dbgview.log`) и вывод
-`gma900-diag.exe --test-ring 100`.
+`gma900-diag.exe --test-ring 100` (и `--test-blt`).

@@ -46,7 +46,7 @@ has been confirmed on the machine, not just compiled.
 - [x] D3D10Level9 FL 9_1 (`d3d10l9_test`), `d3d9_test` green with Aero on
 - [x] Apache License 2.0, `NOTICE`, `bbwk` branding (logo, .ico, installer)
 
-## Stage 4 — Hardware acceleration (`v0.3.0`)
+## Stage 4 — Hardware acceleration (`v0.3.0`, done)
 - [x] **Step 1 (preview.113): Primary Ring Buffer (`PRB0`) + Hardware
       Status Page + `MI_USER_INTERRUPT`** — `sys/gma900_ring.c`: 16 KiB ring
       in a GTT slot at the top of the aperture, HWS page (seqno at HWS dword
