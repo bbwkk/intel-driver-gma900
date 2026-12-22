@@ -1,3 +1,48 @@
+- **preview.122 (Stage 6, step 1 — Gen3 3D-движок изолированно, `--test-3d`)**:
+  `core/gen3_3d.h/.c` (чистые эмиттеры, биты сверены с Mesa i915_reg.h —
+  копия в `docs/reference/i915_reg_3d.h`, SHA256 `cbd20186…f023`, MIT;
+  формы пакетов — по `i915_state_immediate.c`/`state_emit.c`/`fpc_emit.c`/
+  `fpc_translate.c`/`state_sampler.c`/`prim_emit.c`): инвариантный набор
+  Mesa, `3DSTATE_BUF_INFO_CMD` (0x7d8e0001, 3 DW, `BUF_3D_PITCH(x)=
+  ((x)/4)<<2`), `DST_BUF_VARS` (0x7d850000, 2 DW, ARGB8888|HORT/VERT 0x8),
+  `DRAW_RECT` (0x7d800003, 5 DW, включительно 255/255),
+  `SCISSOR_ENABLE` (0x7c800000, disable=2/enable=3), `IAB` (0x6b000000,
+  0x6b800000 = MODIFY_ENABLE без ENABLE), `MODES_4` (0x6d000000),
+  `LOAD_STATE_IMMEDIATE_1` (0x7d040000 | s_mask<<4 | popcount-1, S2/S4/S5/
+  S6/S7; S4=0x00142440, S6=6), `MAP_STATE` (0x7d000003, MS3=0x1FE3FD80,
+  MS4=0x1FFF8000), `SAMPLER_STATE` (0x7d010003, SS3=0x24A0), PS-программа
+  (header `| 3N-1`; PS1 DCL t8+`MOV oC,t8` D0=0x190A3C00 A0=0x02203CA0
+  A1=0x01230000; PS2 DCL s0=0x19180000, DCL t0=0x19083C00, TEXLD=0x15200000/
+  0x01000000), `_3DPRIMITIVE` (0x7f000000|TRILIST|(total_dw-2)).  Escape
+  op 5 (`gma900_ring_test3d_io`, `gma900_3d_escape`) + `gma900-diag.exe
+  --test-3d` (T1/T2/T3, ожидание HWS[0x80] ≤100 мс, при таймауте дамп +
+  `gma900_ring_reset`, status=2); `--test-ring` теперь проверяет
+  `irq_after > irq_before` (Aero-совместимость).  **Железо (915GM, Aero):**
+  **T1 solid quad [32..224) — 0/65536 ✓**; **T2 Gouraud triangle — (10,10)=
+  0xFF000000, центр (128,160)=0xFF555654 (RGB 85,86,84), доминирование
+  R/G/B=1/1/1, пикселей ровно 18432 ✓** — 3D-конвейер живой, состояние и
+  интерполяция работают; прогон 3× подряд — стабильно (T1/T2 идентичны).
+  **T3 (текстурный квад) — открыто:** сэмплер работает (правильная
+  текстура, строки Y точны: (40,80)→texel(40,80) и т.д.), но координата U
+  систематически неверна: texel tx убывает от 40 при x=40 до 0 при x≥~110
+  (наклон ≈ −0.6/пиксель; пробы: (41,40)→(39,40), (80,40)→(16,40),
+  (120,40)→(0,40), по X=40 столбец точен) — mismatch 25440/65536.
+  Проверено с UV-сдвигами: u=x/256 → texel x−1; u=(x+0.5)/256,v=(y+0.5)/256
+  → верно по X, y+1; u=(x+0.5)/256,v=y/256 → X-столбец 40 точен, Y точен,
+  остальной X «плывёт» как выше.  `docs/reference/NOTES.md` дополнен.
+  Юнит-тесты `tests/test_gen3_3d.c` — **1119 assertions, 0 failures**,
+  PE imports OK, INF lint OK.  Регрессии: `--test-ring 100` — **failed=0**
+  при активном Aero (seqno +100, EIR=ESR=0, latency 1 µs), `--test-batch`
+  PASS (1342 МБ/с), `d3d9_dma_test` PASS (A/B/D(backbuffer) 0/65536),
+  `d3d9` done 10 presents, `d3d10l9` FL 0x9100, aero_122.png PNG; в
+  eventlog — 1× **4101** (TDR в момент пробного прогона test3d, ring_reset
+  восстановил, `ring_reset_count=1`), 0 BugCheck 1001.
+  VERSION=0.5.0-preview.122, INF 12/21/2026,8.15.5.122.
+  Артефакты: general/l122/{test3d_122.txt, test3d_122_run2.txt,
+  test3d_122_run3.txt, ringtest_122.txt, batchtest_122.txt, d3d9_dma_122.txt,
+  d3d9_122.txt, d3d10l9_122.txt, blt_stats_122.txt, aero_122.png,
+  eventlog_system_122.txt, gma900.sys, gma900-diag.exe, gma900umd.dll,
+  d3d9_dma_test.exe}.
 - **v0.4.0 (релиз, 2026-12-21): Stage 5 завершён — WDDM UMD→KMD DMA-конвейер,
   MI_BATCH_BUFFER_START GGTT-пул, аппаратный Paging Fill.**  VERSION=0.4.0,
   INF `DriverVer = 12/21/2026,8.15.4.0`, VERSIONINFO KMD/UMD 8.15.4.0,

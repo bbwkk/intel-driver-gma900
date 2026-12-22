@@ -168,3 +168,20 @@ snapshot — do not edit the excerpts.
 | `i915_regs_gen3.h` | 391 | `e443557df63e3dc23a7ad09462de482f286ecf163c126cee8fb4ee9239fe69f4` |
 | `intel_display_i9xx.c` | 391 | `2f687900fabd11e07dad702c675027d614c6c0ba5a4382d32f6596be0f3d1ac6` |
 | `intel_gmbus_state_machine.c` | 676 | `50fea6df6e848ee5829c4d4b5f352bfdd986c3291a950067eb0c0166e9b712e0` |
+
+
+## Addendum: Mesa i915_reg.h (Gen3 3D), Stage 6 (preview.122)
+
+| Source file | Upstream path | Version | SHA-256 |
+|---|---|---|---|
+| `i915_reg_3d.h` | `src/gallium/drivers/i915/i915_reg.h` (Mesa; chromiumos/third_party/mesa mirror, master) | Mesa i915 driver | `cbd20186ef928e026eace5ed348b87f80b5583a4e657576623dc2bb37e63f023` |
+
+Verbatim copy of the whole header (MIT, Copyright 2003 VMware, Inc.;
+licence text in `LICENSE-i915-MIT.txt`) for the Gen3 3D state/primitive
+commands and pixel-shader instruction fields.  The packet shapes were
+verified against the same driver's emit sources: `S`-bit order and length
+field of `3DSTATE_LOAD_STATE_IMMEDIATE_1` (`I1_LOAD_S(n) = 1<<(4+n)`,
+length = popcount-1), `3DSTATE_PIXEL_SHADER_PROGRAM` length = `3*N - 1`,
+`3DSTATE_MAP_STATE` / `3DSTATE_SAMPLER_STATE` length = `3*N` (N enabled
+units), `3DPRIMITIVE` length = `(total_dwords - 2)`, and the vertex
+layouts (XYZ 3 floats, COLOR 1 dword, then S2-defined 2D texcoords).

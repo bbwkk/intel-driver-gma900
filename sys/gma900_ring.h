@@ -296,6 +296,38 @@ typedef struct gma900_batch_escape {
     uint32_t batch_submitted, batch_fallbacks;
 } gma900_batch_escape;
 
+/* preview.122: --test-3d escape (op = 5) - isolated Gen3 3D engine tests on
+ * the scratch surfaces (T1 solid quad, T2 shaded triangle, T3 textured quad)
+ * submitted through the escape sub-pool of the MI_BATCH_BUFFER_START pool. */
+#define GMA900_RING_ESCAPE_OP_TEST_3D 5u
+typedef struct gma900_3d_escape {
+    uint32_t size;
+    uint32_t op;
+    uint32_t status;      /* 0 ok, 1 not ready, 2 timeout (ring reset done) */
+    /* T1: solid quad [32..224, 32..224), 0xFFFF4080 on 0xFF102030 */
+    uint32_t t1_mismatch, t1_pixels, t1_us;
+    /* T2: Gouraud triangle - centre RGB, channel checks, pixel count */
+    uint32_t t2_pixel_10_10;   /* outside the triangle (expect 0xFF000000) */
+    uint32_t t2_center;        /* pixel at (128,160), 0x00RRGGBB or raw */
+    uint32_t t2_center_r, t2_center_g, t2_center_b;
+    uint32_t t2_red_ok, t2_green_ok, t2_blue_ok; /* 1 = channel dominates */
+    uint32_t t2_pixels;        /* non-black pixels inside the triangle */
+    uint32_t t2_us;
+    /* T3: textured quad [40..200, 40..200) from the 256x256 src pattern */
+    uint32_t t3_mismatch, t3_pixels, t3_us;
+    uint32_t t3_probe[16]; /* raw dst pixels at fixed sample points */
+    /* failure diagnostics */
+    uint32_t failed_stage;     /* 0 none, 1 T1, 2 T2, 3 T3, 4 clear, 5 batch,
+                                  6 marker */
+    uint32_t first_bad_x, first_bad_y;
+    uint32_t first_bad_got, first_bad_exp;
+    /* engine/ring state at the end */
+    uint32_t head, tail, ipehr, ipeir, instdone, acthd, esr, eir;
+    uint32_t seqno, hws, irq;
+    uint32_t batch_submitted, batch_fallbacks;
+    uint32_t ring_reset_count;
+} gma900_3d_escape;
+
 typedef struct gma900_ring {
     volatile uint32_t *mmio; /* BAR0 MMIO window */
     uint8_t *ring;           /* CPU view of the PRB0 buffer */
@@ -403,6 +435,8 @@ NTSTATUS gma900_ring_reset(GMA900_DEVICE *device);
 int gma900_ring_submit_batch(GMA900_DEVICE *device, const uint32_t *cmds,
                              uint32_t num_dwords, uint32_t fence_tag,
                              int is_wddm_fence);
+NTSTATUS gma900_ring_test3d_io(GMA900_DEVICE *device, PVOID private_data,
+                               ULONG size);
 NTSTATUS gma900_ring_batch_test_io(GMA900_DEVICE *device, PVOID private_data,
                                    ULONG size);
 #endif /* !GMA900_RING_HOST */

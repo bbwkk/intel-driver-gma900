@@ -611,7 +611,7 @@ static int run_ring_test(int iterations)
             (io.head_after & GMA900_RING_HEAD_MASK) !=
                 (io.tail_after & GMA900_RING_HEAD_MASK) ||
             io.hws_after != io.seqno_after ||
-            io.irq_after != io.irq_before + 1u || io.eir != 0u ||
+            io.irq_after <= io.irq_before || io.eir != 0u ||
             io.esr != 0u) {
             failed++;
         }
@@ -971,6 +971,132 @@ static int run_blt_test(void)
     return bad ? 1 : 0;
 }
 
+static int run_test3d(void)
+{
+    HMODULE gdi;
+    GMA900_FN_OPENFROMHDC fn_open;
+    GMA900_FN_ESCAPE fn_escape;
+    GMA900_FN_CLOSEADAPTER fn_close;
+    GMA900_D3DKMT_OPENADAPTERFROMHDC oa;
+    HDC hdc = GetDC(NULL);
+    LONG nt;
+    gma900_3d_escape io;
+    GMA900_D3DKMT_ESCAPE esc;
+    int bad = 0;
+
+    printf("\n[Gen3 3D engine self-test via D3DKMTEscape]\n");
+    gdi = GetModuleHandleA("gdi32.dll");
+    fn_open = gdi ? (GMA900_FN_OPENFROMHDC)GetProcAddress(
+                        gdi, "D3DKMTOpenAdapterFromHdc")
+                  : NULL;
+    fn_escape = gdi ? (GMA900_FN_ESCAPE)GetProcAddress(gdi, "D3DKMTEscape")
+                    : NULL;
+    fn_close = gdi ? (GMA900_FN_CLOSEADAPTER)GetProcAddress(
+                         gdi, "D3DKMTCloseAdapter")
+                   : NULL;
+    if (fn_open == NULL || fn_escape == NULL || hdc == NULL) {
+        printf("  error: gdi32 entry points unavailable\n");
+        return 1;
+    }
+    memset(&oa, 0, sizeof(oa));
+    oa.hDc = hdc;
+    nt = fn_open(&oa);
+    if (nt != 0 || oa.hAdapter == 0) {
+        printf("  D3DKMTOpenAdapterFromHdc nt=0x%08lx\n", (unsigned long)nt);
+        printf("  error: cannot open the display adapter\n");
+        ReleaseDC(NULL, hdc);
+        return 1;
+    }
+    memset(&io, 0, sizeof(io));
+    io.size = (uint32_t)sizeof(io);
+    io.op = GMA900_RING_ESCAPE_OP_TEST_3D;
+    memset(&esc, 0, sizeof(esc));
+    esc.hAdapter = oa.hAdapter;
+    esc.pPrivateDriverData = &io;
+    esc.PrivateDriverDataSize = (UINT)sizeof(io);
+    nt = fn_escape(&esc);
+    printf("  escape nt=0x%08lx status=%u failed_stage=%u\n",
+           (unsigned long)nt, (unsigned)io.status,
+           (unsigned)io.failed_stage);
+    printf("  T1 solid quad [32..224,32..224) 0xFFFF4080 : "
+           "mismatches %u / %u  (%u us)\n",
+           (unsigned)io.t1_mismatch, (unsigned)io.t1_pixels,
+           (unsigned)io.t1_us);
+    printf("  T2 Gouraud triangle: pixel(10,10)=0x%08x "
+           "center(128,160)=0x%08x rgb=%u,%u,%u (R>30 && G>30 && B>30: %s)\n",
+           (unsigned)io.t2_pixel_10_10, (unsigned)io.t2_center,
+           (unsigned)io.t2_center_r, (unsigned)io.t2_center_g,
+           (unsigned)io.t2_center_b,
+           (io.t2_center_r > 30u && io.t2_center_g > 30u &&
+            io.t2_center_b > 30u)
+               ? "yes"
+               : "no");
+    printf("     vertex dominance: red(48,216)=%u green(208,216)=%u "
+           "blue(128,64)=%u  pixels=%u  (%u us)\n",
+           (unsigned)io.t2_red_ok, (unsigned)io.t2_green_ok,
+           (unsigned)io.t2_blue_ok, (unsigned)io.t2_pixels,
+           (unsigned)io.t2_us);
+    printf("  T3 textured quad [40..200,40..200) : "
+           "mismatches %u / %u  (%u us)\n",
+           (unsigned)io.t3_mismatch, (unsigned)io.t3_pixels,
+           (unsigned)io.t3_us);
+    printf("  T3 probe (dst -> sampled texel tx,ty = got B,G):\n");
+    {
+        static const unsigned pts[16][2] = {
+            { 40u, 40u },  { 41u, 40u },  { 42u, 40u },  { 43u, 40u },
+            { 80u, 40u },  { 120u, 40u }, { 160u, 40u }, { 199u, 40u },
+            { 40u, 41u },  { 40u, 42u },  { 40u, 80u },  { 40u, 120u },
+            { 40u, 199u }, { 80u, 80u },  { 120u, 120u }, { 160u, 160u },
+        };
+        unsigned k;
+
+        for (k = 0; k < 16u; k++) {
+            unsigned v = (unsigned)io.t3_probe[k];
+
+            printf("    (%3u,%3u) got 0x%08x -> texel (%u,%u)%s",
+                   pts[k][0], pts[k][1], v, v & 0xFFu, (v >> 8) & 0xFFu,
+                   ((k & 3u) == 3u) ? "\n" : "  ");
+        }
+    }
+    if (io.first_bad_x != 0xFFFFFFFFu) {
+        printf("  first mismatch: (%u,%u) got 0x%08x expected 0x%08x\n",
+               (unsigned)io.first_bad_x, (unsigned)io.first_bad_y,
+               (unsigned)io.first_bad_got, (unsigned)io.first_bad_exp);
+    }
+    printf("  ring: HEAD=0x%08x TAIL=0x%08x seqno=%u hws=%u irq=%u "
+           "batch=%u fallbacks=%u\n",
+           (unsigned)io.head, (unsigned)io.tail, (unsigned)io.seqno,
+           (unsigned)io.hws, (unsigned)io.irq, (unsigned)io.batch_submitted,
+           (unsigned)io.batch_fallbacks);
+    printf("  diag: IPEHR=0x%08x IPEIR=0x%08x ACTHD=0x%08x "
+           "INSTDONE=0x%08x ESR=0x%08x EIR=0x%08x\n",
+           (unsigned)io.ipehr, (unsigned)io.ipeir, (unsigned)io.acthd,
+           (unsigned)io.instdone, (unsigned)io.esr, (unsigned)io.eir);
+    if (io.ring_reset_count != 0u) {
+        printf("  ring reset: ring_reset_count=%u (timeout recovery)\n",
+               (unsigned)io.ring_reset_count);
+    }
+    if (nt != 0 || io.status != 0u || io.t1_mismatch != 0u ||
+        io.t2_pixel_10_10 != 0xFF000000u ||
+        !(io.t2_center_r > 30u && io.t2_center_g > 30u &&
+          io.t2_center_b > 30u) ||
+        io.t2_red_ok == 0u || io.t2_green_ok == 0u ||
+        io.t2_blue_ok == 0u || io.t2_pixels < 16000u ||
+        io.t2_pixels > 21000u || io.t3_mismatch != 0u ||
+        io.ipehr != 0u || io.eir != 0u || io.esr != 0u) {
+        bad = 1;
+    }
+    printf("  result: %s\n", bad ? "FAIL" : "PASS");
+    if (fn_close != NULL) {
+        GMA900_D3DKMT_CLOSEADAPTER ca;
+        memset(&ca, 0, sizeof(ca));
+        ca.hAdapter = oa.hAdapter;
+        fn_close(&ca);
+    }
+    ReleaseDC(NULL, hdc);
+    return bad;
+}
+
 int main(int argc, char **argv)
 {
     HDEVINFO devices;
@@ -993,6 +1119,14 @@ int main(int argc, char **argv)
             }
             if (strcmp(argv[argi], "--test-batch") == 0) {
                 int rc = run_batch_test();
+                if (g_diag_log != NULL) {
+                    fclose(g_diag_log);
+                    g_diag_log = NULL;
+                }
+                return rc;
+            }
+            if (strcmp(argv[argi], "--test-3d") == 0) {
+                int rc = run_test3d();
                 if (g_diag_log != NULL) {
                     fclose(g_diag_log);
                     g_diag_log = NULL;

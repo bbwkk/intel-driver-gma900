@@ -11,6 +11,8 @@
  */
 #if !defined(GMA900_RING_HOST)
 #include "driver.h"
+
+#include "../core/gen3_3d.h"
 #else
 #include <string.h>
 #endif
@@ -823,6 +825,10 @@ NTSTATUS gma900_ring_escape_io(GMA900_DEVICE *device, PVOID private_data,
         ((uint32_t *)private_data)[1] == GMA900_RING_ESCAPE_OP_BATCH_TEST) {
         return gma900_ring_batch_test_io(device, private_data, size);
     }
+    if (size >= sizeof(gma900_3d_escape) &&
+        ((uint32_t *)private_data)[1] == GMA900_RING_ESCAPE_OP_TEST_3D) {
+        return gma900_ring_test3d_io(device, private_data, size);
+    }
     if (size >= sizeof(gma900_blt_stats_escape) &&
         ((uint32_t *)private_data)[1] == GMA900_RING_ESCAPE_OP_BLT_STATS) {
         gma900_blt_stats_escape *st = (gma900_blt_stats_escape *)private_data;
@@ -1504,6 +1510,273 @@ static uint32_t blt_pattern(uint32_t x, uint32_t y)
 {
     return 0xFF000000u | ((y & 0xFFu) << 8) | (x & 0xFFu) |
            (((x ^ y) & 0xFFu) << 16);
+}
+
+/* preview.122: wait for the HWS[0x80] seqno (QPC-bounded, 100 ms) */
+static uint32_t test3d_wait(gma900_ring *r, uint32_t seqno, uint32_t timeout_ms)
+{
+    uint32_t freq32 = (uint32_t)blt_qpc_freq();
+    uint64_t t0 = blt_qpc();
+    uint64_t limit = (uint64_t)(freq32 / 1000u) * (uint64_t)timeout_ms;
+
+    for (;;) {
+        if (*(volatile uint32_t *)(r->hws + GMA900_HWS_SEQNO_OFF) == seqno) {
+            return 0u;
+        }
+        if ((uint64_t)(blt_qpc() - t0) >= limit) {
+            return 1u;
+        }
+        KeStallExecutionProcessor(1);
+    }
+}
+
+/* preview.122: clear dst (XY_COLOR_BLT), submit one 3D batch through the
+ * escape sub-pool of the MI_BATCH_BUFFER_START pool, append the HWS[0x80]
+ * completion fence and wait at most 100 ms.
+ * Returns 0 ok, 2 timeout, 4/5/6 = setup failure at that stage. */
+static uint32_t test3d_submit(GMA900_DEVICE *device, const uint32_t *cmds,
+                              uint32_t ndw, uint32_t clear_color)
+{
+    gma900_ring *r = &device->ring;
+    uint32_t irql, seqno;
+
+    if (!blt_ring_reserve(device, 16u, &irql)) {
+        return 4u;
+    }
+    gma900_ring_emit_xy_color_blt(r, GMA900_BLT_TEST_PITCH, 0, 0,
+                                  (int32_t)GMA900_BLT_TEST_W,
+                                  (int32_t)GMA900_BLT_TEST_H, r->dst_gtt,
+                                  clear_color);
+    gma900_ring_emit_mi_flush(r);
+    gma900_ring_write_tail(r);
+    gma900_ring_unlock(r, irql);
+
+    seqno = ++r->seqno;
+    if (!gma900_ring_submit_batch(device, cmds, ndw, seqno, 0)) {
+        return 5u;
+    }
+    if (!blt_ring_reserve(device, 16u, &irql)) {
+        return 6u;
+    }
+    gma900_ring_emit_mi_flush(r);
+    gma900_ring_emit_mi_store_data_index(r, GMA900_HWS_SEQNO_OFF, seqno);
+    gma900_ring_emit_mi_user_interrupt(r);
+    gma900_ring_write_tail(r);
+    gma900_ring_unlock(r, irql);
+
+    if (test3d_wait(r, seqno, 100u) != 0u) {
+        return 2u;
+    }
+    return 0u;
+}
+
+NTSTATUS gma900_ring_test3d_io(GMA900_DEVICE *device, PVOID private_data,
+                               ULONG size)
+{
+    gma900_3d_escape *io = (gma900_3d_escape *)private_data;
+    gma900_ring *r;
+    volatile uint32_t *mmio = (volatile uint32_t *)device->MmioBase;
+    uint32_t *dst;
+    uint32_t *src;
+    uint32_t cmds[128];
+    uint32_t ndw, rc = 0, x, y, i, mism, cnt;
+    uint64_t freq, t0, t1;
+
+    if (device == NULL || io == NULL || size < sizeof(gma900_3d_escape) ||
+        io->size != sizeof(gma900_3d_escape)) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    RtlZeroMemory(io, sizeof(*io));
+    io->size = (uint32_t)sizeof(*io);
+    io->op = GMA900_RING_ESCAPE_OP_TEST_3D;
+    io->status = GMA900_RING_ESCAPE_STATUS_NOT_READY;
+    io->t1_pixels = GMA900_BLT_TEST_W * GMA900_BLT_TEST_H;
+    io->t3_pixels = GMA900_BLT_TEST_W * GMA900_BLT_TEST_H;
+    if (device->MmioBase != NULL) {
+        io->head = mmio[GMA900_PRB0_HEAD >> 2];
+        io->tail = mmio[GMA900_PRB0_TAIL >> 2];
+        io->ipehr = mmio[GMA900_IPEHR >> 2];
+        io->ipeir = mmio[GMA900_IPEIR >> 2];
+        io->instdone = mmio[GMA900_INSTDONE >> 2];
+        io->acthd = mmio[GMA900_ACTHD >> 2];
+        io->esr = mmio[GMA900_ESR >> 2];
+        io->eir = mmio[GMA900_EIR >> 2];
+    }
+    r = &device->ring;
+    if (r->enabled == 0u || r->started == 0u || r->src_buf == NULL ||
+        r->dst_buf == NULL || r->batch_buf == NULL || r->hws == NULL ||
+        r->ring == NULL) {
+        return STATUS_SUCCESS;
+    }
+    dst = (uint32_t *)r->dst_buf;
+    src = (uint32_t *)r->src_buf;
+    freq = blt_qpc_freq();
+    io->status = GMA900_RING_ESCAPE_STATUS_OK;
+    io->first_bad_x = 0xFFFFFFFFu;
+    io->first_bad_y = 0xFFFFFFFFu;
+
+    /* ---- T1: solid 3D quad [32..224, 32..224) ---- */
+    t0 = blt_qpc();
+    ndw = gma900_3d_build_solid_quad(cmds, r->dst_gtt,
+                                     GMA900_BLT_TEST_PITCH, 32u, 32u, 224u,
+                                     224u, 0xFFFF4080u, 0.5f);
+    rc = test3d_submit(device, cmds, ndw, 0xFF102030u);
+    if (rc != 0u) {
+        io->failed_stage = (rc == 2u) ? 1u : rc;
+        io->status = (rc == 2u) ? GMA900_RING_ESCAPE_STATUS_TIMEOUT
+                                : GMA900_RING_ESCAPE_STATUS_NO_SPACE;
+        goto done;
+    }
+    blt_barrier();
+    mism = 0;
+    for (y = 0; y < GMA900_BLT_TEST_H; y++) {
+        for (x = 0; x < GMA900_BLT_TEST_W; x++) {
+            uint32_t in = (x >= 32u && x < 224u && y >= 32u && y < 224u);
+            uint32_t want = in ? 0xFFFF4080u : 0xFF102030u;
+            uint32_t got = dst[y * GMA900_BLT_TEST_W + x];
+            if (got != want) {
+                if (mism == 0u) {
+                    io->first_bad_x = x;
+                    io->first_bad_y = y;
+                    io->first_bad_got = got;
+                    io->first_bad_exp = want;
+                }
+                mism++;
+            }
+        }
+    }
+    io->t1_mismatch = mism;
+    t1 = blt_qpc();
+    io->t1_us = blt_us(t1 - t0, freq);
+
+    /* ---- T2: Gouraud-shaded triangle ---- */
+    t0 = blt_qpc();
+    ndw = gma900_3d_build_shaded_triangle(cmds, r->dst_gtt,
+                                          GMA900_BLT_TEST_PITCH);
+    rc = test3d_submit(device, cmds, ndw, 0xFF000000u);
+    if (rc != 0u) {
+        io->failed_stage = (rc == 2u) ? 2u : rc;
+        io->status = (rc == 2u) ? GMA900_RING_ESCAPE_STATUS_TIMEOUT
+                                : GMA900_RING_ESCAPE_STATUS_NO_SPACE;
+        goto done;
+    }
+    blt_barrier();
+    io->t2_pixel_10_10 = dst[10u * GMA900_BLT_TEST_W + 10u];
+    {
+        uint32_t c = dst[160u * GMA900_BLT_TEST_W + 128u];
+
+        io->t2_center = c;
+        io->t2_center_r = (c >> 16) & 0xFFu;
+        io->t2_center_g = (c >> 8) & 0xFFu;
+        io->t2_center_b = c & 0xFFu;
+    }
+    {
+        uint32_t p = dst[216u * GMA900_BLT_TEST_W + 48u];
+        uint32_t rr = (p >> 16) & 0xFFu, gg = (p >> 8) & 0xFFu, bb = p & 0xFFu;
+        io->t2_red_ok = (rr > gg && rr > bb) ? 1u : 0u;
+        p = dst[216u * GMA900_BLT_TEST_W + 208u];
+        rr = (p >> 16) & 0xFFu;
+        gg = (p >> 8) & 0xFFu;
+        bb = p & 0xFFu;
+        io->t2_green_ok = (gg > rr && gg > bb) ? 1u : 0u;
+        p = dst[64u * GMA900_BLT_TEST_W + 128u];
+        rr = (p >> 16) & 0xFFu;
+        gg = (p >> 8) & 0xFFu;
+        bb = p & 0xFFu;
+        io->t2_blue_ok = (bb > rr && bb > gg) ? 1u : 0u;
+    }
+    cnt = 0;
+    for (i = 0; i < GMA900_BLT_TEST_W * GMA900_BLT_TEST_H; i++) {
+        if ((dst[i] & 0x00FFFFFFu) != 0u) {
+            cnt++;
+        }
+    }
+    io->t2_pixels = cnt;
+    t1 = blt_qpc();
+    io->t2_us = blt_us(t1 - t0, freq);
+
+    /* ---- T3: textured 3D quad [40..200, 40..200) ---- */
+    for (y = 0; y < GMA900_BLT_TEST_H; y++) {
+        for (x = 0; x < GMA900_BLT_TEST_W; x++) {
+            src[y * GMA900_BLT_TEST_W + x] = blt_pattern(x, y);
+        }
+    }
+    blt_barrier(); /* flush WC writes before the sampler reads src */
+    t0 = blt_qpc();
+    ndw = gma900_3d_build_textured_quad(cmds, r->dst_gtt,
+                                        GMA900_BLT_TEST_PITCH, r->src_gtt,
+                                        GMA900_BLT_TEST_PITCH, 40u, 40u, 200u,
+                                        200u);
+    rc = test3d_submit(device, cmds, ndw, 0xFF112233u);
+    if (rc != 0u) {
+        io->failed_stage = (rc == 2u) ? 3u : rc;
+        io->status = (rc == 2u) ? GMA900_RING_ESCAPE_STATUS_TIMEOUT
+                                : GMA900_RING_ESCAPE_STATUS_NO_SPACE;
+        goto done;
+    }
+    blt_barrier();
+    mism = 0;
+    for (y = 0; y < GMA900_BLT_TEST_H; y++) {
+        for (x = 0; x < GMA900_BLT_TEST_W; x++) {
+            uint32_t in = (x >= 40u && x < 200u && y >= 40u && y < 200u);
+            uint32_t want = in ? blt_pattern(x, y) : 0xFF112233u;
+            uint32_t got = dst[y * GMA900_BLT_TEST_W + x];
+            if (got != want) {
+                if (mism == 0u) {
+                    io->first_bad_x = x;
+                    io->first_bad_y = y;
+                    io->first_bad_got = got;
+                    io->first_bad_exp = want;
+                    io->failed_stage = 3u;
+                }
+                mism++;
+            }
+        }
+    }
+    io->t3_mismatch = mism;
+    {
+        static const uint16_t pts[16][2] = {
+            { 40u, 40u },  { 41u, 40u },  { 42u, 40u },  { 43u, 40u },
+            { 80u, 40u },  { 120u, 40u }, { 160u, 40u }, { 199u, 40u },
+            { 40u, 41u },  { 40u, 42u },  { 40u, 80u },  { 40u, 120u },
+            { 40u, 199u }, { 80u, 80u },  { 120u, 120u }, { 160u, 160u },
+        };
+        uint32_t pi;
+
+        for (pi = 0; pi < 16u; pi++) {
+            io->t3_probe[pi] =
+                dst[(uint32_t)pts[pi][1] * GMA900_BLT_TEST_W + pts[pi][0]];
+        }
+    }
+    t1 = blt_qpc();
+    io->t3_us = blt_us(t1 - t0, freq);
+
+done:
+    if (r->hws != NULL) {
+        io->seqno = r->seqno;
+        io->hws = *(volatile uint32_t *)(r->hws + GMA900_HWS_SEQNO_OFF);
+    }
+    io->irq = r->user_irq_count;
+    if (device->MmioBase != NULL) {
+        io->head = mmio[GMA900_PRB0_HEAD >> 2];
+        io->tail = mmio[GMA900_PRB0_TAIL >> 2];
+        io->ipehr = mmio[GMA900_IPEHR >> 2];
+        io->ipeir = mmio[GMA900_IPEIR >> 2];
+        io->instdone = mmio[GMA900_INSTDONE >> 2];
+        io->acthd = mmio[GMA900_ACTHD >> 2];
+        io->esr = mmio[GMA900_ESR >> 2];
+        io->eir = mmio[GMA900_EIR >> 2];
+    }
+    io->batch_submitted = device->batch_submitted;
+    io->batch_fallbacks = device->batch_fallbacks;
+    if (io->status == GMA900_RING_ESCAPE_STATUS_TIMEOUT) {
+        /* a wrong 3DSTATE_* bit can hang the 3D engine: recover the ring
+         * immediately so Aero and the desktop never stall */
+        gma900_ring_reset(device);
+        io->ring_reset_count = r->reset_count;
+        io->hws = *(volatile uint32_t *)(r->hws + GMA900_HWS_SEQNO_OFF);
+    }
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS gma900_ring_blt_test_io(GMA900_DEVICE *device, PVOID private_data,
