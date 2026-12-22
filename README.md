@@ -1,9 +1,9 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/bbwk-logo-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="assets/bbwk-logo-light.svg">
-  <img src="assets/bbwk-logo-dark.svg" alt="bbwk" width="300">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bbwkk/intel-driver-gma900/main/assets/bbwk-logo-dark.svg" type="image/svg+xml">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/bbwkk/intel-driver-gma900/main/assets/bbwk-logo-light.svg" type="image/svg+xml">
+  <img src="https://raw.githubusercontent.com/bbwkk/intel-driver-gma900/main/assets/bbwk-logo-dark.svg" alt="bbwk" width="300">
 </picture>
 
 # gma900
