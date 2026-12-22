@@ -15,7 +15,7 @@
 [![Windows 7 x86](https://img.shields.io/badge/Windows%207-x86-0078d4?style=flat-square)](#supported-hardware)
 [![WDDM 1.1](https://img.shields.io/badge/WDDM-1.1-2b6cb0?style=flat-square)](#architecture)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue?style=flat-square)](LICENSE)
-[![Release](https://img.shields.io/badge/release-v0.3.0-informational?style=flat-square)](https://github.com/bbwkk/intel-driver-gma900/releases/tag/v0.3.0)
+[![Release](https://img.shields.io/badge/release-v0.4.0-informational?style=flat-square)](https://github.com/bbwkk/intel-driver-gma900/releases/tag/v0.4.0)
 
 </div>
 
@@ -38,8 +38,21 @@ Linux с MinGW-w64, проверка — на реальном ноутбуке 
 (настольные 915G/915GV/910GL), `8086:258A` (E7221). Функция 1 (`8086:2792`)
 намеренно не привязывается.
 
-## Что работает в v0.3.0
+## Что работает в v0.4.0
 
+- **Сквозной WDDM DMA-конвейер (UMD → KMD)** — D3D9Ex UMD строит
+  валидируемые Gen3 командные буферы (`'G9CM'`-заголовок, строгий белый
+  список опкодов), ядро предпатчит адреса в `DxgkDdiRender` и отправляет
+  их через кольцо `PRB0` с асинхронными фенсами `HWS[0x84]`; аппаратные
+  `ColorFill` и 1:1 `Blt` для `D3DPOOL_DEFAULT`/локальной видеопамяти без
+  CPU-копирования GPU-кадров; нативный `d3d9_dma_test.exe` проверяет
+  конвейер попиксельно (0/65536 на `surfA`, `surfB` и backbuffer).
+- **Аппаратный `MI_BATCH_BUFFER_START` GGTT-пул** — 256 КБ `MmNonCached`
+  в GGTT (`0x0FF3C000`): 8 слотов × 32 КБ, подпулы WDDM (0..5) и
+  escape (6..7) со спинлоком и ограниченными ожиданиями; 200 батчей /
+  3200 BLT-команд на **~1.35–1.39 ГБ/с**, 0 TDR под параллельным стрессом.
+- **Аппаратный paging fill** — `DXGK_OPERATION_FILL` исполняется полосами
+  `XY_COLOR_BLT` и закрывается WDDM-фенсом.
 - **Аппаратный командный процессор** — 16 КБ кольцо **PRB0** (MmNonCached)
   и Hardware Status Page, прерывания `MI_USER_INTERRUPT`, защита оборота
   кольца и восстановление после TDR. Проверено на железе: 1000/1000
@@ -121,12 +134,57 @@ Linux с MinGW-w64, проверка — на реальном ноутбуке 
 - Дальше: аппаратный 3D-конвейер (PS 2.0), перевод `Clear`/`TexBlt` и
   масштабируемых блитов на BLT-движок (UMD → KMD), внешний VGA/EDID, S3.
 
-### Ограничения v0.3.0
+### Этап 5 — WDDM DMA-конвейер UMD→KMD + `MI_BATCH_BUFFER_START` + аппаратный Paging Fill (v0.4.0)
+
+- `core/gma900_cmd.c`: общий валидируемый протокол `'G9CM'`/`'G9DM'`
+  (16-байтный заголовок, 28-байтная запись DMA-буфера с `cmd_offset`,
+  `cmd_bytes`, `total_len`, `dma_va`, флагами `HAS_BLT`/`READY`), белый
+  список опкодов (`MI_NOOP`/`MI_FLUSH`/`XY_COLOR_BLT`/`XY_SRC_COPY_BLT`) и
+  проверка `PatchOffset` (патчить можно только поля GTT-адресов).
+- Сквозная цепочка `gma900umd.dll (pfnRenderCb)` → `DxgkDdiRender`
+  (валидация, предпатч GTT-адресов, `STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER`
+  при нехватке DMA-буфера/private data/patch-списка) → `DxgkDdiPatch` →
+  `DxgkDdiSubmitCommand` → `PRB0` → `HWS[0x84]` IRQ; несколько `Render` в
+  одном DMA-буфере (сдвиг private data на запись, обход всего среза).
+- `sys/gma900_ring.c`: 256 КБ `MmNonCached` batch-пул в GGTT
+  (`0x0FF3C000`, 8×32 КБ), `GMA900_RING_RESERVE = 0xC4000`, константы из
+  i915_reg.h v3.11 (`MI_BATCH_BUFFER_START=0x18800000`, `MI_BATCH_GTT=0x80`,
+  `MI_BATCH_BUFFER_END=0x05000000`); подпулы WDDM 0..5 / escape 6..7,
+  `batch_lock`, ограниченные ожидания (5/20 мс); kill-switch
+  `Gma900UseBatchBuffer`.
+- Аппаратный `ColorFill`/1:1 `Blt` в UMD для pool 2/3 (32 bpp) с
+  когерентностью `gpu_dirty`/`shadow` и нулевым CPU-копированием на
+  `Present` для GPU-кадров.
+- Аппаратный `DXGK_OPERATION_FILL` в `DxgkDdiBuildPagingBuffer` (полосы
+  1024 px, pitch 4096, до 4096 строк на `XY_COLOR_BLT`), закрытие через
+  `HWS[0x84]`; счётчики `paging_hw_fills`/`paging_fill_bytes`.
+- Диагностика: `gma900-diag.exe --test-batch` (3-командный батч + 200
+  батчей / 3200 BLT-команд), расширенный `--blt-stats` (`umd_dma_*`,
+  `batch_*`, `paging_*`, `patch_*`, `submit_priv_no_va`), нативный
+  `d3d9_dma_test.exe` (ColorFill/StretchRect/64-операционный батч/10 кадров;
+  проверка пикселей `surfA`, `surfB` и backbuffer — 0/65536).
+- Kill-switch'и реестра (default 1): `Gma900EnableRing`, `Gma900EnableHwBlt`,
+  `Gma900AsyncFence`, `Gma900EnableUmdDma`, `Gma900UseBatchBuffer`;
+  `Gma900DebugTrace` (default 0).
+- Проверено на железе (Acer Aspire 1640, Windows 7 x86, Aero):
+  `--test-batch` PASS (B1/B2 0/65536, ~1.07–1.39 ГБ/с), `--test-blt` PASS
+  (`t1..t4` 0/65536, ~1.13 ГБ/с), `d3d9_dma_test` PASS (`A/B/D(backbuffer)`
+  0/65536), `umd_dma_rendered == umd_dma_submitted` (490/490),
+  `submit_priv_no_va = 0`, `batch_fallbacks = 0`, `ring_reset_count = 0`,
+  `EIR = ESR = 0`; 0 BugCheck 1001 / 0 Display TDR 4101 под двойным
+  параллельным стрессом; 1000 host unit-test assertions (ASan/UBSan).
+- Дальше: **Stage 6 (`v0.5.0`) — аппаратный 3D-конвейер Gen3** (`3DSTATE_*`,
+  `3DPRIMITIVE`, PS 2.0 → Gen3 микрокод); затем Stage 7 (`v0.6.0`) — S3
+  Sleep/Resume, внешний VGA/GMBUS EDID, dual-pipe.
+
+### Ограничения v0.4.0
 
 - 3D-шейдеры и размытие Aero Glass по-прежнему работают на **программном
-  растеризаторе на CPU** в `gma900umd.dll`; аппаратного 3D-конвейера и
-  OpenGL нет. `Clear`/`TexBlt` и масштабируемые блиты пока программные;
-  аппаратный 2D BLT покрывает `ColorFill`/`Blt` 1:1 в `Present`.
+  растеризаторе на CPU** в `gma900umd.dll`; аппаратный 3D-конвейер Gen3
+  запланирован на `v0.5.0` (Stage 6), S3 Sleep + внешний VGA/EDID — на
+  `v0.6.0` (Stage 7). `Clear`/`TexBlt` и масштабируемые блиты пока
+  программные; аппаратный путь покрывает `ColorFill`/1:1 `Blt` в `Present`
+  и WDDM `Paging Fill`.
 - Нет S3/S4 sleep-resume, нет DPMS.
 - **Внешний VGA-выход / EDID** не задействованы (VGA-ребёнок объявляется,
   но не включается); активна только внутренняя LVDS-панель.
@@ -151,22 +209,27 @@ Linux с MinGW-w64, проверка — на реальном ноутбуке 
 
 `gma900-diag.exe` — состояние устройства, драйвера, службы, режима;
 `--test-ring 100` — самотест кольца PRB0; `--test-blt` — 5 проверок
-аппаратного 2D BLT (заливка, копирование паттерна, перекрытия,
-1000-командный оборот кольца) и бенчмарк HW BLT против CPU; `--blt-stats`
-— счётчики HW BLT, состояние WDDM-фенсов, HEAD/TAIL, EIR/ESR.
+аппаратного 2D BLT и бенчмарк; `--test-batch` — самотест
+`MI_BATCH_BUFFER_START` (3-командный батч + 200 батчей / 3200 BLT-команд);
+`--blt-stats` — счётчики HW BLT, состояние WDDM-фенсов, UMD DMA
+(`umd_dma_*`, `batch_*`, `paging_*`, `patch_*`, `submit_priv_no_va`),
+HEAD/TAIL, EIR/ESR; `d3d9_dma_test.exe` — сквозной Direct3D 9 тест
+DMA-конвейера (ColorFill, StretchRect, 64-операционный батч, 10 кадров,
+попиксельная проверка `surfA`, `surfB` и backbuffer).
 
 Логи включаются по требованию: создать `C:\Users\Public\gma900umd.debug`
 для лога UMD (`C:\Users\Public\gma900umd.log`); DWORD
 `Gma900DebugTrace = 1` в `HKLM\SYSTEM\CurrentControlSet\Services\gma900`
 включает трассу KMD (`Gma900Trace` / `Gma900Milestones` / `Gma900Sticky` /
 `Gma900Regs`). Kill-switch'и (DWORD, по умолчанию 1, `0` отключает слой):
-`Gma900EnableRing`, `Gma900EnableHwBlt`, `Gma900AsyncFence`.
+`Gma900EnableRing`, `Gma900EnableHwBlt`, `Gma900AsyncFence`,
+`Gma900EnableUmdDma`, `Gma900UseBatchBuffer`.
 
 ## Сборка
 
 ```sh
 ./scripts/build_and_test.sh      # -> BUILD AND TEST OK
-./scripts/package_release.sh     # -> dist/gma900-wddm-v0.3.0-win7-x86.zip
+./scripts/package_release.sh     # -> dist/gma900-wddm-v0.4.0-win7-x86.zip
 ```
 
 ## Документация

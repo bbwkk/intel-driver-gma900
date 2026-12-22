@@ -4,6 +4,10 @@ The project proceeds in stages, each verified on the real hardware
 (Acer Aspire 1640, 915GM, 1280×800 LVDS). A stage is marked done only when it
 has been confirmed on the machine, not just compiled.
 
+**Current release: `v0.4.0`** (Stage 5 done — WDDM UMD→KMD DMA pipeline,
+`MI_BATCH_BUFFER_START` GGTT pool, hardware paging fill).
+**Next active stage: `v0.5.0` — Stage 6, Gen3 hardware 3D pipeline.**
+
 ## Stage 0 — Bootstrap (done)
 - [x] PCI binding (8086:2592 / 2582 / 258A / 2782, function 0 only)
 - [x] BAR validation, MMIO / GMADR / GTT mapping, PCI resource parsing

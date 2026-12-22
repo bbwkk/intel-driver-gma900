@@ -143,12 +143,54 @@ an Acer Aspire 1640 (Windows 7 x86).*
 - Next: hardware 3D pipeline (PS 2.0), UMD → KMD command submission for
   `Clear`/`TexBlt`, external VGA/EDID, S3.
 
-### Known limitations (v0.3.0)
+### Stage 5 — WDDM UMD→KMD DMA pipeline + `MI_BATCH_BUFFER_START` + hardware paging fill (v0.4.0)
+
+- `core/gma900_cmd.c`: validated `'G9CM'` / `'G9DM'` protocol (16-byte
+  header, 28-byte DMA record with `cmd_offset`, `cmd_bytes`, `total_len`,
+  `dma_va`, `HAS_BLT`/`READY` flags), Gen3 opcode whitelist and
+  `PatchOffset` validation (only the GTT-address DWORDs may be patched).
+- Chain `gma900umd.dll (pfnRenderCb)` → `DxgkDdiRender` (validation,
+  GTT-address pre-patch, `STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER`) →
+  `DxgkDdiPatch` → `DxgkDdiSubmitCommand` → `PRB0` → `HWS[0x84]` IRQ;
+  several Render records share one DMA buffer (private-data pointer
+  advances by one record, Patch/Submit walk the slice).
+- `sys/gma900_ring.c`: 256 KiB `MmNonCached` batch pool in the GGTT
+  (`0x0FF3C000`, 8 × 32 KiB slots), `GMA900_RING_RESERVE = 0xC4000`,
+  i915_reg.h v3.11 constants (`MI_BATCH_BUFFER_START = 0x18800000`,
+  `MI_BATCH_GTT = 0x80`, `MI_BATCH_BUFFER_END = 0x05000000`); WDDM 0..5 /
+  escape 6..7 sub-pools, `batch_lock`, bounded waits (5/20 ms); kill-switch
+  `Gma900UseBatchBuffer`.
+- UMD hardware `ColorFill` / 1:1 `Blt` for pool 2/3 (32 bpp) with
+  `gpu_dirty`/`shadow` coherence and zero CPU copy on `Present` for GPU
+  frames; hardware `DXGK_OPERATION_FILL` in `DxgkDdiBuildPagingBuffer`
+  (1024-px stripes, pitch 4096, ≤ 4096 rows per `XY_COLOR_BLT`), closed via
+  the `HWS[0x84]` fence.
+- Diagnostics: `gma900-diag.exe --test-batch`, extended `--blt-stats`
+  (`umd_dma_*`, `batch_*`, `paging_*`, `patch_*`, `submit_priv_no_va`),
+  native `d3d9_dma_test.exe` (ColorFill / StretchRect / 64-op batch /
+  10 frames; pixel check of `surfA`, `surfB` and the backbuffer: 0/65536).
+- Registry kill-switches (default 1): `Gma900EnableRing`,
+  `Gma900EnableHwBlt`, `Gma900AsyncFence`, `Gma900EnableUmdDma`,
+  `Gma900UseBatchBuffer`; `Gma900DebugTrace` (default 0).
+- Verified on hardware (Acer Aspire 1640, Windows 7 x86, Aero):
+  `--test-batch` PASS (B1/B2 0/65536, ~1.07–1.39 GB/s), `--test-blt` PASS
+  (`t1..t4` 0/65536, ~1.13 GB/s), `d3d9_dma_test` PASS
+  (`A/B/D(backbuffer)` 0/65536), `umd_dma_rendered == umd_dma_submitted`
+  (490/490), `submit_priv_no_va = 0`, `batch_fallbacks = 0`,
+  `ring_reset_count = 0`, `EIR = ESR = 0`; 0 BugCheck 1001 / 0 Display TDR
+  4101 under doubled parallel stress; 1000 host unit-test assertions.
+- Next: **Stage 6 (`v0.5.0`) — Gen3 hardware 3D pipeline** (`3DSTATE_*`,
+  `3DPRIMITIVE`, PS 2.0 → Gen3 microcode); then Stage 7 (`v0.6.0`) — S3
+  Sleep/Resume, external VGA/GMBUS EDID, dual-pipe.
+
+### Known limitations (v0.4.0)
 
 - 3D shaders and the Aero Glass blur still run on the **CPU software
-  rasterizer** in `gma900umd.dll`; there is no hardware 3D pipeline or
-  OpenGL yet. `Clear`/`TexBlt` and scaled blits are still software; the
-  hardware 2D BLT covers `ColorFill`/`Blt` 1:1 presents.
+  rasterizer** in `gma900umd.dll`; the Gen3 hardware 3D pipeline is planned
+  for `v0.5.0` (Stage 6), S3 Sleep + external VGA/EDID for `v0.6.0`
+  (Stage 7). `Clear`/`TexBlt` and scaled blits are still software; the
+  hardware path covers `ColorFill` / 1:1 `Blt` presents and the WDDM
+  `Paging Fill`.
 - No S3/S4 sleep-resume, no DPMS.
 - **External VGA output / EDID** are not driven (the VGA child is reported but
   not enabled); only the internal LVDS panel is active.
