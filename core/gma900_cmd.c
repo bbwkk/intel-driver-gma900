@@ -159,6 +159,20 @@ static int gma900_cmd_check_packet(const uint32_t *p)
         return (p[2] & 3u) == 0u; /* BUF_3D_ADDR: 4-byte aligned GTT address */
     }
     default:
+        if ((p[0] & 0xFFFF0000u) == 0x7D060000u) {
+            /* 3DSTATE_PIXEL_SHADER_CONSTANTS: DW1 = const_mask, popcount(DW1)
+             * must equal (DW0 & 0xFF) / 4 (4 floats per constant) */
+            uint32_t m = p[1], bc = 0;
+
+            while (m != 0u) {
+                bc += m & 1u;
+                m >>= 1;
+            }
+            if ((p[0] & 0xFFu) != 4u * bc) {
+                return 0;
+            }
+            return 1;
+        }
         /* other whitelisted 3D state commands: no extra semantic checks */
         if ((p[0] & 0xFF000000u) == 0x66000000u ||
             (p[0] & 0xFF000000u) == 0x67000000u ||

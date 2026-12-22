@@ -19,6 +19,7 @@ typedef struct gen3_ps_program {
     uint32_t dwords[GEN3_PS_MAX_DWORDS]; /* 3-DW instructions, no header */
     uint32_t num_insns;
     uint32_t def_mask;                     /* bit N: def cN present */
+    uint32_t const_mask;                   /* bit N: cN referenced/defined */
     float def_consts[GEN3_PS_MAX_CONSTS][4];
     uint32_t sampler_mask;                 /* s0..s7 used */
     uint32_t texcoord_mask;                /* t0..t7 used */

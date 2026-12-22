@@ -8,6 +8,16 @@
 
 #include "../core/gma900_cmd.h"
 #include "../core/gen3_3d.h"
+
+TEST_CASE(test_cmd_flag_bits_disjoint)
+{
+    /* preview.124: READY (0x4) must not collide with HAS_BLT/HAS_3D */
+    CHECK(GMA900_DMA_FLAG_READY != GMA900_CMD_FLAG_HAS_3D);
+    CHECK_EQ_U32(GMA900_DMA_FLAG_READY & (GMA900_CMD_FLAG_HAS_BLT |
+                                          GMA900_CMD_FLAG_HAS_3D),
+                 0u);
+    CHECK_EQ_U32(GMA900_DMA_FLAG_HAS_3D, GMA900_CMD_FLAG_HAS_3D);
+}
 #include "../umd/umd_cmd.h"
 
 #include <string.h>

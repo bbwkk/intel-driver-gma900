@@ -101,6 +101,7 @@ ULONG gma900_enable_hw_blt = 1;
 ULONG gma900_async_fence = 1;
 /* preview.118: UMD -> KMD DMA command buffer pipeline (kill-switch) */
 ULONG gma900_enable_umd_dma = 1;
+ULONG gma900_enable_hw_3d = 1;
 /* preview.119: MI_BATCH_BUFFER_START from the GGTT batch pool (0 = inline) */
 ULONG gma900_use_batch_buffer = 1;
 
@@ -156,6 +157,15 @@ static void gma900_read_debug_flag(void)
                                    buf, sizeof(buf), &len)) &&
         info->Type == REG_DWORD && info->DataLength >= sizeof(ULONG)) {
         gma900_enable_umd_dma = *(ULONG *)info->Data ? 1u : 0u;
+    }
+    /* preview.124: UMD hardware 3D draw path (default 1; 0 = reject HAS_3D) */
+    gma900_enable_hw_3d = 1;
+    len = 0;
+    RtlInitUnicodeString(&value_name, L"Gma900EnableHw3D");
+    if (NT_SUCCESS(ZwQueryValueKey(key, &value_name, KeyValuePartialInformation,
+                                   buf, sizeof(buf), &len)) &&
+        info->Type == REG_DWORD && info->DataLength >= sizeof(ULONG)) {
+        gma900_enable_hw_3d = *(ULONG *)info->Data ? 1u : 0u;
     }
     /* preview.119: MI_BATCH_BUFFER_START (default 1; 0 = inline PRB0 path) */
     gma900_use_batch_buffer = 1;

@@ -22,10 +22,11 @@
 #define GMA900_CMD_FLAG_HAS_BLT  0x00000001u
 #define GMA900_CMD_FLAG_HAS_3D   0x00000002u
 
-/* preview.121: gma900_dma_priv.flags bits */
+/* preview.121: gma900_dma_priv.flags bits (preview.124: READY moved to 0x4
+ * because 0x2 collided with GMA900_CMD_FLAG_HAS_3D) */
 #define GMA900_DMA_FLAG_HAS_BLT  0x00000001u /* packet contains at least one BLT */
-#define GMA900_DMA_FLAG_HAS_3D   0x00000002u /* preview.123: helper for HAS_3D */
-#define GMA900_DMA_FLAG_READY    0x00000002u /* all GTT addresses already patched */
+#define GMA900_DMA_FLAG_HAS_3D   0x00000002u /* packet contains 3D commands */
+#define GMA900_DMA_FLAG_READY    0x00000004u /* all GTT addresses already patched */
 
 /* 16-byte command-buffer header (native endian, x86) */
 typedef struct gma900_cmd_hdr {

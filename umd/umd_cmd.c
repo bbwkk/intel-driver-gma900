@@ -13,6 +13,7 @@ void umd_cmd_reset(umd_cmd_state *s)
     s->alloc_used = 0;
     s->patch_used = 0;
     s->cmd_has_blt = 0;
+    s->cmd_has_3d = 0;
 }
 
 int umd_cmd_flush(umd_cmd_state *s)
@@ -32,7 +33,8 @@ int umd_cmd_flush(umd_cmd_state *s)
     h->magic = GMA900_CMD_MAGIC;
     h->version = GMA900_CMD_VERSION;
     h->cmd_bytes = s->cmd_used_bytes - (uint32_t)sizeof(gma900_cmd_hdr);
-    h->flags = s->cmd_has_blt ? 1u : 0u;
+    h->flags = (s->cmd_has_blt ? GMA900_CMD_FLAG_HAS_BLT : 0u) |
+               (s->cmd_has_3d ? GMA900_CMD_FLAG_HAS_3D : 0u);
     rc = s->flush_cb(s->flush_ctx);
     umd_cmd_reset(s);
     return rc;

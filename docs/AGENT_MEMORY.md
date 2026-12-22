@@ -1,3 +1,48 @@
+- **preview.124 (Stage 6, step 3 — Direct3D 9 hardware 3D pipeline)**: UMD
+  emittит реальные 3D-draw батчи в DMA-трубу (pfnRenderCb -> DxgkDdiRender ->
+  DxgkDdiSubmitCommand -> MI_BATCH_BUFFER_START): umd/umd_3d.h/.c
+  (umd_hw3d_is_enabled: env GMA900_HW3D, gma900_hw3d.off, dwm.exe только с
+  gma900_hw3d_dwm.on; umd_3d_emit_draw: invariant 12 DW, BUF_INFO+patch RT,
+  DST_BUF_VARS, DRAW_RECT, scissor, IAB/MODES_4, CONST_BLEND_COLOR,
+  LOAD_STATE 0xFC c S3=0, MAP_STATE+patch MS2, SAMPLER_STATE, PS-программа,
+  PS-константы (const_mask), 3DPRIMITIVE, MI_FLUSH; лимит 30 КБ/150
+  треугольников, авто-flush, cmd_has_3d); umd/gen3_ps.c: const_mask, приём
+  dstmod=3 (SATURATE|PARTIALPRECISION из FF-шейдеров runtime'а); урок
+  ps_2_0: одна инструкция читает не более одного c#; sw_rast: чтение
+  атрибутов по декларации при vs==NULL (POSITIONT),
+  sw_rast_decl_is_positiont, sw_to_screen (+0.5 для POSITIONT),
+  sw_rast_vertex_eval; gma900umd.c: umd_hw3d_try ДО локов rt/tex и
+  cpu_used=1 (сначала только VB/IB), ARGB-упаковка d0, POSITIONT без
+  viewport-преобразования, HW Clear (XY_COLOR_BLT), TexBlt -> shadow+dirty
+  без cpu_used; KMD: Gma900EnableHw3D (default 1), счётчики
+  umd_3d_submitted/umd_3d_prims; GMA900_DMA_FLAG_READY=0x4 (коллизия 0x2 с
+  HAS_3D устранена), 3DSTATE_PIXEL_SHADER_CONSTANTS popcount-проверка;
+  tools/d3d9_3d_test.c (T1..T6) + tests/test_umd_3d.c.
+  **Железо (Acer 1640, Aero, DwmIsCompositionEnabled=1):** d3d9_3d_test.exe —
+  **RESULT: PASS**: CreatePixelShader(T3/T4) hr=0x00000000; T1 solid quad
+  0/65536, T2 Gouraud 18432 px RGB 85/86/84 dom 1/1/1, T3 textured 0/65536,
+  T4 mad_sat+consts 0/65536, T5 alpha blend 0/65536 (center 0xBF902040 =
+  144/32/64), T6 present 10/10; hw3d: OK ... smask=0x1 cmask=0x3 для T4;
+  blt_stats_before_124 -> after_124: umd_3d_submitted 0 -> 15,
+  umd_3d_prims 0 -> 15, umd_dma_rendered == umd_dma_submitted (203/203),
+  ring_reset_count=0, batch_fallbacks=0, submit_priv_no_va=0, EIR=ESR=0;
+  kill-switch GMA900_HW3D=0: umd_3d_submitted/umd_3d_prims остались 15/15
+  (HW не используется), но CPU-путь sw_rast даёт RESULT: FAIL (краевые
+  пиксели T1 433, T4 345, T5 385, T2 18577 px) — правило заполнения рёбер
+  sw_rast отличается от GPU; регрессии: --test-3d PASS, --test-batch PASS,
+  d3d9_dma_test PASS, d3d9 done 10 presents, d3d10l9 FL 0x9100;
+  blt_stats_final_124.txt: ring_ready=1, ring_reset_count=0, EIR=ESR=0,
+  umd_3d_submitted=15, umd_3d_prims=15; aero_124.png PNG;
+  eventlog_system_124.txt (60 записей): **0 BugCheck 1001, 0 Display TDR
+  4101**.  1298 assertions (ASan/UBSan), PE imports OK, no x87 in
+  gma900_3d_*, INF lint OK.  VERSION=0.5.0-preview.124, INF
+  12/22/2026,8.15.5.124.  Артефакты: general/l124/{d3d9_3d_test_124.txt,
+  blt_stats_before_124.txt, blt_stats_after_124.txt, umd_debug_124.log,
+  d3d9_3d_cpu_124.txt, blt_stats_before_cpu_124.txt,
+  blt_stats_after_cpu_124.txt, test3d_124.txt, batchtest_124.txt,
+  d3d9_dma_124.txt, d3d9_124.txt, d3d10l9_124.txt, blt_stats_final_124.txt,
+  aero_124.png, eventlog_system_124.txt, t3dcpu.bat, gma900.sys,
+  gma900umd.dll, gma900-diag.exe, d3d9_3d_test.exe}.
 - **preview.123 (Stage 6, step 1 fix + Step 2 начало)**: **T3 починен**:
   причина 25440/65536 — не загружался `S3` (`Texture Coordinate Wrap
   Shortest`); в `emit_common_state` маска `LOAD_STATE_IMMEDIATE_1` теперь

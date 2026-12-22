@@ -260,6 +260,8 @@ typedef struct gma900_blt_stats_escape {
     uint32_t use_batch_buffer;
     uint32_t batch_submitted;
     uint32_t batch_fallbacks;
+    uint32_t umd_3d_submitted;
+    uint32_t umd_3d_prims;
     uint32_t paging_hw_fills;
     uint32_t paging_fill_bytes;
     /* preview.120: Render -> Patch -> Submit diagnostics */

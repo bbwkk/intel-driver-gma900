@@ -12,6 +12,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+static void sw_to_screen(const sw_rast_context *c, float x, float y, float w,
+                         float *sx, float *sy);
+
 /* D3D9 shader opcode numbers (D3DSHADER_INSTRUCTION_OPCODE_TYPE) */
 enum {
     OP_NOP = 0, OP_MOV = 1, OP_ADD = 2, OP_SUB = 3, OP_MAD = 4, OP_MUL = 5,
@@ -1019,8 +1022,6 @@ static void sw_raster_triangle(sw_rast_context *c, const sw_vertex_out *va,
     int minx, miny, maxx, maxy;
     int x, y;
     sw_shader_state *ps;
-    float vw = (float)c->vp_w, vh = (float)c->vp_h;
-    float vx = (float)c->vp_x, vy = (float)c->vp_y;
 
     (void)ps_class;
     sw_vertex_out_to_tri(va, &a);
@@ -1029,12 +1030,9 @@ static void sw_raster_triangle(sw_rast_context *c, const sw_vertex_out *va,
     /* clip -> screen: sx = vx + (x/w*0.5+0.5)*vw - 0.5 */
     /* preview.103: the D3D9 half-pixel offset is already applied by the
      * shader (d3d10level9); pixel centers are integers */
-    a.x = vx + (a.x / a.inv_w * 0.5f + 0.5f) * vw;
-    a.y = vy + (0.5f - a.y / a.inv_w * 0.5f) * vh;
-    b.x = vx + (b.x / b.inv_w * 0.5f + 0.5f) * vw;
-    b.y = vy + (0.5f - b.y / b.inv_w * 0.5f) * vh;
-    d.x = vx + (d.x / d.inv_w * 0.5f + 0.5f) * vw;
-    d.y = vy + (0.5f - d.y / d.inv_w * 0.5f) * vh;
+    sw_to_screen(c, a.x, a.y, a.inv_w, &a.x, &a.y);
+    sw_to_screen(c, b.x, b.y, b.inv_w, &b.x, &b.y);
+    sw_to_screen(c, d.x, d.y, d.inv_w, &d.x, &d.y);
     ax = a.x; ay = a.y;
     bx = b.x; by = b.y;
     cx = d.x; cy = d.y;
@@ -1467,7 +1465,7 @@ static void sw_shade_vertex(sw_rast_context *c, int vtx,
     int i;
     memset(&st, 0, sizeof(st));
     sw_fetch_vs_inputs(c, vtx, &st);
-    if (sw_exec_shader(c, &st, 0) != 0) {
+    if (c->vs_code != NULL && sw_exec_shader(c, &st, 0) != 0) {
         memset(out, 0, sizeof(*out));
         return;
     }
@@ -1477,18 +1475,96 @@ static void sw_shade_vertex(sw_rast_context *c, int vtx,
     for (i = 0; i < 8; i++) {
         memcpy(out->t[i], st.ot[i], sizeof(out->t[0]));
     }
-    /* identity behaviour when no VS was set: position = input v0,
-     * oT0 = v1, oD0 = (1,1,1,1) */
+    /* preview.124: no VS (FVF / pretransformed vertices) - read the vertex
+     * declaration attributes by usage (POSITIONT/POSITION, COLOR, TEXCOORD) */
     if (c->vs_code == NULL) {
-        out->pos[0] = st.v[0][0];
-        out->pos[1] = st.v[0][1];
-        out->pos[2] = st.v[0][2];
-        out->pos[3] = st.v[0][3] != 0.0f ? st.v[0][3] : 1.0f;
-        memcpy(out->t[0], st.v[1], sizeof(out->t[0]));
+        float posv[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+        float colv[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+        float specv[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+        float texv[8][4];
+        int k;
+
+        for (k = 0; k < 8; k++) {
+            texv[k][0] = texv[k][1] = texv[k][2] = 0.0f;
+            texv[k][3] = 1.0f;
+        }
+        for (i = 0; i < c->element_count; i++) {
+            const sw_rast_element *el = &c->elements[i];
+            float a[4];
+
+            if (el->usage == 9 || el->usage == 0) {
+                sw_read_element(c, el, vtx, a);
+                memcpy(posv, a, sizeof(posv));
+            } else if (el->usage == 10 && el->usage_index == 0) {
+                sw_read_element(c, el, vtx, a);
+                memcpy(colv, a, sizeof(colv));
+            } else if (el->usage == 10 && el->usage_index == 1) {
+                sw_read_element(c, el, vtx, a);
+                memcpy(specv, a, sizeof(specv));
+            } else if (el->usage == 5 && el->usage_index >= 0 &&
+                       el->usage_index < 8) {
+                sw_read_element(c, el, vtx, a);
+                memcpy(texv[el->usage_index], a, sizeof(a));
+            }
+        }
+        memcpy(out->pos, posv, sizeof(out->pos));
+        memcpy(out->d0, colv, sizeof(out->d0));
+        memcpy(out->d1, specv, sizeof(out->d1));
+        for (k = 0; k < 8; k++) {
+            memcpy(out->t[k], texv[k], sizeof(out->t[0]));
+        }
     }
 }
 
 int sw_rast_no_fast_override = 0;
+
+/* preview.124: FVF/pretransformed vertices (D3DDECLUSAGE_POSITIONT = 9)
+ * arrive in screen coordinates (no VS): they must bypass the NDC->viewport
+ * transform. */
+int sw_rast_decl_is_positiont(const sw_rast_context *c)
+{
+    int i;
+    if (c == NULL || c->vs_code != NULL) {
+        return 0;
+    }
+    for (i = 0; i < c->element_count; i++) {
+        if (c->elements[i].usage == 9) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void sw_to_screen(const sw_rast_context *c, float x, float y, float w,
+                         float *sx, float *sy)
+{
+    if (sw_rast_decl_is_positiont(c)) {
+        *sx = x + 0.5f;
+        *sy = y + 0.5f;
+        return;
+    }
+    {
+        float iw = (w != 0.0f) ? w : 1.0f;
+        *sx = (float)c->vp_x + (x / iw * 0.5f + 0.5f) * (float)c->vp_w;
+        *sy = (float)c->vp_y + (0.5f - y / iw * 0.5f) * (float)c->vp_h;
+    }
+}
+
+int sw_rast_vertex_eval(const sw_rast_context *c, int vtx, float pos[4],
+                        float d0[4], float d1[4], float t[8][4])
+{
+    sw_vertex_out vo;
+    if (c == NULL) {
+        return -1;
+    }
+    memset(&vo, 0, sizeof(vo));
+    sw_shade_vertex((sw_rast_context *)c, vtx, &vo);
+    memcpy(pos, vo.pos, sizeof(vo.pos));
+    memcpy(d0, vo.d0, sizeof(vo.d0));
+    memcpy(d1, vo.d1, sizeof(vo.d1));
+    memcpy(t, vo.t, sizeof(vo.t));
+    return 0;
+}
 
 int sw_rast_debug_vertex(const sw_rast_context *c, int vtx, float pos[4],
                          float t0[4], float vin[4][4])
@@ -2399,8 +2475,6 @@ static int sw_try_fast_quad(sw_rast_context *c, const sw_fast_ps *fp,
     float u[4], vv[4];
     float dudx, dvdy; /* du/dx, dv/dy (affine 2D quad) */
     int i;
-    float vw = (float)c->vp_w, vh = (float)c->vp_h;
-    float vx = (float)c->vp_x, vy = (float)c->vp_y;
     if (fp->kind == 0 || fp->kind == 3 || fp->kind == 4 || fp->kind == 5) {
         /* needs a texture for kinds >= 3 */
     }
@@ -2417,8 +2491,8 @@ static int sw_try_fast_quad(sw_rast_context *c, const sw_fast_ps *fp,
         if (vs[i]->pos[3] != 1.0f && vs[i]->pos[3] != 0.0f) {
             return 0; /* perspective: use the generic path */
         }
-        sx[i] = vx + (vs[i]->pos[0] * 0.5f + 0.5f) * vw;
-        sy[i] = vy + (0.5f - vs[i]->pos[1] * 0.5f) * vh;
+        sw_to_screen(c, vs[i]->pos[0], vs[i]->pos[1], vs[i]->pos[3],
+                     &sx[i], &sy[i]);
         u[i] = vs[i]->t[fp->texcoord_idx & 7][0];
         vv[i] = vs[i]->t[fp->texcoord_idx & 7][1];
     }
@@ -2471,8 +2545,8 @@ static int sw_try_fast_quad(sw_rast_context *c, const sw_fast_ps *fp,
             float s6x[6], s6y[6];
             float cross0, cross1, rect2;
             for (k = 0; k < 6; k++) {
-                s6x[k] = vx + (q6[k]->pos[0] * 0.5f + 0.5f) * vw;
-                s6y[k] = vy + (0.5f - q6[k]->pos[1] * 0.5f) * vh;
+                sw_to_screen(c, q6[k]->pos[0], q6[k]->pos[1], q6[k]->pos[3],
+                             &s6x[k], &s6y[k]);
             }
             cross0 = (s6x[1] - s6x[0]) * (s6y[2] - s6y[0]) -
                      (s6y[1] - s6y[0]) * (s6x[2] - s6x[0]);

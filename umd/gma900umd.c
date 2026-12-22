@@ -22,6 +22,7 @@
 #include <d3d9caps.h>
 #include <d3dumddi.h>
 #include "sw_rast.h"
+#include "umd_3d.h"
 #include "umd_cmd.h"
 
 #define UMD_LOG_ONE(name)                                                    \
@@ -191,6 +192,9 @@ typedef struct _UMD_DEVICE {
     UINT frame_draw_cnt, frame_blt_cnt;
     /* preview.118: UMD -> KMD command-buffer builder state */
     umd_cmd_state cmd;
+    /* preview.124: hardware 3D draw path */
+    int hw3d_enabled;
+    UINT rs_z_enable, rs_alpha_test, rs_stencil_enable;
 } UMD_DEVICE;
 
 #define UMD_MAX_RESOURCES 1024
@@ -275,6 +279,9 @@ typedef struct _UMD_PS_FUNC {
     UINT Magic;
     UINT Count;
     UINT *Code;
+    /* preview.124: cached D3D9 ps_2_0 -> Gen3 compilation */
+    gen3_ps_program gen3;
+    int gen3_valid;
 } UMD_PS_FUNC;
 
 static HRESULT APIENTRY umd_DrawIndexedPrimitive2(HANDLE h, CONST D3DDDIARG_DRAWINDEXEDPRIMITIVE2 *p);
@@ -298,6 +305,9 @@ static HRESULT APIENTRY umd_SetRenderState(HANDLE h, CONST D3DDDIARG_RENDERSTATE
     case 19:  d->rs_src_blend = p->Value; break;      /* SRCBLEND */
     case 20:  d->rs_dest_blend = p->Value; break;     /* DESTBLEND */
     case 22:  d->rs_cull_mode = p->Value; break;      /* CULLMODE */
+    case 7:   d->rs_z_enable = p->Value; break;       /* ZENABLE */
+    case 15:  d->rs_alpha_test = p->Value; break;     /* ALPHATESTENABLE */
+    case 52:  d->rs_stencil_enable = p->Value; break; /* STENCILENABLE */
     case 27:  d->rs_alpha_blend = p->Value; break;    /* ALPHABLENDENABLE */
     case 168: d->rs_color_write_enable = p->Value; break;
     case 171: d->rs_blend_op = p->Value; break;       /* BLENDOP */
@@ -653,6 +663,7 @@ static HRESULT APIENTRY umd_CreatePixelShader(HANDLE h, D3DDDIARG_CREATEPIXELSHA
         return E_OUTOFMEMORY;
     }
     for (i = 0; i < ps->Count; i++) ps->Code[i] = code[i];
+    ps->gen3_valid = gen3_ps_compile(ps->Code, ps->Count, &ps->gen3);
     p->ShaderHandle = (HANDLE)ps;
     {
         char ops[160];
@@ -1044,6 +1055,190 @@ static void umd_sw_build(UMD_DEVICE *d, sw_rast_context *c)
     }
 }
 
+static int umd_hw3d_try(UMD_DEVICE *d, sw_rast_context *c, int ptype,
+                        int pcount, int use_indices, const UINT *idx,
+                        int start_index, int base_vertex)
+{
+    UMD_RESOURCE *rt = d->rt != NULL ? d->rt : d->primary;
+    gen3_ps_program ff;
+    const gen3_ps_program *ps = NULL;
+    umd_3d_draw dr;
+    umd_3d_vertex *verts;
+    uint32_t i, k, n;
+    int rc;
+
+    if (!d->hw3d_enabled || d->hContext == NULL || ptype != 4) {
+        umd_log("hw3d: skip basic en=%d ctx=%p ptype=%d prims=%d",
+                (int)d->hw3d_enabled, d->hContext, ptype, pcount);
+        return 0;
+    }
+    if (d->rs_z_enable || d->rs_alpha_test || d->rs_stencil_enable ||
+        d->rs_sep_alpha) {
+        umd_log("hw3d: skip state z=%u st=%u at=%u sep=%u",
+                (unsigned)d->rs_z_enable, (unsigned)d->rs_stencil_enable,
+                (unsigned)d->rs_alpha_test, (unsigned)d->rs_sep_alpha);
+        return 0;
+    }
+    if (d->ps != NULL) {
+        UMD_PS_FUNC *p = (UMD_PS_FUNC *)d->ps;
+        if (p->Magic != UMD_PS_MAGIC || !p->gen3_valid) {
+            umd_log("hw3d: skip ps ptr=%p magic=0x%x valid=%d tcmask=0x%x",
+                    d->ps, (unsigned)p->Magic, p->gen3_valid,
+                    (unsigned)p->gen3.texcoord_mask);
+            return 0;
+        }
+        ps = &p->gen3;
+    } else {
+        if (!gen3_ps_build_ff_diffuse(&ff)) {
+            return 0;
+        }
+        ps = &ff;
+    }
+    if (rt == NULL || rt->hAllocation == 0 ||
+        !(rt->pool == 2 || rt->pool == 3) ||
+        !(rt->Format == 21 || rt->Format == 22) || rt->Pitch == 0 ||
+        rt->Pitch > 0x3FFCu || (rt->Pitch & 3u) != 0u) {
+        umd_log("hw3d: skip rt ptr=%p hAlloc=0x%x pool=%u fmt=%u pitch=%u",
+                rt, rt ? (unsigned)rt->hAllocation : 0u,
+                rt ? (unsigned)rt->pool : 0u, rt ? (unsigned)rt->Format : 0u,
+                rt ? (unsigned)rt->Pitch : 0u);
+        return 0;
+    }
+    if (ps->texcoord_mask & ~0xFu) {
+        umd_log("hw3d: skip tcmask 0x%x", (unsigned)ps->texcoord_mask);
+        return 0;
+    }
+    for (i = 0; i < 8u; i++) {
+        if ((ps->sampler_mask & (1u << i)) != 0u) {
+            UMD_RESOURCE *t = d->tex[i];
+            if (t == NULL || t->hAllocation == 0 ||
+                !(t->pool == 2 || t->pool == 3) ||
+                !(t->Format == 21 || t->Format == 22) ||
+                t->Width == 0 || t->Height == 0 || t->Width > 2048 ||
+                t->Height > 2048 || t->Pitch == 0 || t->Pitch > 0x3FFCu ||
+                (t->Pitch & 3u) != 0u) {
+                umd_log("hw3d: skip tex[%d] ptr=%p hAlloc=0x%x pool=%u fmt=%u %ux%u pitch=%u",
+                        (int)i, t, t ? (unsigned)t->hAllocation : 0u,
+                        t ? (unsigned)t->pool : 0u,
+                        t ? (unsigned)t->Format : 0u,
+                        t ? (unsigned)t->Width : 0u,
+                        t ? (unsigned)t->Height : 0u,
+                        t ? (unsigned)t->Pitch : 0u);
+                return 0;
+            }
+        }
+    }
+    n = (uint32_t)pcount * 3u;
+    if (n == 0u || n > 65536u) {
+        return 0;
+    }
+    verts = (umd_3d_vertex *)malloc(n * sizeof(*verts));
+    if (verts == NULL) {
+        return 0;
+    }
+    for (i = 0; i < n; i++) {
+        float pos[4], d0[4], d1[4], t[8][4];
+        int vtx;
+
+        if (use_indices && idx != NULL) {
+            vtx = (int)idx[i] + start_index + base_vertex;
+        } else {
+            vtx = start_index + base_vertex + (int)i;
+        }
+        if (sw_rast_vertex_eval(c, vtx, pos, d0, d1, t) != 0) {
+            free(verts);
+            return 0;
+        }
+        {
+            /* preview.124: D3DCOLOR is 0xAARRGGBB; POSITIONT vertices are
+             * screen-space (D3D9 half-pixel offset -> +0.5 for Gen3) */
+            uint32_t r = (uint32_t)(d0[0] * 255.0f + 0.5f);
+            uint32_t g = (uint32_t)(d0[1] * 255.0f + 0.5f);
+            uint32_t b = (uint32_t)(d0[2] * 255.0f + 0.5f);
+            uint32_t a = (uint32_t)(d0[3] * 255.0f + 0.5f);
+
+            if (r > 255u) r = 255u;
+            if (g > 255u) g = 255u;
+            if (b > 255u) b = 255u;
+            if (a > 255u) a = 255u;
+            if (sw_rast_decl_is_positiont(c)) {
+                verts[i].x = pos[0] + 0.5f;
+                verts[i].y = pos[1] + 0.5f;
+                verts[i].z = pos[2];
+            } else {
+                float iw = (pos[3] != 0.0f) ? pos[3] : 1.0f;
+                verts[i].x = (float)c->vp_x + (pos[0] / iw * 0.5f + 0.5f) *
+                                                 (float)c->vp_w;
+                verts[i].y = (float)c->vp_y + (0.5f - pos[1] / iw * 0.5f) *
+                                                 (float)c->vp_h;
+                verts[i].z = pos[2] / iw;
+            }
+            verts[i].diffuse = (a << 24) | (r << 16) | (g << 8) | b;
+            for (k = 0; k < 4u; k++) {
+                verts[i].u[k] = t[k][0];
+                verts[i].v[k] = t[k][1];
+            }
+        }
+    }
+    memset(&dr, 0, sizeof(dr));
+    dr.hRt = rt->hAllocation;
+    dr.rt_w = rt->Width;
+    dr.rt_h = rt->Height;
+    dr.rt_pitch = rt->Pitch;
+    for (i = 0; i < 8u; i++) {
+        if ((ps->sampler_mask & (1u << i)) != 0u) {
+            UMD_RESOURCE *t = d->tex[i];
+            dr.tex[i].hAlloc = t->hAllocation;
+            dr.tex[i].width = t->Width;
+            dr.tex[i].height = t->Height;
+            dr.tex[i].pitch = t->Pitch;
+            dr.tex[i].mag_filter = (uint32_t)d->tex_magf[i];
+            dr.tex[i].min_filter = (uint32_t)d->tex_minf[i];
+            dr.tex[i].addr_u = (uint32_t)d->tex_addr_u[i];
+            dr.tex[i].addr_v = (uint32_t)d->tex_addr_v[i];
+        }
+    }
+    dr.ps = ps;
+    dr.ps_consts = d->ps_const;
+    dr.blend_enable = d->rs_alpha_blend ? 1 : 0;
+    dr.src_blend = d->rs_src_blend;
+    dr.dest_blend = d->rs_dest_blend;
+    dr.blend_op = d->rs_blend_op ? d->rs_blend_op : 1u;
+    dr.blend_factor = d->rs_blend_factor;
+    dr.scissor_enable = d->rs_scissor_enable ? 1 : 0;
+    dr.sc_xmin = (uint32_t)(d->scissor.left < 0 ? 0 : d->scissor.left);
+    dr.sc_ymin = (uint32_t)(d->scissor.top < 0 ? 0 : d->scissor.top);
+    dr.sc_xmax = (uint32_t)(d->scissor.right < 0 ? 0 : d->scissor.right);
+    dr.sc_ymax = (uint32_t)(d->scissor.bottom < 0 ? 0 : d->scissor.bottom);
+    dr.verts = verts;
+    dr.num_tris = (uint32_t)pcount;
+    if (rt->dirty_valid) {
+        umd_res_sync_shadow_to_gpu(d, rt);
+    }
+    for (i = 0; i < 8u; i++) {
+        if ((ps->sampler_mask & (1u << i)) != 0u && d->tex[i] != NULL &&
+            d->tex[i]->dirty_valid) {
+            umd_res_sync_shadow_to_gpu(d, d->tex[i]);
+        }
+    }
+    rc = umd_3d_emit_draw(&d->cmd, &dr);
+    free(verts);
+    if (rc != 1) {
+        umd_log("hw3d: skip emit blend=%u(%u,%u,op=%u) sc=%u[%d,%d,%d,%d] ps_insns=%u",
+                (unsigned)d->rs_alpha_blend, (unsigned)d->rs_src_blend,
+                (unsigned)d->rs_dest_blend, (unsigned)d->rs_blend_op,
+                (unsigned)d->rs_scissor_enable, (int)d->scissor.left,
+                (int)d->scissor.top, (int)d->scissor.right,
+                (int)d->scissor.bottom, (unsigned)ps->num_insns);
+        return 0;
+    }
+    umd_log("hw3d: OK tris=%d ps_insns=%u smask=0x%x cmask=0x%x blend=%u",
+            pcount, (unsigned)ps->num_insns, (unsigned)ps->sampler_mask,
+            (unsigned)ps->const_mask, (unsigned)d->rs_alpha_blend);
+    rt->gpu_dirty = 1;
+    return 1;
+}
+
 static HRESULT umd_draw_core(UMD_DEVICE *d, int ptype, int pcount,
                              int use_indices, int start_index, int base_vertex)
 {
@@ -1078,18 +1273,9 @@ static HRESULT umd_draw_core(UMD_DEVICE *d, int ptype, int pcount,
         umd_log("draw: no RT");
         return S_OK;
     }
-    if (rt->gpu_dirty) {
-        umd_res_sync_gpu_to_shadow(d, rt);
-    }
-    rt->cpu_used = 1;
-    rt_data = umd_lock_alloc(d, rt);
-    if (rt_data == NULL) {
-        return E_FAIL;
-    }
     memset(tex_data, 0, sizeof(tex_data));
     memset(stream_locked, 0, sizeof(stream_locked));
     umd_sw_build(d, &ctx);
-    ctx.rt = (uint8_t *)rt_data;
     ctx.rt_width = (int)rt->Width;
     ctx.rt_height = (int)rt->Height;
     ctx.rt_pitch = (int)rt->Pitch;
@@ -1099,27 +1285,6 @@ static HRESULT umd_draw_core(UMD_DEVICE *d, int ptype, int pcount,
         ctx.vp_y = 0;
         ctx.vp_w = (int)rt->Width;
         ctx.vp_h = (int)rt->Height;
-    }
-    for (i = 0; i < 8; i++) {
-        UMD_RESOURCE *t = d->tex[i];
-        if (t != NULL) {
-            if (t->gpu_dirty) {
-                umd_res_sync_gpu_to_shadow(d, t);
-            }
-            t->cpu_used = 1;
-            tex_data[i] = umd_lock_alloc(d, t);
-            if (tex_data[i] != NULL) {
-                ctx.tex[i].data = (const uint8_t *)tex_data[i];
-                ctx.tex[i].width = (int)t->Width;
-                ctx.tex[i].height = (int)t->Height;
-                ctx.tex[i].pitch = (int)t->Pitch;
-                ctx.tex[i].format = (int)t->Format;
-                ctx.tex[i].addr_u = umd_addr_mode(d->tex_addr_u[i]);
-                ctx.tex[i].addr_v = umd_addr_mode(d->tex_addr_v[i]);
-                ctx.tex[i].min_filter = d->tex_minf[i] >= 2 ? 1 : 0;
-                ctx.tex[i].mag_filter = d->tex_magf[i] >= 2 ? 1 : 0;
-            }
-        }
     }
     for (i = 0; i < 16; i++) {
         UMD_RESOURCE *s = d->streams[i];
@@ -1160,6 +1325,43 @@ static HRESULT umd_draw_core(UMD_DEVICE *d, int ptype, int pcount,
             const USHORT *src = (const USHORT *)ibp + start_index;
             for (i = 0; i < nverts; i++) {
                 idx[i] = src[i];
+            }
+        }
+    }
+    /* preview.124: try the hardware 3D path BEFORE any rt/tex lock or
+     * cpu_used flag (the vertex buffers are locked, rt/tex are not) */
+    if (umd_hw3d_try(d, &ctx, ptype, pcount, use_indices, idx, start_index,
+                     base_vertex)) {
+        goto done;
+    }
+    /* ---- CPU fallback: lock rt + textures for sw_rast ---- */
+    if (rt->gpu_dirty) {
+        umd_res_sync_gpu_to_shadow(d, rt);
+    }
+    rt->cpu_used = 1;
+    rt_data = umd_lock_alloc(d, rt);
+    if (rt_data == NULL) {
+        goto done;
+    }
+    ctx.rt = (uint8_t *)rt_data;
+    for (i = 0; i < 8; i++) {
+        UMD_RESOURCE *t = d->tex[i];
+        if (t != NULL) {
+            if (t->gpu_dirty) {
+                umd_res_sync_gpu_to_shadow(d, t);
+            }
+            t->cpu_used = 1;
+            tex_data[i] = umd_lock_alloc(d, t);
+            if (tex_data[i] != NULL) {
+                ctx.tex[i].data = (const uint8_t *)tex_data[i];
+                ctx.tex[i].width = (int)t->Width;
+                ctx.tex[i].height = (int)t->Height;
+                ctx.tex[i].pitch = (int)t->Pitch;
+                ctx.tex[i].format = (int)t->Format;
+                ctx.tex[i].addr_u = umd_addr_mode(d->tex_addr_u[i]);
+                ctx.tex[i].addr_v = umd_addr_mode(d->tex_addr_v[i]);
+                ctx.tex[i].min_filter = d->tex_minf[i] >= 2 ? 1 : 0;
+                ctx.tex[i].mag_filter = d->tex_magf[i] >= 2 ? 1 : 0;
             }
         }
     }
@@ -1704,10 +1906,40 @@ static HRESULT APIENTRY umd_Clear(HANDLE h, CONST D3DDDIARG_CLEAR *p,
     if (rt == NULL) {
         return S_OK;
     }
+    if ((p->Flags & 0x0Eu) == 0u && d->hw3d_enabled != 0 &&
+        umd_res_hw_blt_ok(d, rt)) {
+        int rc = 0;
+        if (rt->dirty_valid) {
+            umd_res_sync_shadow_to_gpu(d, rt);
+        }
+        if (rect_count == 0 || rects == NULL) {
+            rc = umd_cmd_emit_color_blt(&d->cmd, (uint32_t)rt->hAllocation,
+                                        rt->Pitch, 0, 0, (int)rt->Width,
+                                        (int)rt->Height, p->FillColor);
+        } else {
+            rc = 1;
+            for (i = 0; i < rect_count && rc > 0; i++) {
+                int x1 = rects[i].left, y1 = rects[i].top;
+                int x2 = rects[i].right, y2 = rects[i].bottom;
+                if (x1 < 0) x1 = 0;
+                if (y1 < 0) y1 = 0;
+                if (x2 > (int)rt->Width) x2 = (int)rt->Width;
+                if (y2 > (int)rt->Height) y2 = (int)rt->Height;
+                if (x2 > x1 && y2 > y1) {
+                    rc = umd_cmd_emit_color_blt(
+                        &d->cmd, (uint32_t)rt->hAllocation, rt->Pitch, x1, y1,
+                        x2, y2, p->FillColor);
+                }
+            }
+        }
+        if (rc > 0) {
+            rt->gpu_dirty = 1;
+            return S_OK;
+        }
+    }
     if (rt->gpu_dirty) {
         umd_res_sync_gpu_to_shadow(d, rt);
     }
-    rt->cpu_used = 1;
     data = umd_lock_alloc(d, rt);
     if (data == NULL) {
         umd_log_fail("Clear", E_FAIL);
@@ -1918,6 +2150,8 @@ static HRESULT APIENTRY umd_Blt(HANDLE h, CONST D3DDDIARG_BLT *p)
     }
     umd_res_mark_dirty(dst, p->DstRect.left, p->DstRect.top,
                        p->DstRect.right, p->DstRect.bottom);
+    dst->dirty_valid = 1;
+    dst->gpu_dirty = 0;
     d->frame_blt_ms += GetTickCount() - t0;
     d->frame_blt_cnt++;
     umd_unlock_alloc(d, src);
@@ -2014,7 +2248,6 @@ static HRESULT APIENTRY umd_TexBlt(HANDLE h, CONST D3DDDIARG_TEXBLT *p)
         umd_res_sync_gpu_to_shadow(d, dst);
     }
     src->cpu_used = 1;
-    dst->cpu_used = 1;
     sd = umd_lock_alloc(d, src);
     dd = umd_lock_alloc(d, dst);
     if (sd == NULL || dd == NULL) {
@@ -2042,6 +2275,14 @@ static HRESULT APIENTRY umd_TexBlt(HANDLE h, CONST D3DDDIARG_TEXBLT *p)
         if (sy0 + ch > (int)src->Height) ch = (int)src->Height - sy0;
         if (cw > 0 && ch > 0) {
             for (y = 0; y < ch; y++) {
+                if (dst->shadow != NULL) {
+                    memcpy((uint8_t *)dst->shadow +
+                               (size_t)(ty0 + y) * dst->Pitch +
+                               (size_t)tx0 * bpp,
+                           (const uint8_t *)sd +
+                               (size_t)(sy0 + y) * src->Pitch +
+                               (size_t)sx0 * bpp, (size_t)cw * bpp);
+                }
                 memcpy((uint8_t *)dd + (size_t)(ty0 + y) * dst->Pitch +
                            (size_t)tx0 * bpp,
                        (const uint8_t *)sd + (size_t)(sy0 + y) * src->Pitch +
@@ -2455,6 +2696,7 @@ static HRESULT APIENTRY umd_CreateDevice(HANDLE hAdapter, D3DDDIARG_CREATEDEVICE
     p->hDevice = (HANDLE)d;
     f = p->pDeviceFuncs;
     d->rs_color_write_enable = 0xFu;
+    d->hw3d_enabled = umd_hw3d_is_enabled();
     d->viewport[0] = 0; d->viewport[1] = 0;
     d->viewport[2] = 0; d->viewport[3] = 0;
     d->rs_src_blend = 2; d->rs_dest_blend = 1; d->rs_blend_op = 1;

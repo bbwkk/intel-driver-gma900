@@ -99,6 +99,9 @@ typedef struct _GMA900_DEVICE {
     ULONG umd_dma_patched;
     ULONG umd_dma_submitted;
     ULONG umd_dma_cmds;
+    /* preview.124: hardware 3D draw pipeline counters */
+    ULONG umd_3d_submitted;
+    ULONG umd_3d_prims;
     /* preview.119: MI_BATCH_BUFFER_START + hardware paging FILL */
     ULONG batch_submitted;
     ULONG batch_fallbacks;
@@ -144,6 +147,7 @@ void gma900_security_init_cookie(void);
 extern ULONG gma900_enable_hw_blt;
 extern ULONG gma900_async_fence;
 extern ULONG gma900_enable_umd_dma;
+extern ULONG gma900_enable_hw_3d;
 extern ULONG gma900_use_batch_buffer;
 extern ULONG gma900_debug_trace;
 

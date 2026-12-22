@@ -2400,6 +2400,22 @@ static int gma900_exec_dma_record(GMA900_DEVICE *device, gma900_dma_priv *priv,
     if (done) {
         device->umd_dma_submitted++;
         device->umd_dma_cmds += cnt;
+        if ((priv->flags & GMA900_DMA_FLAG_HAS_3D) != 0u) {
+            device->umd_3d_submitted++;
+        }
+        {
+            uint32_t p2 = 0;
+            while (p2 < total_dw) {
+                uint32_t pkt = gma900_cmd_packet_dwords(src[p2]);
+                if (pkt == 0u || p2 + pkt > total_dw) {
+                    break;
+                }
+                if ((src[p2] & 0xFF800000u) == 0x7F000000u) {
+                    device->umd_3d_prims++;
+                }
+                p2 += pkt;
+            }
+        }
     }
     return done;
 }
@@ -3051,6 +3067,11 @@ NTSTATUS NTAPI DxgkDdiRender(PVOID hContext, PVOID pArg)
             (ULONG)sizeof(gma900_cmd_hdr) + hdr->cmd_bytes > cmd_len) {
             gma900_sticky("umd-dma-hdr", hdr->cmd_bytes);
             return STATUS_INVALID_PARAMETER;
+        }
+        if (gma900_enable_hw_3d == 0u &&
+            (hdr->flags & GMA900_CMD_FLAG_HAS_3D) != 0u) {
+            gma900_sticky("umd-dma-3d-off", hdr->cmd_bytes);
+            return STATUS_NOT_SUPPORTED;
         }
         num_dw = hdr->cmd_bytes >> 2;
         if (!gma900_cmd_validate(cmd_dw, num_dw, &cmd_cnt)) {

@@ -291,3 +291,48 @@ TEST_CASE(test_gen3_ps_ff_presets)
     CHECK_EQ_U32(p.dwords[12] & 0xFF000000u, 0x03000000u);
     CHECK_EQ_U32(p.dwords[12] & (0xFu << 14), 0u);
 }
+
+/* preview.124: the exact ps_2_0 bytecodes used by d3d9_3d_test.exe T3/T4
+ * (token bit 31 set on every parameter token, INSTLENGTH = params after the
+ * opcode, mad_sat into r1 then mov oC0, r1) */
+TEST_CASE(test_gen3_ps_runtime_bytecodes)
+{
+    static const uint32_t ps_tex_t3[] = {
+        0xffff0200u,
+        0x0200001fu, 0x80000000u, 0xb00f0000u,
+        0x0200001fu, 0x90000000u, 0xa00f0800u,
+        0x03000042u, 0x800f0000u, 0xb0e40000u, 0xa0e40800u,
+        0x02000001u, 0x800f0800u, 0x80e40000u,
+        0x0000ffffu };
+    static const uint32_t ps_mad_t4[] = {
+        0xffff0200u,
+        0x05000051u, 0xa00f0001u,
+        0x3e800000u, 0x00000000u, 0x3e000000u, 0x00000000u,
+        0x0200001fu, 0x80000000u, 0xb00f0000u,
+        0x0200001fu, 0x90000000u, 0xa00f0800u,
+        0x03000042u, 0x800f0000u, 0xb0e40000u, 0xa0e40800u,
+        0x02000001u, 0x800f0001u, 0xa0e40001u,
+        0x04000004u, 0x801f0001u, 0x80e40000u, 0xa0e40000u, 0x80e40001u,
+        0x02000001u, 0x800f0800u, 0x80e40001u,
+        0x0000ffffu };
+    gen3_ps_program p;
+    uint32_t cmd[3u + GEN3_PS_MAX_DWORDS + 2u];
+    uint32_t ndw, cnt = 0;
+
+    CHECK(gen3_ps_compile(ps_tex_t3, sizeof(ps_tex_t3) / 4u, &p));
+    CHECK_EQ_U32(p.sampler_mask, 0x1u);
+    CHECK_EQ_U32(p.texcoord_mask, 0x1u);
+    CHECK_EQ_U32(p.const_mask, 0u);
+    ndw = gma900_3d_emit_ps_program(cmd, p.dwords, p.num_insns);
+    cmd[ndw++] = GMA900_3D_MI_FLUSH;
+    CHECK(gma900_cmd_validate(cmd, ndw, &cnt));
+
+    CHECK(gen3_ps_compile(ps_mad_t4, sizeof(ps_mad_t4) / 4u, &p));
+    CHECK_EQ_U32(p.sampler_mask, 0x1u);
+    CHECK_EQ_U32(p.texcoord_mask, 0x1u);
+    CHECK_EQ_U32(p.def_mask, 0x2u);
+    CHECK_EQ_U32(p.const_mask, 0x3u);
+    ndw = gma900_3d_emit_ps_program(cmd, p.dwords, p.num_insns);
+    cmd[ndw++] = GMA900_3D_MI_FLUSH;
+    CHECK(gma900_cmd_validate(cmd, ndw, &cnt));
+}

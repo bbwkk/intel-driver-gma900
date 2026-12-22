@@ -89,6 +89,14 @@ int sw_rast_format_opcodes(const uint32_t *code, int len, char *buf, int cap);
  * and the generic float interpreter is used. */
 extern int sw_rast_no_fast_override;
 
+/* preview.124: evaluate one vertex of the current pipeline (same transform
+ * as the software rasterizer): clip-space position, diffuse, specular and
+ * all 8 texcoords.  Used by the hardware 3D path. */
+int sw_rast_decl_is_positiont(const sw_rast_context *c);
+
+int sw_rast_vertex_eval(const sw_rast_context *c, int vtx, float pos[4],
+                        float d0[4], float d1[4], float t[8][4]);
+
 /* Transforms one vertex and returns its clip position and t0 (diagnostics). */
 int sw_rast_debug_vertex(const sw_rast_context *c, int vtx, float pos[4],
                          float t0[4], float vin[4][4]);

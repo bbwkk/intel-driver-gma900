@@ -220,6 +220,7 @@ static int ps_parse_src(gen3_ps_program *p, uint32_t tok, ps_reg *out)
         }
         out->type = GMA900_3D_REG_TYPE_CONST;
         out->nr = nr;
+        p->const_mask |= 1u << nr;
         return 1;
     default:
         return 0;
@@ -241,11 +242,11 @@ static int ps_parse_dest(gen3_ps_program *p, uint32_t tok, uint32_t *type,
     if (PS_DSTSHIFT(tok) != 0u) {
         return 0;
     }
-    if (mod != PS_D3DSPDM_NONE && mod != PS_D3DSPDM_SATURATE &&
-        mod != PS_D3DSPDM_PARTIALPRECISION) {
+    /* D3D9 runtime FF shaders use dstmod 3 (SATURATE|PARTIALPRECISION) */
+    if ((mod & ~0x3u) != 0u) {
         return 0;
     }
-    *saturate = (mod == PS_D3DSPDM_SATURATE);
+    *saturate = (mod & 1u) != 0u;
     *wmask = PS_WRITEMASK(tok);
     if (*wmask == 0u) {
         *wmask = 0xFu;
@@ -330,6 +331,7 @@ int gen3_ps_compile(const uint32_t *tokens, uint32_t num_tokens,
                 memcpy(&tmp.def_consts[nr][i], &tokens[pos + 2u + i], 4u);
             }
             tmp.def_mask |= 1u << nr;
+            tmp.const_mask |= 1u << nr;
             pos += 6u;
             continue;
         }
@@ -605,6 +607,7 @@ int gen3_ps_compile(const uint32_t *tokens, uint32_t num_tokens,
 
         memset(&res, 0, sizeof(res));
         res.def_mask = tmp.def_mask;
+        res.const_mask = tmp.const_mask;
         memcpy(res.def_consts, tmp.def_consts, sizeof(res.def_consts));
         res.uses_diffuse = tmp.uses_diffuse || dcl_diffuse;
         res.uses_specular = tmp.uses_specular || dcl_specular;

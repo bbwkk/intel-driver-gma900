@@ -743,6 +743,8 @@ static int run_blt_stats(void)
     printf("  umd_dma_patched       : %u\n", (unsigned)st.umd_dma_patched);
     printf("  umd_dma_submitted     : %u\n", (unsigned)st.umd_dma_submitted);
     printf("  umd_dma_cmds          : %u\n", (unsigned)st.umd_dma_cmds);
+    printf("  umd_3d_submitted      : %u\n", (unsigned)st.umd_3d_submitted);
+    printf("  umd_3d_prims          : %u\n", (unsigned)st.umd_3d_prims);
     printf("  use_batch_buffer      : %u\n", (unsigned)st.use_batch_buffer);
     printf("  batch_submitted       : %u\n", (unsigned)st.batch_submitted);
     printf("  batch_fallbacks       : %u\n", (unsigned)st.batch_fallbacks);

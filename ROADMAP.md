@@ -96,6 +96,11 @@ has been confirmed on the machine, not just compiled.
       `umd_dma_submitted == umd_dma_rendered`, `submit_priv_no_va = 0`,
       `d3d9_dma_test` Test D backbuffer verification; 0 TDR under doubled
       parallel stress
+- [x] **Step 3 (preview.124): Direct3D 9 hardware 3D pipeline** —
+      UMD 3D DMA batches (umd/umd_3d.c), ps_2_0 -> Gen3 compiler with
+      constants, hardware alpha blend/sampler, d3d9_3d_test.exe T1..T6 PASS
+      on the GPU (T1/T3/T4/T5 0/65536, T2 18432 px, T6 10/10), kill-switch
+      Gma900EnableHw3D / env GMA900_HW3D, dwm.exe stays on sw_rast
 - [x] **UMD hardware 2D path** — `ColorFill` / 1:1 `Blt` for pool 2/3 with
       `gpu_dirty`/`shadow` coherence; `Clear` / `TexBlt` / scaled blits remain
       CPU inside the UMD (targeted for Stage 6 alongside the 3D pipeline)

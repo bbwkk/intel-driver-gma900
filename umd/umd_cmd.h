@@ -39,6 +39,7 @@ typedef struct umd_cmd_state {
     uint32_t alloc_used;
     uint32_t patch_used;
     uint32_t cmd_has_blt;
+    uint32_t cmd_has_3d;
     void *hContext;
     void *hRTDevice;
     int (*flush_cb)(void *ctx); /* performs pfnRenderCb, returns 0 on success */

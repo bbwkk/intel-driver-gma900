@@ -876,6 +876,8 @@ NTSTATUS gma900_ring_escape_io(GMA900_DEVICE *device, PVOID private_data,
         st->use_batch_buffer = gma900_use_batch_buffer;
         st->batch_submitted = device->batch_submitted;
         st->batch_fallbacks = device->batch_fallbacks;
+        st->umd_3d_submitted = device->umd_3d_submitted;
+        st->umd_3d_prims = device->umd_3d_prims;
         st->paging_hw_fills = device->paging_hw_fills;
         st->paging_fill_bytes = device->paging_fill_bytes;
         st->render_insuff_dma = device->render_insuff_dma;
