@@ -1619,7 +1619,7 @@ NTSTATUS gma900_ring_test3d_io(GMA900_DEVICE *device, PVOID private_data,
     t0 = blt_qpc();
     ndw = gma900_3d_build_solid_quad(cmds, r->dst_gtt,
                                      GMA900_BLT_TEST_PITCH, 32u, 32u, 224u,
-                                     224u, 0xFFFF4080u, 0.5f);
+                                     224u, 0xFFFF4080u, 0x3F000000u);
     rc = test3d_submit(device, cmds, ndw, 0xFF102030u);
     if (rc != 0u) {
         io->failed_stage = (rc == 2u) ? 1u : rc;
