@@ -1,3 +1,41 @@
+- **preview.123 (Stage 6, step 1 fix + Step 2 начало)**: **T3 починен**:
+  причина 25440/65536 — не загружался `S3` (`Texture Coordinate Wrap
+  Shortest`); в `emit_common_state` маска `LOAD_STATE_IMMEDIATE_1` теперь
+  **0xFC** (S2..S7) c явным `s[3] = 0`; UV симметричные `u = x/256`,
+  `v = y/256` (костыль +0.5 убран).  Из `core/gen3_3d.c` убран x87:
+  целочисленный `gma900_u32_to_f32_bits_bias(n, bias)` (bias 127 → (float)n,
+  119 → (float)n/256), `z = 0x3F000000`; в `build_and_test.sh` добавлена
+  проверка `objdump -d gma900.sys` — в `gma900_3d_*` нет fld/fild/fstp/fmul
+  (0).  Белый список `core/gma900_cmd.c` расширен 3D-командами (1-DW
+  0x66/0x67/0x6B/0x6D/0x76/0x7C8x; 0x7D00.. (MAP/SAMPLER len=(dw&0x3F)+2
+  5..26; LOAD_STATE len=(dw&0xF)+2, S0/S1 запрещены, popcount==len-1;
+  PS len=(dw&0x1FF)+2, (len-1)%3==0, ≤370; CONST len=(dw&0xFF)+2, %4;
+  DRAW_RECT 5; SCISSOR_RECT 3; DST_VARS 2; BLEND_COLOR 2; BUF_INFO 3;
+  DFLT_* 2; MI_FLUSH 0x02000000/1; PRIM3D_INLINE len=(dw&0x3FFFF)+2 ≤4096;
+  запрещены MI_BATCH_BUFFER_START, MI_LOAD_REGISTER_IMM, MI_STORE_DATA_*,
+  MI_USER_INTERRUPT, PRIM3D_INDIRECT); BUF_INFO semantic (id 3/7, pitch!=0,
+  addr aligned); patch offsets: BUF_INFO DW2 (+8), MAP_STATE MS2 (+8+12k),
+  плюс прежние BLT.  `compile_common` убрал LOAD_INDIRECT из invariant
+  (не в whitelist; 12 DW).  Новый **`umd/gen3_ps.h/.c`** — компилятор D3D9
+  ps_2_0 → Gen3 3-DW (def/dcl/mov/add/sub/mad/mul/rcp/rsq/dp3/dp4/min/max/
+  frc/lrp→2 insn/texld, SATURATE, NEG, swizzle, write-mask; DCL в начале;
+  неподдерживаемое → 0/fallback; FF-пресеты diffuse/tex0-modulate/
+  tex0-replace); тесты `tests/test_gen3_ps.c` (+`test_cmd.c` 3D-whitelist
+  и `test_gen3_3d.c` f32-bits) — **1242 assertions, 0 failures**, PE imports
+  OK, INF lint OK, no x87.  **Железо (915GM, Aero):** `test3d_123.txt`:
+  T1 0/65536, T2 18432 пикс. RGB 85/86/84, **T3 0/65536**, IPEHR=0,
+  EIR=ESR=0, **result: PASS** (3 прогона подряд — все PASS); `--test-ring 100`
+  failed=0 (seqno +100, latency 1 µs); `--test-batch` PASS (982 МБ/с);
+  `d3d9_dma_test` PASS (A/B/D(backbuffer) 0/65536); d3d9 done 10 presents;
+  d3d10l9 FL 0x9100; `blt_stats_123.txt`: ring_ready=1, ring_reset_count=0,
+  umd_dma_rendered=408 == umd_dma_submitted=408, submit_priv_no_va=0,
+  batch_fallbacks=0, EIR=ESR=0; eventlog 0 BugCheck 1001 / 0 TDR 4101.
+  VERSION=0.5.0-preview.123, INF 12/22/2026,8.15.5.123.
+  Артефакты: general/l123/{test3d_123.txt, test3d_123_run2.txt,
+  test3d_123_run3.txt, ringtest_123.txt, batchtest_123.txt, d3d9_dma_123.txt,
+  d3d9_123.txt, d3d10l9_123.txt, blt_stats_123.txt, aero_123.png,
+  eventlog_system_123.txt, gma900.sys, gma900-diag.exe, gma900umd.dll,
+  d3d9_dma_test.exe}.
 - **preview.122 (Stage 6, step 1 — Gen3 3D-движок изолированно, `--test-3d`)**:
   `core/gen3_3d.h/.c` (чистые эмиттеры, биты сверены с Mesa i915_reg.h —
   копия в `docs/reference/i915_reg_3d.h`, SHA256 `cbd20186…f023`, MIT;

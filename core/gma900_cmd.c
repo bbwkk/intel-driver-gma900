@@ -8,11 +8,97 @@
 
 uint32_t gma900_cmd_packet_dwords(uint32_t dw0)
 {
+    /* Gen3 3D state commands (preview.123; docs/reference/i915_reg_3d.h) */
+    if ((dw0 & 0xFF000000u) == 0x66000000u) {
+        return 1u; /* _3DSTATE_AA_CMD */
+    }
+    if ((dw0 & 0xFF000000u) == 0x67000000u) {
+        return 1u; /* _3DSTATE_RASTER_RULES_CMD */
+    }
+    if ((dw0 & 0xFF000000u) == 0x6B000000u) {
+        return 1u; /* _3DSTATE_INDEPENDENT_ALPHA_BLEND_CMD */
+    }
+    if ((dw0 & 0xFF000000u) == 0x6D000000u) {
+        return 1u; /* _3DSTATE_MODES_4_CMD */
+    }
+    if ((dw0 & 0xFF000000u) == 0x76000000u) {
+        return 1u; /* _3DSTATE_COORD_SET_BINDINGS */
+    }
+    if ((dw0 & 0xFFFF0000u) == 0x7C800000u) {
+        return 1u; /* _3DSTATE_SCISSOR_ENABLE_CMD */
+    }
+    if ((dw0 & 0xFFFF0000u) == 0x7C880000u) {
+        return 1u; /* _3DSTATE_DEPTH_SUBRECT_DISABLE (MODES_5 slot) */
+    }
+    if ((dw0 & 0xFFFF0000u) == 0x7D000000u) {
+        uint32_t len = (dw0 & 0x3Fu) + 2u;
+
+        return (len >= 5u && len <= 26u) ? len : 0u; /* MAP_STATE */
+    }
+    if ((dw0 & 0xFFFF0000u) == 0x7D010000u) {
+        uint32_t len = (dw0 & 0x3Fu) + 2u;
+
+        return (len >= 5u && len <= 26u) ? len : 0u; /* SAMPLER_STATE */
+    }
+    if ((dw0 & 0xFFFF0000u) == 0x7D040000u) {
+        uint32_t s_mask = (dw0 >> 4) & 0xFFu;
+        uint32_t n = (dw0 & 0xFu) + 1u;
+        uint32_t bc = 0;
+        uint32_t m = s_mask;
+
+        if ((s_mask & 0x03u) != 0u) {
+            return 0u; /* S0/S1 (vertex buffer/GTT address) forbidden */
+        }
+        while (m != 0u) {
+            bc += m & 1u;
+            m >>= 1;
+        }
+        return (bc == n) ? 1u + n : 0u; /* LOAD_STATE_IMMEDIATE_1 */
+    }
+    if ((dw0 & 0xFFFF0000u) == 0x7D050000u) {
+        uint32_t len = (dw0 & 0x1FFu) + 2u;
+
+        if ((len - 1u) % 3u != 0u || len > 1u + 123u * 3u) {
+            return 0u;
+        }
+        return len; /* PIXEL_SHADER_PROGRAM */
+    }
+    if ((dw0 & 0xFFFF0000u) == 0x7D060000u) {
+        uint32_t len = (dw0 & 0xFFu) + 2u;
+
+        if ((len - 2u) % 4u != 0u || (len - 2u) / 4u > 32u) {
+            return 0u;
+        }
+        return len; /* PIXEL_SHADER_CONSTANTS */
+    }
+    if ((dw0 & 0xFFFF0000u) == 0x02000000u) {
+        /* MI_FLUSH with the two allowed flag sets */
+        return (dw0 == 0x02000000u || dw0 == 0x02000001u) ? 1u : 0u;
+    }
+    if ((dw0 & 0xFF800000u) == 0x7F000000u) {
+        uint32_t len = (dw0 & 0x3FFFFu) + 2u;
+
+        return (len <= 4096u) ? len : 0u; /* PRIM3D_INLINE only */
+    }
     switch (dw0) {
     case GMA900_CMD_MI_NOOP:
         return 1u;
     case GMA900_CMD_MI_FLUSH:
         return 1u;
+    case 0x7D800003u: /* _3DSTATE_DRAW_RECT_CMD */
+        return 5u;
+    case 0x7D810001u: /* _3DSTATE_SCISSOR_RECT_0_CMD */
+        return 3u;
+    case 0x7D850000u: /* _3DSTATE_DST_BUF_VARS_CMD */
+        return 2u;
+    case 0x7D880000u: /* _3DSTATE_CONST_BLEND_COLOR_CMD */
+        return 2u;
+    case 0x7D8E0001u: /* _3DSTATE_BUF_INFO_CMD */
+        return 3u;
+    case 0x7D980000u: /* _3DSTATE_DFLT_Z_CMD */
+    case 0x7D990000u: /* _3DSTATE_DFLT_DIFFUSE_CMD */
+    case 0x7D9A0000u: /* _3DSTATE_DFLT_SPEC_CMD */
+        return 2u;
     case GMA900_CMD_XY_COLOR_BLT:
         return 6u;
     case GMA900_CMD_XY_SRC_COPY_BLT:
@@ -59,7 +145,40 @@ static int gma900_cmd_check_packet(const uint32_t *p)
             return 0;
         }
         return gma900_cmd_rect_ok(p[2], p[3]);
+    case 0x7D8E0001u: {
+        /* 3DSTATE_BUF_INFO_CMD: only COLOR_BACK (3<<24) or DEPTH (7<<24),
+         * non-zero 4-byte aligned pitch (BUF_3D_PITCH(x) = (x/4)<<2) */
+        uint32_t id = p[1] & 0x07000000u;
+
+        if (id != 0x03000000u && id != 0x07000000u) {
+            return 0;
+        }
+        if ((p[1] & 0x00000FFCu) == 0u) {
+            return 0;
+        }
+        return (p[2] & 3u) == 0u; /* BUF_3D_ADDR: 4-byte aligned GTT address */
+    }
     default:
+        /* other whitelisted 3D state commands: no extra semantic checks */
+        if ((p[0] & 0xFF000000u) == 0x66000000u ||
+            (p[0] & 0xFF000000u) == 0x67000000u ||
+            (p[0] & 0xFF000000u) == 0x6B000000u ||
+            (p[0] & 0xFF000000u) == 0x6D000000u ||
+            (p[0] & 0xFF000000u) == 0x76000000u ||
+            (p[0] & 0xFFFF0000u) == 0x7C800000u ||
+            (p[0] & 0xFFFF0000u) == 0x7C880000u ||
+            (p[0] & 0xFFFF0000u) == 0x7D000000u ||
+            (p[0] & 0xFFFF0000u) == 0x7D010000u ||
+            (p[0] & 0xFFFF0000u) == 0x7D040000u ||
+            (p[0] & 0xFFFF0000u) == 0x7D050000u ||
+            (p[0] & 0xFFFF0000u) == 0x7D060000u ||
+            (p[0] & 0xFFFF0000u) == 0x02000000u ||
+            (p[0] & 0xFF800000u) == 0x7F000000u ||
+            p[0] == 0x7D800003u || p[0] == 0x7D810001u || p[0] == 0x7D850000u ||
+            p[0] == 0x7D880000u || p[0] == 0x7D980000u ||
+            p[0] == 0x7D990000u || p[0] == 0x7D9A0000u) {
+            return 1;
+        }
         return 0;
     }
 }
@@ -122,6 +241,22 @@ int gma900_cmd_validate_patch_offset(const uint32_t *cmd_dwords,
             if (rel_byte_offset == pkt_byte + 16u ||
                 rel_byte_offset == pkt_byte + 28u) {
                 return 1;
+            }
+        } else if (cmd_dwords[pos] == 0x7D8E0001u) {
+            /* 3DSTATE_BUF_INFO_CMD: only DW2 (+8) - the color/depth address */
+            if (rel_byte_offset == pkt_byte + 8u) {
+                return 1;
+            }
+        } else if ((cmd_dwords[pos] & 0xFFFF0000u) == 0x7D000000u) {
+            /* 3DSTATE_MAP_STATE: only MS2 of each map (DW2 = +8, then every
+             * 3 DW: +20, +32, ... ) */
+            uint32_t num_maps = (pkt - 2u) / 3u;
+            uint32_t k;
+
+            for (k = 0; k < num_maps; k++) {
+                if (rel_byte_offset == pkt_byte + 8u + 12u * k) {
+                    return 1;
+                }
             }
         }
         pos += pkt;

@@ -177,7 +177,7 @@ if [ "${SKIP_TESTS:-0}" != "1" ]; then
         -I"$ROOT/core" -I"$ROOT/tests" -I"$ROOT/umd" -I"$ROOT/sys" \
         -DGMA900_RING_HOST \
         "$ROOT"/core/*.c "$ROOT"/tests/*.c "$ROOT/umd/sw_rast.c" \
-        "$ROOT/umd/umd_cmd.c" "$ROOT/sys/gma900_ring.c" \
+        "$ROOT/umd/umd_cmd.c" "$ROOT/umd/gen3_ps.c" "$ROOT/sys/gma900_ring.c" \
         -o "$TEST_BIN" -lm
 
     TEST_LOG="$BUILD/unit_tests.log"
@@ -452,6 +452,7 @@ EOF
         "$BUILD/umd/version.rc" -o "$BUILD/umd/version_rc.o" || die "gma900umd windres failed"
     "$MINGW32_CC" -O2 -s -shared -o "$BUILD/umd/gma900umd.dll" \
         "$ROOT/umd/gma900umd.c" "$ROOT/umd/sw_rast.c" "$ROOT/umd/umd_cmd.c" \
+        "$ROOT/umd/gen3_ps.c" \
         "$ROOT/core/gma900_cmd.c" "$ROOT/umd/gma900umd.def" \
         "$BUILD/umd/version_rc.o" -idirafter "$ROOT/.toolchain/umdinc" \
         || die "gma900umd build failed"
@@ -502,6 +503,18 @@ if [ -n "$OBJDUMP32" ] && [ -x "$OBJDUMP32" ]; then
         check_pe_imports "$BUILD/sys_x86/gma900.sys" ntoskrnl.exe hal.dll dxgkrnl.sys
     fi
     info "PE imports OK (UMD: KERNEL32/msvcrt, KMD: ntoskrnl/hal/dxgkrnl)"
+
+    # preview.123: the Gen3 3D packet emitters run in the kernel without
+    # KeSaveFloatingPointState - no x87 (or SSE) instructions allowed.
+    if [ -f "$BUILD/sys_x86/gma900.sys" ]; then
+        x87="$("$OBJDUMP32" -d "$BUILD/sys_x86/gma900.sys" 2>/dev/null | \
+            awk '/<_?gma900_3d_/,/^$/' | \
+            grep -cE "(^|[[:space:]])(fld|fild|fstp|fmul|fadd|fsub|fdiv|fst|fistp|flds|fldl|fscale|fsqrt|fcom|fchs|fabs)([[:space:]]|$)" || true)"
+        if [ "${x87:-0}" != "0" ]; then
+            die "x87 instructions found in gma900_3d_* in gma900.sys ($x87)"
+        fi
+        info "no x87 in gma900_3d_* (gma900.sys)"
+    fi
 else
     warn "i686-w64-mingw32-objdump not found - PE import policy check skipped"
 fi

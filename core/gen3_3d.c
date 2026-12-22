@@ -10,12 +10,23 @@
 
 #include <string.h>
 
-static uint32_t f2u(float f)
+/* integer IEEE-754 float32 encoder: n * 2^(exp_bias - 127) (exact for the
+ * small integer coordinates used here; no x87/SSE instructions). */
+uint32_t gma900_u32_to_f32_bits_bias(uint32_t n, uint32_t exp_bias)
 {
-    uint32_t u;
+    uint32_t msb = 0;
+    uint32_t tmp = n;
+    uint32_t exp, mant;
 
-    memcpy(&u, &f, sizeof(u));
-    return u;
+    if (n == 0u) {
+        return 0u;
+    }
+    while (tmp >>= 1) {
+        msb++;
+    }
+    exp = exp_bias + msb;
+    mant = (msb <= 23u) ? (n << (23u - msb)) : (n >> (msb - 23u));
+    return ((exp & 0xFFu) << 23) | (mant & 0x7FFFFFu);
 }
 
 /* ---- Mesa i915 invariant state (i915_state_emit.c, invariant_state[]) ---- */
@@ -54,9 +65,8 @@ uint32_t gma900_3d_emit_invariant(uint32_t *dw)
            (1u << 6) | (2u << 3) | (1u << 10) | (1u << 9);
     /* _3DSTATE_DEPTH_SUBRECT_DISABLE */
     *p++ = 0x7c880002u;
-    /* _3DSTATE_LOAD_INDIRECT | 0, 0 */
-    *p++ = 0x7d070000u;
-    *p++ = 0u;
+    /* preview.123: no _3DSTATE_LOAD_INDIRECT here - it is not on the
+     * user-mode whitelist (the default state is "no indirect state") */
     return (uint32_t)(p - dw);
 }
 
@@ -273,58 +283,61 @@ static uint32_t emit_common_state(uint32_t *dw, uint32_t dst_gtt,
     p += gma900_3d_emit_independent_alpha_blend(p, 0);
     p += gma900_3d_emit_modes4(p, 0u);
     s[2] = s2;
+    s[3] = GMA900_3D_S3_NO_WRAPSHORTEST; /* preview.123: kill WRAPSHORTEST */
     s[4] = GMA900_3D_S4_VERTEX;
     s[5] = GMA900_3D_S5_NONE;
     s[6] = GMA900_3D_S6_COLOR;
     s[7] = GMA900_3D_S7_ZERO;
-    mask = (1u << 2) | (1u << 4) | (1u << 5) | (1u << 6) | (1u << 7);
+    mask = (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5) | (1u << 6) |
+           (1u << 7); /* 0xFC */
     p += gma900_3d_emit_load_state(p, s, mask);
     return (uint32_t)(p - dw);
 }
 
-static void put_vertex_no_tex(uint32_t *v, float x, float y, float z,
-                              uint32_t argb)
+static void put_vertex_no_tex(uint32_t *v, uint32_t x_bits, uint32_t y_bits,
+                              uint32_t z_bits, uint32_t argb)
 {
-    v[0] = f2u(x);
-    v[1] = f2u(y);
-    v[2] = f2u(z);
+    v[0] = x_bits;
+    v[1] = y_bits;
+    v[2] = z_bits;
     v[3] = argb;
 }
 
-static void put_vertex_tex0(uint32_t *v, float x, float y, float z,
-                            uint32_t argb, float u, float vv)
+static void put_vertex_tex0(uint32_t *v, uint32_t x_bits, uint32_t y_bits,
+                            uint32_t z_bits, uint32_t argb, uint32_t u_bits,
+                            uint32_t v_bits)
 {
-    v[0] = f2u(x);
-    v[1] = f2u(y);
-    v[2] = f2u(z);
+    v[0] = x_bits;
+    v[1] = y_bits;
+    v[2] = z_bits;
     v[3] = argb;
-    v[4] = f2u(u);
-    v[5] = f2u(vv);
+    v[4] = u_bits;
+    v[5] = v_bits;
 }
 
 /* T1: solid quad [x0..x1, y0..y1) with a constant vertex colour */
 uint32_t gma900_3d_build_solid_quad(uint32_t *dw, uint32_t dst_gtt,
                                     uint32_t pitch_bytes, uint32_t x0,
                                     uint32_t y0, uint32_t x1, uint32_t y1,
-                                    uint32_t color, float z)
+                                    uint32_t color, uint32_t z_bits)
 {
     uint32_t *p = dw;
     uint32_t ps[GMA900_3D_PS1_DWORDS];
     uint32_t v[6u * GMA900_3D_VERTEX_NO_TEX_DWORDS];
-    float fx0 = (float)x0;
-    float fy0 = (float)y0;
-    float fx1 = (float)x1;
-    float fy1 = (float)y1;
+    uint32_t bx0 = gma900_u32_to_f32_bits_bias(x0, 127u);
+    uint32_t by0 = gma900_u32_to_f32_bits_bias(y0, 127u);
+    uint32_t bx1 = gma900_u32_to_f32_bits_bias(x1, 127u);
+    uint32_t by1 = gma900_u32_to_f32_bits_bias(y1, 127u);
 
     p += emit_common_state(p, dst_gtt, pitch_bytes, GMA900_3D_S2_NONE);
     gma900_3d_build_ps1(ps);
     p += gma900_3d_emit_ps_program(p, ps, 2u);
-    put_vertex_no_tex(v + 0u * 4u, fx0, fy0, z, color);
-    put_vertex_no_tex(v + 1u * 4u, fx1, fy0, z, color);
-    put_vertex_no_tex(v + 2u * 4u, fx1, fy1, z, color);
-    put_vertex_no_tex(v + 3u * 4u, fx0, fy0, z, color);
-    put_vertex_no_tex(v + 4u * 4u, fx1, fy1, z, color);
-    put_vertex_no_tex(v + 5u * 4u, fx0, fy1, z, color);
+    put_vertex_no_tex(v + 0u * 4u, bx0, by0, z_bits, color);
+    put_vertex_no_tex(v + 1u * 4u, bx1, by0, z_bits, color);
+    put_vertex_no_tex(v + 2u * 4u, bx1, by1, z_bits, color);
+    put_vertex_no_tex(v + 3u * 4u, bx0, by0, z_bits, color);
+    put_vertex_no_tex(v + 4u * 4u, bx1, by1, z_bits, color);
+    put_vertex_no_tex(v + 5u * 4u, bx0, by1, z_bits, color);
     p += gma900_3d_emit_prim_trilist(p, v, 6u * GMA900_3D_VERTEX_NO_TEX_DWORDS);
     p += gma900_3d_emit_mi_flush(p, 0u);
     return (uint32_t)(p - dw);
@@ -341,9 +354,12 @@ uint32_t gma900_3d_build_shaded_triangle(uint32_t *dw, uint32_t dst_gtt,
     p += emit_common_state(p, dst_gtt, pitch_bytes, GMA900_3D_S2_NONE);
     gma900_3d_build_ps1(ps);
     p += gma900_3d_emit_ps_program(p, ps, 2u);
-    put_vertex_no_tex(v + 0u * 4u, 32.0f, 224.0f, 0.5f, 0xFFFF0000u);
-    put_vertex_no_tex(v + 1u * 4u, 224.0f, 224.0f, 0.5f, 0xFF00FF00u);
-    put_vertex_no_tex(v + 2u * 4u, 128.0f, 32.0f, 0.5f, 0xFF0000FFu);
+    put_vertex_no_tex(v + 0u * 4u, 0x42000000u, 0x43600000u, 0x3F000000u,
+                      0xFFFF0000u); /* (32, 224, 0.5) */
+    put_vertex_no_tex(v + 1u * 4u, 0x43600000u, 0x43600000u, 0x3F000000u,
+                      0xFF00FF00u); /* (224, 224, 0.5) */
+    put_vertex_no_tex(v + 2u * 4u, 0x43000000u, 0x42000000u, 0x3F000000u,
+                      0xFF0000FFu); /* (128, 32, 0.5) */
     p += gma900_3d_emit_prim_trilist(p, v, 3u * GMA900_3D_VERTEX_NO_TEX_DWORDS);
     p += gma900_3d_emit_mi_flush(p, 0u);
     return (uint32_t)(p - dw);
@@ -359,17 +375,16 @@ uint32_t gma900_3d_build_textured_quad(uint32_t *dw, uint32_t dst_gtt,
     uint32_t *p = dw;
     uint32_t ps[GMA900_3D_PS2_DWORDS];
     uint32_t v[6u * GMA900_3D_VERTEX_TEX0_DWORDS];
-    float fx0 = (float)x0;
-    float fy0 = (float)y0;
-    float fx1 = (float)x1;
-    float fy1 = (float)y1;
-    /* empirically tuned on the 915GM (T3): the hardware samples with texel
-     * centres at (i + 0.5) and evaluates the attributes at the pixel corner;
-     * u needs +0.5 texel, v (unbiased) resolves the tie to the right row. */
-    float u0 = (fx0 + 0.5f) / 256.0f;
-    float v0 = fy0 / 256.0f;
-    float u1 = (fx1 + 0.5f) / 256.0f;
-    float v1 = fy1 / 256.0f;
+    uint32_t bx0 = gma900_u32_to_f32_bits_bias(x0, 127u);
+    uint32_t by0 = gma900_u32_to_f32_bits_bias(y0, 127u);
+    uint32_t bx1 = gma900_u32_to_f32_bits_bias(x1, 127u);
+    uint32_t by1 = gma900_u32_to_f32_bits_bias(y1, 127u);
+    /* symmetric UV: u = x/256, v = y/256 (preview.123); with S3 = 0 and the
+     * 0.5 DSTORG biases the pixel centre lands on texel (x, y). */
+    uint32_t u0 = gma900_u32_to_f32_bits_bias(x0, 119u);
+    uint32_t v0 = gma900_u32_to_f32_bits_bias(y0, 119u);
+    uint32_t u1 = gma900_u32_to_f32_bits_bias(x1, 119u);
+    uint32_t v1 = gma900_u32_to_f32_bits_bias(y1, 119u);
     uint32_t ss2 = (GMA900_3D_FILTER_NEAREST << GMA900_3D_SS2_MAG_FILTER_SHIFT) |
                    (GMA900_3D_FILTER_NEAREST << GMA900_3D_SS2_MIN_FILTER_SHIFT) |
                    (GMA900_3D_MIPFILTER_NONE << GMA900_3D_SS2_MIP_FILTER_SHIFT);
@@ -390,12 +405,12 @@ uint32_t gma900_3d_build_textured_quad(uint32_t *dw, uint32_t dst_gtt,
     p += gma900_3d_emit_sampler_state(p, 0u, ss2, ss3);
     gma900_3d_build_ps2(ps);
     p += gma900_3d_emit_ps_program(p, ps, 3u);
-    put_vertex_tex0(v + 0u * 6u, fx0, fy0, 0.5f, 0xFFFFFFFFu, u0, v0);
-    put_vertex_tex0(v + 1u * 6u, fx1, fy0, 0.5f, 0xFFFFFFFFu, u1, v0);
-    put_vertex_tex0(v + 2u * 6u, fx1, fy1, 0.5f, 0xFFFFFFFFu, u1, v1);
-    put_vertex_tex0(v + 3u * 6u, fx0, fy0, 0.5f, 0xFFFFFFFFu, u0, v0);
-    put_vertex_tex0(v + 4u * 6u, fx1, fy1, 0.5f, 0xFFFFFFFFu, u1, v1);
-    put_vertex_tex0(v + 5u * 6u, fx0, fy1, 0.5f, 0xFFFFFFFFu, u0, v1);
+    put_vertex_tex0(v + 0u * 6u, bx0, by0, 0x3F000000u, 0xFFFFFFFFu, u0, v0);
+    put_vertex_tex0(v + 1u * 6u, bx1, by0, 0x3F000000u, 0xFFFFFFFFu, u1, v0);
+    put_vertex_tex0(v + 2u * 6u, bx1, by1, 0x3F000000u, 0xFFFFFFFFu, u1, v1);
+    put_vertex_tex0(v + 3u * 6u, bx0, by0, 0x3F000000u, 0xFFFFFFFFu, u0, v0);
+    put_vertex_tex0(v + 4u * 6u, bx1, by1, 0x3F000000u, 0xFFFFFFFFu, u1, v1);
+    put_vertex_tex0(v + 5u * 6u, bx0, by1, 0x3F000000u, 0xFFFFFFFFu, u0, v1);
     p += gma900_3d_emit_prim_trilist(p, v, 6u * GMA900_3D_VERTEX_TEX0_DWORDS);
     p += gma900_3d_emit_mi_flush(p, 0u);
     return (uint32_t)(p - dw);

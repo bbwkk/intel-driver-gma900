@@ -18,8 +18,13 @@
 #define GMA900_DMA_PRIV_MAGIC 0x4D443947u /* 'G9DM' - DMA buffer private data */
 #define GMA900_CMD_VERSION    1u
 
+/* preview.123: command-buffer header flags (gma900_cmd_hdr.flags) */
+#define GMA900_CMD_FLAG_HAS_BLT  0x00000001u
+#define GMA900_CMD_FLAG_HAS_3D   0x00000002u
+
 /* preview.121: gma900_dma_priv.flags bits */
 #define GMA900_DMA_FLAG_HAS_BLT  0x00000001u /* packet contains at least one BLT */
+#define GMA900_DMA_FLAG_HAS_3D   0x00000002u /* preview.123: helper for HAS_3D */
 #define GMA900_DMA_FLAG_READY    0x00000002u /* all GTT addresses already patched */
 
 /* 16-byte command-buffer header (native endian, x86) */
@@ -53,7 +58,12 @@ _Static_assert(sizeof(gma900_dma_priv) <= 32, "gma900_dma_priv must fit in 32 by
 #define GMA900_CMD_XY_SRC_COPY_BLT  0x54F00006u /* XY_SRC_COPY_BLT, 32bpp, alpha+rgb, GXCOPY */
 
 /* Length in DWORDs of the allowed packet starting with dw0, or 0 if the
- * opcode is not on the user-mode whitelist. */
+ * opcode is not on the user-mode whitelist.
+ * preview.123: the whitelist covers the Gen3 3D state commands (1-DW
+ * 0x66/0x67/0x6B/0x6D/0x76/0x7C8x, multi-DW 0x7D00..0x7D9A, MI_FLUSH with
+ * flags, PRIM3D_INLINE) in addition to MI_NOOP / MI_FLUSH / XY_*_BLT.
+ * Everything else (MI_BATCH_BUFFER_START, MI_LOAD_REGISTER_IMM, MI_STORE_DATA_*,
+ * MI_USER_INTERRUPT, PRIM3D_INDIRECT, LOAD_STATE S0/S1, ...) is forbidden. */
 uint32_t gma900_cmd_packet_dwords(uint32_t dw0);
 
 /* Validate the whole stream.  Returns 1 if valid (and *out_cmd_count = number

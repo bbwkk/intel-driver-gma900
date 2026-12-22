@@ -74,23 +74,26 @@ TEST_CASE(test_gen3_3d_load_state_immediate)
 {
     uint32_t dw[16];
     uint32_t s[8];
-    uint32_t mask = (1u << 2) | (1u << 4) | (1u << 5) | (1u << 6) | (1u << 7);
+    uint32_t mask = (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5) |
+                    (1u << 6) | (1u << 7); /* 0xFC: S2..S7 (S3 = 0) */
 
     memset(s, 0, sizeof(s));
     s[2] = GMA900_3D_S2_NONE;
+    s[3] = GMA900_3D_S3_NO_WRAPSHORTEST;
     s[4] = GMA900_3D_S4_VERTEX;
     s[5] = GMA900_3D_S5_NONE;
     s[6] = GMA900_3D_S6_COLOR;
     s[7] = GMA900_3D_S7_ZERO;
     /* 0x7d040000 | (mask << 4) | (popcount - 1); S dwords in ascending order */
-    CHECK_EQ_U32(gma900_3d_emit_load_state(dw, s, mask), 6u);
-    CHECK_EQ_U32(dw[0], 0x7d040000u | (mask << 4) | 4u);
-    CHECK_EQ_U32(dw[0], 0x7d040f44u);
+    CHECK_EQ_U32(gma900_3d_emit_load_state(dw, s, mask), 7u);
+    CHECK_EQ_U32(dw[0], 0x7d040000u | (mask << 4) | 5u);
+    CHECK_EQ_U32(dw[0], 0x7d040fc5u);
     CHECK_EQ_U32(dw[1], 0xFFFFFFFFu); /* S2: all 8 units NOT_PRESENT */
-    CHECK_EQ_U32(dw[2], 0x00142440u); /* S4: XYZ|COLOR|CULL_NONE|FLAT_ALPHA|LW1 */
-    CHECK_EQ_U32(dw[3], 0u);          /* S5 */
-    CHECK_EQ_U32(dw[4], 6u);          /* S6: COLOR_WRITE_ENABLE | PV=2 */
-    CHECK_EQ_U32(dw[5], 0u);          /* S7 */
+    CHECK_EQ_U32(dw[2], 0u);          /* S3: WRAPSHORTEST off */
+    CHECK_EQ_U32(dw[3], 0x00142440u); /* S4: XYZ|COLOR|CULL_NONE|FLAT_ALPHA|LW1 */
+    CHECK_EQ_U32(dw[4], 0u);          /* S5 */
+    CHECK_EQ_U32(dw[5], 6u);          /* S6: COLOR_WRITE_ENABLE | PV=2 */
+    CHECK_EQ_U32(dw[6], 0u);          /* S7 */
 
     /* single state: header length = popcount - 1 = 0 */
     CHECK_EQ_U32(gma900_3d_emit_load_state(dw, s, 1u << 5), 2u);
@@ -212,8 +215,8 @@ TEST_CASE(test_gen3_3d_full_batches)
 
     /* T1: solid quad, 2 triangles of 4-DW vertices */
     n = gma900_3d_build_solid_quad(dw, 0x0FFBC000u, 1024u, 32u, 32u, 224u, 224u,
-                                   0xFFFF4080u, 0.5f);
-    CHECK_EQ_U32(n, 64u);
+                                   0xFFFF4080u, 0x3F000000u);
+    CHECK_EQ_U32(n, 63u);
     CHECK(n * 4u < GMA900_BATCH_SLOT_SIZE);
     CHECK_EQ_U32(dw[n - 1u], GMA900_3D_MI_FLUSH);
     CHECK_EQ_U32(dw[n - 1u], 0x02000000u);
@@ -244,14 +247,14 @@ TEST_CASE(test_gen3_3d_full_batches)
 
     /* T2: Gouraud triangle, 3 vertices x 4 DW */
     n = gma900_3d_build_shaded_triangle(dw, 0x0FFBC000u, 1024u);
-    CHECK_EQ_U32(n, 52u);
+    CHECK_EQ_U32(n, 51u);
     CHECK_EQ_U32(dw[n - 1u], GMA900_3D_MI_FLUSH);
     CHECK_EQ_U32(dw[n - 2u - 12u], 0x7f00000bu); /* 12 DW -> length 11 */
 
     /* T3: textured quad [40..200, 40..200), 6 vertices x 6 DW */
     n = gma900_3d_build_textured_quad(dw, 0x0FFBC000u, 1024u, 0x0FF7C000u,
                                       1024u, 40u, 40u, 200u, 200u);
-    CHECK_EQ_U32(n, 90u);
+    CHECK_EQ_U32(n, 89u);
     CHECK(n * 4u < GMA900_BATCH_SLOT_SIZE);
     CHECK_EQ_U32(dw[0], 0x02000001u); /* MI_FLUSH | FLUSH_MAP_CACHE */
     CHECK_EQ_U32(dw[n - 1u], 0x02000000u);
@@ -282,13 +285,35 @@ TEST_CASE(test_gen3_3d_full_batches)
         /* first vertex (40,40): x=40.0f=0x42200000, u=(40.5)/256 */
         CHECK_EQ_U32(dw[base + 0u], 0x42200000u);
         CHECK_EQ_U32(dw[base + 1u], 0x42200000u);
-        {
-            float u = 40.5f / 256.0f;
-            uint32_t uu;
+        CHECK_EQ_U32(dw[base + 4u], 0x3e200000u); /* u = 40/256 */
+        CHECK_EQ_U32(dw[base + 5u], 0x3e200000u); /* v = 40/256 */
+    }
+}
 
-            memcpy(&uu, &u, 4);
-            CHECK_EQ_U32(dw[base + 4u], uu);
-            CHECK_EQ_U32(dw[base + 5u], 0x3e200000u); /* v = 40/256 */
+
+/* preview.123: integer float32 encoder used by the 3D builders (no x87 in
+ * the kernel driver); must match (float)n and (float)n / 256.0f bit-exactly */
+TEST_CASE(test_gen3_3d_f32_bits_helper)
+{
+    uint32_t n;
+
+    for (n = 0; n <= 2048u; n++) {
+        float f = (float)n;
+        float f8 = f / 256.0f;
+        uint32_t want, want8;
+
+        memcpy(&want, &f, 4);
+        memcpy(&want8, &f8, 4);
+        if (gma900_u32_to_f32_bits_bias(n, 127u) != want) {
+            CHECK_EQ_U32(gma900_u32_to_f32_bits_bias(n, 127u), want);
+        }
+        if (gma900_u32_to_f32_bits_bias(n, 119u) != want8) {
+            CHECK_EQ_U32(gma900_u32_to_f32_bits_bias(n, 119u), want8);
         }
     }
+    CHECK_EQ_U32(gma900_u32_to_f32_bits_bias(0u, 127u), 0u);
+    CHECK_EQ_U32(gma900_u32_to_f32_bits_bias(1u, 127u), 0x3f800000u);
+    CHECK_EQ_U32(gma900_u32_to_f32_bits_bias(32u, 127u), 0x42000000u);
+    CHECK_EQ_U32(gma900_u32_to_f32_bits_bias(224u, 127u), 0x43600000u);
+    CHECK_EQ_U32(gma900_u32_to_f32_bits_bias(40u, 119u), 0x3e200000u);
 }

@@ -7,6 +7,7 @@
 #include "framework.h"
 
 #include "../core/gma900_cmd.h"
+#include "../core/gen3_3d.h"
 #include "../umd/umd_cmd.h"
 
 #include <string.h>
@@ -500,4 +501,140 @@ TEST_CASE(test_cmd_render_prepatch_direct_submit)
     priv.flags |= GMA900_DMA_FLAG_READY;
     dmabuf[0] = 0;
     CHECK(!gma900_cmd_dma_hdr(dmabuf, 0u, priv.total_len, &hdr));
+}
+
+/* preview.123: the Gen3 3D whitelist and patch-offset rules */
+TEST_CASE(test_cmd_validate_3d_batches)
+{
+    uint32_t batch[128];
+    uint32_t n;
+    uint32_t cnt = 0;
+    uint32_t i, buf_info_at = 0, map_at = 0, ps_at = 0;
+
+    /* T1 solid quad, T2 Gouraud triangle, T3 textured quad must validate */
+    n = gma900_3d_build_solid_quad(batch, 0x0FFBC000u, 1024u, 32u, 32u, 224u,
+                                   224u, 0xFFFF4080u, GMA900_3D_F32_HALF);
+    CHECK(gma900_cmd_validate(batch, n, &cnt));
+    CHECK(cnt > 0u);
+    n = gma900_3d_build_shaded_triangle(batch, 0x0FFBC000u, 1024u);
+    CHECK(gma900_cmd_validate(batch, n, &cnt));
+    n = gma900_3d_build_textured_quad(batch, 0x0FFBC000u, 1024u, 0x0FF7C000u,
+                                      1024u, 40u, 40u, 200u, 200u);
+    CHECK(gma900_cmd_validate(batch, n, &cnt));
+
+    /* locate the 3D packets of the T3 batch */
+    for (i = 0; i < n; i++) {
+        if (batch[i] == 0x7D8E0001u) {
+            buf_info_at = i;
+        }
+        if (batch[i] == 0x7D000003u) {
+            map_at = i;
+        }
+        if ((batch[i] & 0xFFFF0000u) == 0x7D050000u) {
+            ps_at = i;
+        }
+    }
+    CHECK(buf_info_at != 0u);
+    CHECK(map_at != 0u);
+    CHECK(ps_at != 0u);
+    /* 3DSTATE_BUF_INFO_CMD: only DW2 (+8) is patchable */
+    CHECK(gma900_cmd_validate_patch_offset(batch, n, buf_info_at * 4u + 8u));
+    CHECK(!gma900_cmd_validate_patch_offset(batch, n, buf_info_at * 4u + 4u));
+    CHECK(!gma900_cmd_validate_patch_offset(batch, n, buf_info_at * 4u));
+    CHECK(!gma900_cmd_validate_patch_offset(batch, n, buf_info_at * 4u + 12u));
+    /* 3DSTATE_MAP_STATE: MS2 (+8) of the (single) map */
+    CHECK(gma900_cmd_validate_patch_offset(batch, n, map_at * 4u + 8u));
+    CHECK(!gma900_cmd_validate_patch_offset(batch, n, map_at * 4u + 12u));
+    /* pixel shader instructions are not patchable */
+    CHECK(!gma900_cmd_validate_patch_offset(batch, n, ps_at * 4u + 4u));
+    CHECK(!gma900_cmd_validate_patch_offset(batch, n, ps_at * 4u + 8u));
+
+    /* two-map 3DSTATE_MAP_STATE: +8 and +20 are patchable */
+    {
+        uint32_t stream[16];
+
+        memset(stream, 0, sizeof(stream));
+        stream[0] = 0x7D000006u; /* 8 DW: header | (2*3) */
+        stream[1] = 0x3u;        /* maps 0 and 1 enabled */
+        stream[2] = 0x1000u;
+        stream[3] = 0x1000u;
+        stream[4] = 0x1000u;
+        stream[5] = 0x2000u;
+        stream[6] = 0x1000u;
+        stream[7] = 0x1000u;
+        CHECK_EQ_U32(gma900_cmd_packet_dwords(stream[0]), 8u);
+        CHECK(gma900_cmd_validate(stream, 8u, &cnt));
+        CHECK(gma900_cmd_validate_patch_offset(stream, 8u, 8u));
+        CHECK(gma900_cmd_validate_patch_offset(stream, 8u, 20u));
+        CHECK(!gma900_cmd_validate_patch_offset(stream, 8u, 12u));
+        CHECK(!gma900_cmd_validate_patch_offset(stream, 8u, 16u));
+    }
+}
+
+TEST_CASE(test_cmd_3d_whitelist_rejects)
+{
+    uint32_t cnt = 0;
+    uint32_t dw;
+
+    /* LOAD_STATE_IMMEDIATE_1 with S0 (vertex buffer GTT address) */
+    {
+        uint32_t stream[3] = { 0x7D040010u, 0x1000u, 0x0u };
+
+        CHECK_EQ_U32(gma900_cmd_packet_dwords(0x7D040010u), 0u);
+        CHECK(!gma900_cmd_validate(stream, 3u, &cnt));
+    }
+    /* S1 also forbidden */
+    CHECK_EQ_U32(gma900_cmd_packet_dwords(0x7D040020u), 0u);
+    /* S2..S7 (mask 0xFC) allowed: header 0x7D040FC5, 7 dwords */
+    {
+        uint32_t stream[8];
+
+        memset(stream, 0, sizeof(stream));
+        stream[0] = 0x7D040FC5u;
+        CHECK_EQ_U32(gma900_cmd_packet_dwords(stream[0]), 7u);
+        CHECK(gma900_cmd_validate(stream, 7u, &cnt));
+    }
+    /* popcount(s_mask) must equal (dw0 & 0xF) + 1 */
+    CHECK_EQ_U32(gma900_cmd_packet_dwords(0x7D040F44u), 6u); /* 5 bits set */
+    CHECK_EQ_U32(gma900_cmd_packet_dwords(0x7D040FC4u), 0u); /* 6 bits, len 5 */
+    /* PRIM3D_INDIRECT (bit 23) forbidden, only inline */
+    dw = 0x7F800000u | (0x0u << 18) | 0xBu; /* indirect sequential trist */
+    CHECK_EQ_U32(gma900_cmd_packet_dwords(dw), 0u);
+    /* PRIM3D_INLINE ok: 0x7F00000B = 13 DW */
+    CHECK_EQ_U32(gma900_cmd_packet_dwords(0x7F00000Bu), 13u);
+    /* MI_LOAD_REGISTER_IMM, MI_BATCH_BUFFER_START, MI_STORE_DATA_INDEX,
+     * MI_USER_INTERRUPT are forbidden from user-mode */
+    CHECK_EQ_U32(gma900_cmd_packet_dwords(0x11000001u), 0u);
+    CHECK_EQ_U32(gma900_cmd_packet_dwords(0x18800080u), 0u);
+    CHECK_EQ_U32(gma900_cmd_packet_dwords(0x10800001u), 0u);
+    CHECK_EQ_U32(gma900_cmd_packet_dwords(0x01000000u), 0u);
+    /* MI_FLUSH: only the two allowed flag sets */
+    CHECK_EQ_U32(gma900_cmd_packet_dwords(0x02000000u), 1u);
+    CHECK_EQ_U32(gma900_cmd_packet_dwords(0x02000001u), 1u);
+    CHECK_EQ_U32(gma900_cmd_packet_dwords(0x02000004u), 0u);
+    /* PS program must be 3-DW aligned and <= 123 instructions */
+    CHECK_EQ_U32(gma900_cmd_packet_dwords(0x7D050005u), 7u);  /* 2 insns */
+    CHECK_EQ_U32(gma900_cmd_packet_dwords(0x7D050006u), 0u);  /* not 3-DW */
+    CHECK_EQ_U32(gma900_cmd_packet_dwords(0x7D050000u | (3u * 123u - 1u)),
+                 1u + 3u * 123u);
+    CHECK_EQ_U32(gma900_cmd_packet_dwords(0x7D050000u | (3u * 124u - 1u)), 0u);
+    /* BUF_INFO semantic check: id must be COLOR_BACK or DEPTH, pitch != 0 */
+    {
+        uint32_t stream[3];
+
+        memset(stream, 0, sizeof(stream));
+        stream[0] = 0x7D8E0001u;
+        stream[1] = 0x03000400u; /* COLOR_BACK, pitch 1024 */
+        stream[2] = 0x0FFBC000u;
+        CHECK(gma900_cmd_validate(stream, 3u, &cnt));
+        stream[1] = 0x07000400u; /* DEPTH */
+        CHECK(gma900_cmd_validate(stream, 3u, &cnt));
+        stream[1] = 0x01000400u; /* bad id */
+        CHECK(!gma900_cmd_validate(stream, 3u, &cnt));
+        stream[1] = 0x03000000u; /* zero pitch */
+        CHECK(!gma900_cmd_validate(stream, 3u, &cnt));
+        stream[1] = 0x03000400u;
+        stream[2] = 0x0FFBC001u; /* unaligned address */
+        CHECK(!gma900_cmd_validate(stream, 3u, &cnt));
+    }
 }

@@ -74,6 +74,9 @@
 #define GMA900_3D_S4_FLATSHADE_ALPHA (1u << 18)
 #define GMA900_3D_S4_LINE_WIDTH_ONE (0x2u << 19)
 #define GMA900_3D_S4_POINT_WIDTH_SHIFT 23
+/* 3DSTATE_PIXEL_SHADER_CONSTANTS: base | (4 * N) */
+#define GMA900_3D_PIXEL_SHADER_CONSTANTS 0x7d060000u
+
 #define GMA900_3D_S4_VERTEX                                                    \
     (GMA900_3D_S4_VFMT_XYZ | GMA900_3D_S4_VFMT_COLOR |                        \
      GMA900_3D_S4_CULLMODE_NONE | GMA900_3D_S4_FLATSHADE_ALPHA |              \
@@ -89,6 +92,15 @@
 
 /* S7 : depth offset constant */
 #define GMA900_3D_S7_ZERO 0u
+
+/* S3 : texture coordinate wrap-shortest control - must be loaded as 0 so
+ * the U/V coordinates are interpolated linearly (otherwise WRAPSHORTEST
+ * flips a coordinate delta > 0.5 on the U axis: preview.123) */
+#define GMA900_3D_S3_NO_WRAPSHORTEST 0u
+
+/* float32 bits of 0.5f (z of the test vertices); integer coordinates and
+ * x/256 are built by gma900_u32_to_f32_bits_bias (no x87 in the kernel) */
+#define GMA900_3D_F32_HALF 0x3F000000u
 
 #define GMA900_3D_VERTEX_NO_TEX_DWORDS 4u /* x, y, z, argb */
 #define GMA900_3D_VERTEX_TEX0_DWORDS 6u   /* x, y, z, argb, u, v */
@@ -115,7 +127,17 @@
 #define GMA900_3D_D0_CHANNEL_X (1u << 10)
 #define GMA900_3D_D0_CHANNEL_Y (2u << 10)
 #define GMA900_3D_D0_CHANNEL_ALL (0xFu << 10)
+#define GMA900_3D_A0_ADD (0x1u << 24)
 #define GMA900_3D_A0_MOV (0x2u << 24)
+#define GMA900_3D_A0_MUL (0x3u << 24)
+#define GMA900_3D_A0_MAD (0x4u << 24)
+#define GMA900_3D_A0_DP3 (0x6u << 24)
+#define GMA900_3D_A0_DP4 (0x7u << 24)
+#define GMA900_3D_A0_FRC (0x8u << 24)
+#define GMA900_3D_A0_RCP (0x9u << 24)
+#define GMA900_3D_A0_RSQ (0xau << 24)
+#define GMA900_3D_A0_MIN (0xeu << 24)
+#define GMA900_3D_A0_MAX (0xfu << 24)
 #define GMA900_3D_A0_DEST_SATURATE (1u << 22)
 #define GMA900_3D_A0_DEST_TYPE_SHIFT 19u
 #define GMA900_3D_A0_DEST_NR_SHIFT 14u
@@ -168,7 +190,8 @@
 #define GMA900_3D_MI_FLUSH_INHIBIT_RENDER_CACHE (1u << 2)
 
 /* ---- emit helpers (each returns the number of dwords written) ---- */
-uint32_t gma900_3d_emit_invariant(uint32_t *dw); /* 14 DW: Mesa invariant set */
+uint32_t gma900_u32_to_f32_bits_bias(uint32_t n, uint32_t exp_bias);
+uint32_t gma900_3d_emit_invariant(uint32_t *dw); /* 12 DW: Mesa invariant set */
 uint32_t gma900_3d_emit_buf_info(uint32_t *dw, uint32_t pitch_bytes,
                                  uint32_t dst_gtt); /* 3 DW */
 uint32_t gma900_3d_emit_dst_buf_vars(uint32_t *dw, uint32_t format,
@@ -212,7 +235,7 @@ void gma900_3d_build_ps2(uint32_t *program); /* 9 DW, no header */
 uint32_t gma900_3d_build_solid_quad(uint32_t *dw, uint32_t dst_gtt,
                                     uint32_t pitch_bytes, uint32_t x0,
                                     uint32_t y0, uint32_t x1, uint32_t y1,
-                                    uint32_t color, float z);
+                                    uint32_t color, uint32_t z_bits);
 uint32_t gma900_3d_build_shaded_triangle(uint32_t *dw, uint32_t dst_gtt,
                                          uint32_t pitch_bytes);
 uint32_t gma900_3d_build_textured_quad(uint32_t *dw, uint32_t dst_gtt,
